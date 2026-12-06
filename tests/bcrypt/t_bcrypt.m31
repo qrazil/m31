@@ -1,0 +1,108 @@
+/* lib/crypto/bcrypt.m31 against published vectors and its own edge cases.
+ * The published vectors are crypt_blowfish's (Openwall, wrapper.c's test
+ * table), each re-checked against libxcrypt when this file was written; the
+ * cost-12 one was made by libxcrypt. tests/bcrypt/oracle_bcrypt.py adds a
+ * generated, libxcrypt-checked set on every run. Prints one line per failed
+ * check and then `pass N fail M`. */
+import crypto.bcrypt;
+import encoding.hexcodec;
+
+type Tally {
+    int pass = 0;
+    int fail = 0;
+}
+
+void Tally.check(str name, bool is_good) {
+    if (is_good) {
+        pass = pass + 1;
+    } else {
+        fail = fail + 1;
+        print("FAIL " + name);
+    }
+}
+
+bool is_ok(Result<str, bcrypt.Error> made) {
+    match (made) {
+        case Ok(str text): {
+            return true;
+        }
+        case Err(bcrypt.Error problem): {
+            return false;
+        }
+    }
+}
+
+str text_of(Result<str, bcrypt.Error> made) {
+    match (made) {
+        case Ok(str text): {
+            return text;
+        }
+        case Err(bcrypt.Error problem): {
+            return "error: " + problem.to_str();
+        }
+    }
+}
+
+Tally tally = Tally();
+// --- published vectors: hex password, then hash ----------------------------------------
+List<str> published = ["552a55", "$2a$05$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW", "552a552a", "$2a$05$CCCCCCCCCCCCCCCCCCCCC.VGOzA784oUp/Z0DY336zx7pLYAy0lwK", "552a552a55", "$2a$05$XXXXXXXXXXXXXXXXXXXXXOAcXxm9kjPGEMsLznoKqmqw7tc8WCx4a", "303132333435363738396162636465666768696a6b6c6d6e6f707172737475767778797a4142434445464748494a4b4c4d4e4f505152535455565758595a303132333435363738396368617273206166746572203732206172652069676e6f726564", "$2a$05$abcdefghijklmnopqrstuu5s2v8.iXieOjg/.AySBTTZIIVFJeBui", "a3", "$2y$05$/OK.fbVrR/bpIqNJ5ianF.Sa7shbm4.OzKpvFnX1pQLmQW96oUlCq", "a3", "$2a$05$/OK.fbVrR/bpIqNJ5ianF.Sa7shbm4.OzKpvFnX1pQLmQW96oUlCq", "a3", "$2b$05$/OK.fbVrR/bpIqNJ5ianF.Sa7shbm4.OzKpvFnX1pQLmQW96oUlCq", "", "$2a$05$CCCCCCCCCCCCCCCCCCCCC.7uG0VCzI2bS7j6ymqJi9CdcdxiRTWNy", "636f727265637420686f727365206261747465727920737461706c65", "$2b$12$R9h/cIPz0gi.URNNX3kh2Otypn3bkM7zQS85euTJzcVyrV1urxB.O"];
+int index = 0;
+while (index < published.size()) {
+    bytes password = hexcodec.literal(published[index]);
+    str stored = published[index + 1];
+    tally.check("published " + stored, bcrypt.is_match(password, stored));
+    bytes wrong = clone(password);
+    wrong.push(33);
+    if (wrong.size() > 72) {
+        // Past the cut an extra octet changes nothing; change the first one.
+        wrong[0] = 33;
+    }
+    tally.check("published, one octet changed " + stored, !bcrypt.is_match(wrong, stored));
+    index = index + 2;
+}
+/* The $2b$ vector again, made rather than checked: same salt, same cost,
+ * same string. The salt's octets are what "/OK.fbVrR/bpIqNJ5ianF." decodes
+ * to (Python's base64 with bcrypt's alphabet mapped back). */
+bytes salt = hexcodec.literal("05030085d5ed4c176b2ac3cbee47291c");
+tally.check("hash_with_salt reproduces the $2b$ vector", text_of(bcrypt.hash_with_salt(hexcodec.literal("a3"), 5, salt)) == "$2b$05$/OK.fbVrR/bpIqNJ5ianF.Sa7shbm4.OzKpvFnX1pQLmQW96oUlCq");
+// --- 72-octet truncation -------------------------------------------------------------
+bytes seventy_two = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".to_bytes();
+tally.check("the test password is 72 octets", seventy_two.size() == 72);
+str at_limit = text_of(bcrypt.hash_with_salt(seventy_two, 4, salt));
+bytes longer = clone(seventy_two);
+longer.extend("anything at all".to_bytes());
+tally.check("octets past the 72nd are ignored", text_of(bcrypt.hash_with_salt(longer, 4, salt)) == at_limit);
+tally.check("a longer password verifies against the 72-octet hash", bcrypt.is_match(longer, at_limit));
+bytes seventy_one = seventy_two.substr(0, 71);
+tally.check("the 72nd octet still counts", !bcrypt.is_match(seventy_one, at_limit));
+bytes changed = clone(seventy_two);
+changed[71] = 33;
+tally.check("a change in the 72nd octet is seen", !bcrypt.is_match(changed, at_limit));
+// --- hash: fresh salt, round trip ----------------------------------------------------
+bytes secret = "hunter2 é".to_bytes();
+str first = text_of(bcrypt.hash(secret, 4));
+str second = text_of(bcrypt.hash(secret, 4));
+tally.check("hash is $2b$, cost 04, 60 characters", first.starts_with("$2b$04$") && first.size() == 60);
+tally.check("two hashes have different salts", first != second);
+tally.check("hash then verify", bcrypt.is_match(secret, first) && bcrypt.is_match(secret, second));
+tally.check("hash then verify a wrong password", !bcrypt.is_match("hunter2".to_bytes(), first));
+// --- refusals ------------------------------------------------------------------------
+bytes with_nul = [97, 0, 98];
+tally.check("hash refuses a NUL octet", !is_ok(bcrypt.hash_with_salt(with_nul, 4, salt)));
+bytes just_a = [97];
+str of_a = text_of(bcrypt.hash_with_salt(just_a, 4, salt));
+tally.check("verify refuses a NUL octet (C would read \"a\")", !bcrypt.is_match(with_nul, of_a));
+tally.check("plain \"a\" verifies", bcrypt.is_match(just_a, of_a));
+bytes short_salt = [1, 2, 3];
+tally.check("hash refuses a salt that is not 16 octets", !is_ok(bcrypt.hash_with_salt(just_a, 4, short_salt)));
+/* The last four entries: the salt's last character carries 4 bits bcrypt
+ * never encodes ("/" sets one); the hash's last character likewise ("W" is
+ * canonical, "X" sets a dropped bit); one character changed at the start,
+ * and one at the end, of the hash. */
+str good = "$2a$05$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW";
+bytes u_star_u = "U*U".to_bytes();
+List<str> malformed = ["", good.substr(0, 59), good + ".", "$2x$05$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW", "$2c$05$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW", "$3a$05$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW", "$2a$03$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW", "$2a$32$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW", "$2a$5a$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW", "$2a$05!CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW", "$2a$05$CCCCCCCCCC!CCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW", "$2a$05$CCCCCCCCCCCCCCCCCCCCC/E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW", "$2a$05$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeX", "$2a$05$CCCCCCCCCCCCCCCCCCCCC.F5YPO9kmyuRGyh0XouQYb4YMJKvyOeW", "$2a$05$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeS"];
+for (str bad in malformed) {
+    tally.check("refused: " + bad, !bcrypt.is_match(u_star_u, bad));
+}
+print("pass " + tally.pass.to_str() + " fail " + tally.fail.to_str());

@@ -25,6 +25,13 @@ change landed on master.
   `If-Range`), `etag`, and `serve_file`, which streams a file -- whole, as
   one range, or a 416 -- through `http.start_response` in 64 KiB pieces.
   `tests/http/test_range.sh`.
+- **`crypto.bcrypt`**: `is_match(password, stored)`, `hash(password, cost)`
+  and `hash_with_salt` for `$2a$`/`$2b$`/`$2y$` password hashes, OpenBSD's
+  algorithm (72-octet cut, NUL refused, constant-time comparison). Checked
+  against crypt_blowfish's published vectors and libxcrypt at costs 4 and 12
+  (`tests/bcrypt/test.sh`); a cost-12 check takes about 0.45 s.
+- **`crypto.blowfish`**: the Blowfish core (initial state, EksBlowfish key
+  schedule, block encryption) that `bcrypt` and `bcryptpbkdf` now share.
 
 ## 0.14.2 (2026-11-05)
 

@@ -460,9 +460,9 @@ runtime/
   ctx_switch_x86_64.S  the x86-64 context switch itself
   scheduler.h/.c       the M:N scheduler — not yet wired to spawn/Chan
   reactor.h/.c         epoll reactor, park/unpark, blocking-FFI handoff
-lib/                   the standard library, written in the language itself (74 modules)
+lib/                   the standard library, written in the language itself (76 modules)
   os.m31 fs.m31 io.m31 net.m31 term.m31 ...       the everyday modules, at the top
-  crypto/                                         sha256 sha512 x25519 ed25519 aes ... (17)
+  crypto/                                         sha256 sha512 x25519 ed25519 aes bcrypt ... (19)
   encoding/                                       base64 csv der hexcodec html json
   compress/ hash/                                 zlib (inflate); crc32
   net/ pki/ ssh/ text/ tls/                       http, https and httpfile (ranges); x509

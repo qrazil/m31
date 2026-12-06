@@ -122,6 +122,11 @@ const MODULES: &[(&str, &str)] = &[
         "crypto.bcryptpbkdf",
         include_str!("../../lib/crypto/bcryptpbkdf.m31"),
     ),
+    ("crypto.bcrypt", include_str!("../../lib/crypto/bcrypt.m31")),
+    (
+        "crypto.blowfish",
+        include_str!("../../lib/crypto/blowfish.m31"),
+    ),
     (
         "crypto.rsasign",
         include_str!("../../lib/crypto/rsasign.m31"),

@@ -1,0 +1,307 @@
+/* bcrypt password hashes (Provos and Mazieres, 1999), the `$2b$` strings
+ * OpenBSD, libxcrypt, Python's `bcrypt` and Rust's `bcrypt` crate write.
+ *
+ * API */
+// ---
+/*   bool ok = bcrypt.is_match(password, stored);            // stored: "$2b$12$..."
+ *   Result<str, bcrypt.Error> made = bcrypt.hash(password, 12);
+ *   Result<str, bcrypt.Error> same = bcrypt.hash_with_salt(password, 12, salt16);
+ *
+ * `password` is octets (a login form's UTF-8, as it came). `stored` is the
+ * 60-character hash: `$2` + `a`, `b` or `y` + `$`, a two-digit cost from 04
+ * to 31, `$`, 22 characters of salt and 31 of hash, in bcrypt's own base64
+ * (`./A-Za-z0-9`, no padding).
+ *
+ * **Compatibility.** The result is OpenBSD's `bcrypt_hashpass`: the password
+ * plus its terminating NUL is the key, cut to 72 octets, so octets after the
+ * 72nd never matter. `$2a$`, `$2b$` and `$2y$` are computed the same way and
+ * differ only in the prefix kept in the output -- as libxcrypt, Python's
+ * `bcrypt` and Rust's `bcrypt` do. Two historic bugs are *not* reproduced:
+ * crypt_blowfish's sign-extension bug before 1.1 (`$2x$`, refused here) and
+ * OpenBSD's own pre-2014 `$2a$` length wrap for passwords of 255 octets or
+ * more. tests/bcrypt/test.sh checks this against libxcrypt.
+ *
+ * **A password holding a NUL octet** cannot be expressed to the C
+ * implementations (they stop at the first NUL), so it is refused rather than
+ * silently cut: `hash` answers `Error.Nul` and `is_match` answers `false`,
+ * like Python's `bcrypt`.
+ *
+ * **is_match** recomputes the hash with the stored salt and cost and compares
+ * the two 60-character strings with `consttime.is_equal`, so its time does
+ * not tell where they differ. A stored hash that does not parse -- wrong
+ * length, unknown prefix, cost outside 04..31, a character outside the
+ * alphabet, a salt whose last character carries bits bcrypt never encodes --
+ * is simply `false`: `is_match` has one question to answer.
+ *
+ * **Cost** is the base-2 logarithm of the key schedule's rounds: 12 is 4096
+ * rounds, about 0.45 s on an i7-8750H (tests/bcrypt/test.sh). A stored
+ * hash chooses its own cost, so whoever writes the hashes decides how long a
+ * check takes. `hash` with a cost outside 4..31 traps: that is a constant in
+ * the caller, not input. */
+// --- not constant time, and why that is accepted -----------------------------
+/*
+ * The key schedule indexes Blowfish's S-boxes with password-derived data, as
+ * every bcrypt does; that is inherent to the algorithm. What a timing
+ * attacker could otherwise use -- an early exit on the first differing
+ * character -- is closed by the constant-time comparison. */
+
+import crypto.blowfish;
+import crypto.consttime;
+import random;
+
+/// Why `hash` refused. Payload-free (docs/errors-decision.md §4).
+pub enum Error {
+    /// The password holds a NUL octet, which C bcrypt cannot represent.
+    Nul;
+    /// The salt given to `hash_with_salt` is not 16 octets.
+    Salt;
+}
+
+/** A sentence saying what was wrong. A method named `to_str`, so
+ * `print(e)` prints it. */
+pub str Error.to_str() {
+    match (this) {
+        case Nul: {
+            return "bcrypt: the password contains a NUL octet";
+        }
+        case Salt: {
+            return "bcrypt: the salt is not 16 octets";
+        }
+    }
+}
+
+/// The lowest and highest cost a hash may carry.
+pub const int MIN_COST = 4;
+pub const int MAX_COST = 31;
+const str ALPHABET = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const str MAGIC_TEXT = "OrpheanBeholderScryDoubt";
+const int KEY_LIMIT = 72;
+
+/** Whether `password` matches the hash `stored`. `false` for a wrong
+ * password, for a password holding a NUL octet and for a `stored` that is not
+ * a well-formed `$2a$`, `$2b$` or `$2y$` hash. Takes as long as `stored`'s
+ * cost asks, whatever the answer. */
+pub bool is_match(bytes password, str stored) {
+    bytes text = stored.to_bytes();
+    if (text.size() != 60 || text[0] != 36 || text[1] != 50 || text[3] != 36 || text[6] != 36) {
+        return false;
+    }
+    int minor = text[2];
+    if (minor != 97 && minor != 98 && minor != 121) {
+        return false;
+    }
+    int cost = two_digits(text[4], text[5]);
+    if (cost < MIN_COST || cost > MAX_COST) {
+        return false;
+    }
+    bytes salt = [];
+    match (decode(text.substr(7, 29), 16)) {
+        case Some(bytes decoded): {
+            salt = decoded;
+        }
+        case None: {
+            return false;
+        }
+    }
+    if (has_nul(password)) {
+        return false;
+    }
+    str computed = compute(password, cost, salt, stored.substr(0, 4));
+    return consttime.is_equal(computed.to_bytes(), text);
+}
+
+/** A new `$2b$` hash of `password` at `cost` (4..31; anything else traps),
+ * with a fresh salt from the operating system. `Err(Error.Nul)` if the
+ * password holds a NUL octet. */
+pub Result<str, Error> hash(bytes password, int cost) {
+    return hash_with_salt(password, cost, random.system().octets(16));
+}
+
+/** The `$2b$` hash of `password` at `cost` (4..31; anything else traps) with
+ * the given 16-octet `salt`: for reproducing a known hash. A login system
+ * wants `hash`, whose salt is fresh. */
+pub Result<str, Error> hash_with_salt(bytes password, int cost, bytes salt) {
+    if (cost < MIN_COST || cost > MAX_COST) {
+        trap("bcrypt: cost " + cost.to_str() + " is outside 4..31");
+    }
+    if (salt.size() != 16) {
+        return Result<str, Error>.Err(Error.Salt);
+    }
+    if (has_nul(password)) {
+        return Result<str, Error>.Err(Error.Nul);
+    }
+    return Result<str, Error>.Ok(compute(password, cost, salt, "$2b$"));
+}
+
+// --- the algorithm ------------------------------------------------------------------
+
+/* The whole hash string: `prefix` ("$2b$" and the like), the cost, the salt
+ * and the 23 octets of OpenBSD's `bcrypt_hashpass`. */
+str compute(bytes password, int cost, bytes salt, str prefix) {
+    /* The key is the password and its NUL, cut to 72 octets, read cyclically
+     * for the 18 words the P-array takes. */
+    bytes key = password.substr(0, min(password.size(), KEY_LIMIT));
+    if (key.size() < KEY_LIMIT) {
+        key.push(0);
+    }
+    Array<int> key_words = blowfish.stream_words(key, 18);
+    Array<int> salt_words = blowfish.stream_words(salt, 4);
+    Array<int> none = [];
+    Array<int> state = blowfish.initial_state();
+    blowfish.expand(state, salt_words, key_words);
+    int rounds = 1 << cost;
+    int round = 0;
+    while (round < rounds) {
+        blowfish.expand(state, none, key_words);
+        blowfish.expand(state, none, salt_words);
+        round = round + 1;
+    }
+    Array<int> words = blowfish.stream_words(MAGIC_TEXT.to_bytes(), 6);
+    for (int pass in 0 .. 64) {
+        blowfish.encipher(state, words, 0);
+        blowfish.encipher(state, words, 2);
+        blowfish.encipher(state, words, 4);
+    }
+    bytes digest = [0; 24];
+    for (int index in 0 .. 6) {
+        digest[index * 4] = words[index] >> 24 & 0xFF;
+        digest[index * 4 + 1] = words[index] >> 16 & 0xFF;
+        digest[index * 4 + 2] = words[index] >> 8 & 0xFF;
+        digest[index * 4 + 3] = words[index] & 0xFF;
+    }
+    blowfish.wipe(state);
+    blowfish.wipe(key_words);
+    for (int index in 0 .. key.size()) {
+        key[index] = 0;
+    }
+    str cost_text = cost.to_str();
+    if (cost < 10) {
+        cost_text = "0" + cost_text;
+    }
+    str out = prefix + cost_text + "$" + encode(salt) + encode(digest.substr(0, 23));
+    for (int index in 0 .. digest.size()) {
+        digest[index] = 0;
+    }
+    return out;
+}
+
+// Whether `data` holds a NUL octet.
+bool has_nul(bytes data) {
+    for (int octet in data) {
+        if (octet == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int min(int left, int right) {
+    if (left < right) {
+        return left;
+    }
+    return right;
+}
+
+// Two ASCII digits as a number, or -1.
+int two_digits(int high, int low) {
+    if (high < 48 || high > 57 || low < 48 || low > 57) {
+        return -1;
+    }
+    return (high - 48) * 10 + (low - 48);
+}
+
+// --- bcrypt's base64 --------------------------------------------------------------
+/*
+ * The usual three-octets-to-four-characters grouping, most significant bits
+ * first, with bcrypt's alphabet and no padding: a final one octet is two
+ * characters, a final two are three. */
+
+str encode(bytes data) {
+    bytes alphabet = ALPHABET.to_bytes();
+    bytes out = [];
+    int index = 0;
+    while (index < data.size()) {
+        int first = data[index];
+        out.push(alphabet[first >> 2]);
+        int carry = (first & 3) << 4;
+        if (index + 1 >= data.size()) {
+            out.push(alphabet[carry]);
+            break;
+        }
+        int second = data[index + 1];
+        out.push(alphabet[carry | second >> 4]);
+        carry = (second & 15) << 2;
+        if (index + 2 >= data.size()) {
+            out.push(alphabet[carry]);
+            break;
+        }
+        int third = data[index + 2];
+        out.push(alphabet[carry | third >> 6]);
+        out.push(alphabet[third & 63]);
+        index = index + 3;
+    }
+    match (out.utf8()) {
+        case Some(str text): {
+            return text;
+        }
+        case None: {
+            trap("bcrypt: the alphabet is ASCII");
+        }
+    }
+}
+
+/* Decodes `text` into exactly `count` octets. `None` for a
+ * character outside the alphabet, a length that is not the canonical one for
+ * `count`, or a last character whose unused low bits are not zero (so that
+ * one salt has one spelling, and `is_match`'s string comparison is exact). */
+Option<bytes> decode(bytes text, int count) {
+    bytes out = [];
+    int want = count / 3 * 4;
+    if (count % 3 == 1) {
+        want = want + 2;
+    } else if (count % 3 == 2) {
+        want = want + 3;
+    }
+    if (text.size() != want) {
+        return Option<bytes>.None;
+    }
+    int bits = 0;
+    int held = 0;
+    for (int index in 0 .. text.size()) {
+        int value = alphabet_value(text[index]);
+        if (value < 0) {
+            return Option<bytes>.None;
+        }
+        bits = bits << 6 | value;
+        held = held + 6;
+        if (held >= 8) {
+            held = held - 8;
+            out.push((bits >> held) & 0xFF);
+            bits = bits & ((1 << held) - 1);
+        }
+    }
+    if (bits != 0 || out.size() != count) {
+        return Option<bytes>.None;
+    }
+    return Option<bytes>.Some(out);
+}
+
+// The value of one bcrypt base64 character, or -1.
+int alphabet_value(int code) {
+    if (code == 46) {
+        return 0;
+    }
+    if (code == 47) {
+        return 1;
+    }
+    if (code >= 65 && code <= 90) {
+        return code - 63;
+    }
+    if (code >= 97 && code <= 122) {
+        return code - 69;
+    }
+    if (code >= 48 && code <= 57) {
+        return code + 6;
+    }
+    return -1;
+}

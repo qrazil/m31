@@ -1,0 +1,16 @@
+/* How long one cost-12 bcrypt verify takes: three runs, each printed in
+ * milliseconds as `verify_ms N`. The hash was made by libxcrypt. */
+import crypto.bcrypt;
+import timer;
+
+bytes password = "correct horse battery staple".to_bytes();
+str stored = "$2b$12$R9h/cIPz0gi.URNNX3kh2Otypn3bkM7zQS85euTJzcVyrV1urxB.O";
+for (int run in 0 .. 3) {
+    int start = timer.monotonic_ns();
+    bool is_good = bcrypt.is_match(password, stored);
+    int took = (timer.monotonic_ns() - start) / 1000000;
+    if (!is_good) {
+        print("FAIL the cost-12 hash did not verify");
+    }
+    print("verify_ms " + took.to_str());
+}
