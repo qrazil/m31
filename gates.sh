@@ -231,6 +231,16 @@ run "realpath, readlink, monotonic clock" bash tests/fs/test_realpath.sh
 # read_request_stream / start_response): 48 MiB echoed through a live socket
 # in constant memory, checked byte for byte by Python.
 run "http server streaming" bash tests/http/test_server_stream.sh
+# lib/compress/zlib.m31 and lib/hash/crc32.m31 against Python's zlib: stored,
+# fixed and dynamic blocks, raw and zlib streams, the output limit, the
+# refusals, and both check values on every output.
+run "inflate and crc32 vs python3 zlib" bash -c 'bash tests/compress/test_zlib.sh && bash tests/hash/test_crc32.sh'
+# io.File.sync and fs.sync_directory, counted from outside by a syscall
+# tracer (strace, else gdb) on both sys-layer backends.
+run "fsync reaches the kernel" bash tests/fs/test_sync.sh
+# lib/net/httpfile.m31: Range, If-Range, and serve_file's responses read
+# back through http.read_response.
+run "http byte ranges and serve_file" bash tests/http/test_range.sh
 
 # The formatter must not change what a program means, and must reach a fixed
 # point. Both are checked against every corpus program rather than asserted:

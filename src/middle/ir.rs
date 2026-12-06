@@ -611,6 +611,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_open",
         "rt_close",
         "rt_seek",
+        "rt_fsync",
         "rt_read",
         "rt_read_chunk",
         "rt_write",

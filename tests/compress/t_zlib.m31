@@ -1,0 +1,124 @@
+/* `zlib.decompress`, `zlib.inflate_at`, `zlib.adler32` and `crc32.sum`
+ * against Python's zlib, over the fixtures tests/compress/oracle_zlib.py
+ * writes.
+ *
+ *   python3 -I tests/compress/oracle_zlib.py DIR > want
+ *   ./t_zlib DIR > got
+ *   diff <(sort got) <(sort want)
+ *
+ * One line per fixture:
+ *
+ *   <name> ok <octets> <sha256> <adler32> <crc32> <used>
+ *   <name> err
+ *
+ * `<name>.z` is decoded with `decompress`, `<name>.raw` with `inflate_at`
+ * from offset 0 (`<used>` is how much input it took; `-` for a zlib stream).
+ * A name starting `limit<N>-` is decoded with `limit: N`. The throughput of
+ * the largest output is printed to stderr, `inflate: ... MB/s`. */
+
+import compress.zlib;
+import crypto.sha256;
+import hash.crc32;
+import io;
+import os;
+import fs;
+import text;
+import date;
+
+int limit_of(str name) {
+    if (!name.starts_with("limit")) {
+        return -1;
+    }
+    match (name.index_of("-")) {
+        case Some(int dash): {
+            match (name.substr(5, dash).parse_int()) {
+                case Some(int limit): {
+                    return limit;
+                }
+                case None: {
+                    return -1;
+                }
+            }
+        }
+        case None: {
+            return -1;
+        }
+    }
+}
+
+str line_of(str name, bytes out, str used) {
+    return name + " ok " + out.size().to_str() + " " + sha256.hex(out) + " " + zlib.adler32(out).to_str() + " " + crc32.sum(out).to_str() + " " + used;
+}
+
+List<str> argv = os.arguments();
+if (argv.size() < 2) {
+    io.eprint("usage: t_zlib <fixture-dir>");
+    os.exit(2);
+}
+str directory = argv[1];
+List<str> names = [];
+match (fs.listdir(directory)) {
+    case Ok(List<str> found): {
+        names = found;
+    }
+    case Err(io.Error error): {
+        io.eprint("cannot list " + directory + ": " + error.to_str());
+        os.exit(2);
+    }
+}
+int best_bytes = 0;
+int best_ns = 0;
+for (str file_name in names) {
+    bool is_raw = file_name.ends_with(".raw");
+    str name = text.strip_suffix(text.strip_suffix(file_name, ".raw"), ".z");
+    int limit = limit_of(name);
+    bytes stream = [];
+    match (io.read_bytes(fs.join(directory, file_name))) {
+        case Ok(bytes found): {
+            stream = found;
+        }
+        case Err(io.Error error): {
+            io.eprint("cannot read " + file_name + ": " + error.to_str());
+            os.exit(2);
+        }
+    }
+    int started = date.now_ns();
+    bytes out = [];
+    str used = "-";
+    bool is_ok = false;
+    if (is_raw) {
+        match (zlib.inflate_at(stream, 0, limit: limit)) {
+            case Ok(zlib.Decoded decoded): {
+                out = decoded.data;
+                used = decoded.used.to_str();
+                is_ok = true;
+            }
+            case Err(zlib.Error error): {
+                io.eprint("  " + name + ": " + error.to_str());
+            }
+        }
+    } else {
+        match (zlib.decompress(stream, limit: limit)) {
+            case Ok(bytes decoded): {
+                out = decoded;
+                is_ok = true;
+            }
+            case Err(zlib.Error error): {
+                io.eprint("  " + name + ": " + error.to_str());
+            }
+        }
+    }
+    int elapsed = date.now_ns() - started;
+    if (is_ok) {
+        print(line_of(name, out, used));
+        if (out.size() > best_bytes) {
+            best_bytes = out.size();
+            best_ns = elapsed;
+        }
+    } else {
+        print(name + " err");
+    }
+}
+if (best_ns > 0) {
+    io.eprint("inflate: largest output " + best_bytes.to_str() + " octets in " + (best_ns / 1_000_000).to_str() + " ms = " + (best_bytes * 1_000 / best_ns).to_str() + " MB/s");
+}

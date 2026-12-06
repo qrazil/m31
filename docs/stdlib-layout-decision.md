@@ -6,9 +6,11 @@ Status: decided and implemented in 0.4.0.
 
 | Group | Modules |
 |---|---|
+| `compress` | zlib |
 | `crypto` | aes aesgcm bignum chacha20poly1305 consttime ecdsa ecdsasign ed25519 field25519 hkdf hmac rsa scalar25519 sha1digest sha256 sha512 x25519 |
 | `encoding` | base64 csv der hexcodec html json |
-| `net` | deadlinestream http https |
+| `hash` | crc32 |
+| `net` | deadlinestream http httpfile https |
 | `pki` | clientcert ocsp signingkey x509 x509chain |
 | `ssh` | sshauth sshclient sshexec sshhosts sshkey |
 | `text` | diff regex unicode |

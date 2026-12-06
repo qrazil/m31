@@ -1,0 +1,120 @@
+/* `io.File.sync` and `fs.sync_directory`: an atomic replace done the
+ * durable way, and the refusals.
+ *
+ *   ./t_sync DIR
+ *
+ * Writes DIR/state.json through a temporary file -- write, `sync`, close,
+ * rename over, `sync_directory` -- reads it back, then checks the errors.
+ * Exactly three fsync(2) calls succeed: the temporary file, DIR, and a file
+ * opened for reading. tests/fs/test_sync.sh counts them from outside with a
+ * syscall tracer. Prints `N passed, M failed`. */
+
+import io;
+import fs;
+import os;
+
+type Tally {
+    int passed = 0;
+    int failed = 0;
+}
+
+void Tally.check(str what, bool is_good) {
+    if (is_good) {
+        passed = passed + 1;
+    } else {
+        print("FAIL " + what);
+        failed = failed + 1;
+    }
+}
+
+str error_name(io.Error error) {
+    match (error) {
+        case NotFound: {
+            return "NotFound";
+        }
+        case NotADirectory: {
+            return "NotADirectory";
+        }
+        case PermissionDenied: {
+            return "PermissionDenied";
+        }
+        case IsDirectory: {
+            return "IsDirectory";
+        }
+        case AlreadyExists: {
+            return "AlreadyExists";
+        }
+        case NotEmpty: {
+            return "NotEmpty";
+        }
+        case InvalidUtf8: {
+            return "InvalidUtf8";
+        }
+        case Other(int code): {
+            return "Other(" + code.to_str() + ")";
+        }
+    }
+}
+
+str outcome(Result<bool, io.Error> result) {
+    match (result) {
+        case Ok: {
+            return "Ok";
+        }
+        case Err(io.Error error): {
+            return error_name(error);
+        }
+    }
+}
+
+List<str> argv = os.arguments();
+if (argv.size() < 2) {
+    io.eprint("usage: t_sync <dir>");
+    os.exit(2);
+}
+str directory = argv[1];
+str target = fs.join(directory, "state.json");
+str temporary = target + ".tmp";
+str content = "{\"version\":1,\"progress\":{}}\n";
+Tally tally = Tally();
+match (io.open(temporary, mode: io.Mode.Write, perm: 0o600)) {
+    case Ok(io.File file): {
+        tally.check("write the temporary file", file.write(content.to_bytes()).is_ok());
+        tally.check("sync the temporary file", outcome(file.sync()) == "Ok");
+        tally.check("close the temporary file", file.close().is_ok());
+    }
+    case Err(io.Error error): {
+        tally.check("open the temporary file: " + error_name(error), false);
+    }
+}
+tally.check("rename it over the target", fs.rename(temporary, target).is_ok());
+tally.check("sync the directory", outcome(fs.sync_directory(directory)) == "Ok");
+match (io.read(target)) {
+    case Ok(str back): {
+        tally.check("the target holds what was written", back == content);
+    }
+    case Err(io.Error error): {
+        tally.check("read the target back: " + error_name(error), false);
+    }
+}
+tally.check("the temporary name is gone", !fs.is_present(temporary));
+// A file opened for reading can be synced too: fsync needs no write access.
+match (io.open(target)) {
+    case Ok(io.File reader): {
+        tally.check("sync a file opened for reading", outcome(reader.sync()) == "Ok");
+    }
+    case Err(io.Error error): {
+        tally.check("open the target to read: " + error_name(error), false);
+    }
+}
+// The refusals: no fsync is reached in any of them.
+str got = outcome(fs.sync_directory(target));
+tally.check("sync_directory of a file is NotADirectory, got " + got, got == "NotADirectory");
+got = outcome(fs.sync_directory(fs.join(directory, "missing")));
+tally.check("sync_directory of nothing is NotFound, got " + got, got == "NotFound");
+got = outcome(fs.sync_directory(""));
+tally.check("sync_directory of an empty path is refused, got " + got, got != "Ok");
+print(tally.passed.to_str() + " passed, " + tally.failed.to_str() + " failed");
+if (tally.failed > 0) {
+    os.exit(1);
+}

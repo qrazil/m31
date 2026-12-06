@@ -3,6 +3,29 @@
 Versions follow the git tags of this repository. The dates are the day the
 change landed on master.
 
+## Unreleased (local branch feat/neo-reader-libs)
+
+### Added
+
+- **`compress.zlib`**: DEFLATE (RFC 1951) and zlib (RFC 1950) decoding --
+  `inflate`, `inflate_at`, `decompress`, `decompress_at`, `adler32` -- and
+  the stored-block writers `deflate_stored` and `compress`. Promoted from
+  gitui's `GIT_zlib.m31`, behaviour unchanged, `limit:` kept as the
+  zip-bomb guard. Checked against Python's zlib (`tests/compress/test_zlib.sh`)
+  and against real EPUB/CBZ entries (`tests/compress/test_library_zip.sh`).
+- **`hash.crc32`**: the zip/gzip/PNG CRC-32, `sum` and the running
+  `update(crc, data, start:, end:)`. `tests/hash/test_crc32.sh`.
+- **`io.File.sync()`** and **`fs.sync_directory(path)`**: fsync(2) on a file,
+  and on a directory so a rename is durable -- the two halves of an atomic
+  replace. A new sys-layer call, `sys_fsync` (libc `fsync`; raw `fsync` 74
+  on x86-64, 82 on aarch64 and riscv64), and its primitive `__fsync`.
+  `tests/fs/test_sync.sh` traces the calls.
+- **`net.httpfile`**: `parse_range` and `select_range` (one byte range,
+  RFC 9110 §14: multi-range and malformed fields ignored, 416 past the end,
+  `If-Range`), `etag`, and `serve_file`, which streams a file -- whole, as
+  one range, or a 416 -- through `http.start_response` in 64 KiB pieces.
+  `tests/http/test_range.sh`.
+
 ## 0.14.2 (2026-11-05)
 
 ### Fixed

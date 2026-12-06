@@ -94,6 +94,7 @@ them all.
 | `sys_write(fd, buf, n)` | bytes (may be short) | `write` | `write` 1 | `write` 64 |
 | `sys_close(fd)` | 0 | `close` | `close` 3 | `close` 57 |
 | `sys_lseek(fd, off, whence)` | new offset | `lseek` | `lseek` 8 | `lseek` 62 |
+| `sys_fsync(fd)` | 0 | `fsync` | `fsync` 74 | `fsync` 82 |
 | `sys_fstat(fd, &SysStat)` | 0 | `fstat` | `statx` 332 | `statx` 291 |
 | `sys_isatty(fd)` | 1 or 0 | `isatty` | `ioctl(TCGETS)` 16 | `ioctl(TCGETS)` 29 |
 | `sys_mkdir(path, mode)` | 0 | `mkdir` | `mkdirat` 258 | `mkdirat` 34 |

@@ -427,6 +427,7 @@ decides anything is in `lib/io.m31` and `lib/fs.m31`:
 | `__write_str(int fd, str s, int off, int n)` | `sys_write` | the same from a `str`, so text is not copied into `bytes` to be written |
 | `__close(int fd)` | `sys_close` | 0 |
 | `__seek(int fd, int off, int whence)` | `sys_lseek` | the new offset |
+| `__fsync(int fd)` | `sys_fsync` | 0; `io.File.sync` and `fs.sync_directory` (a directory opened read-only) |
 | `__fstat(int fd, List<int> out)` | `sys_fstat` | pushes size, mode, mtime_ns |
 | `__stat(str path, bool follow, List<int> out)` | `sys_stat` | the same, by name; `follow` false is lstat |
 | `__mkdir(str path, int mode)` | `sys_mkdir` | 0 |

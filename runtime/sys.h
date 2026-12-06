@@ -365,6 +365,12 @@ int64_t sys_read(int64_t fd, void *buf, int64_t n);               /* bytes, 0 at
 int64_t sys_write(int64_t fd, const void *buf, int64_t n);        /* bytes, may be short */
 int64_t sys_close(int64_t fd);                                    /* 0 */
 int64_t sys_lseek(int64_t fd, int64_t off, int64_t whence);       /* new offset */
+/* Wait until the file's data and metadata are on stable storage. On a
+ * directory opened read-only it makes the names in it durable -- the half
+ * of an atomic replace (write a temporary, rename it over) that a rename
+ * alone does not promise. macOS's fsync reaches the drive's cache, not the
+ * platter (F_FULLFSYNC does that); this is POSIX's promise, no more. */
+int64_t sys_fsync(int64_t fd);                                    /* 0 */
 int64_t sys_fstat(int64_t fd, SysStat *st);                       /* 0 */
 int64_t sys_isatty(int64_t fd);                                   /* 1 or 0, never fails */
 

@@ -1,0 +1,165 @@
+/* Zip entries read off disk and decoded with `zlib.inflate` and
+ * `crc32.update`, checked against what Python's `zipfile` says they hold.
+ *
+ *   python3 -I tests/compress/zip_manifest.py ARCHIVE... > manifest
+ *   ./t_zipentries manifest
+ *
+ * One manifest line per entry, tab-separated:
+ *
+ *   <archive> <data offset> <compressed size> <method> <size> <crc32> <sha256>
+ *
+ * The data offset is where the entry's compressed octets start (past its
+ * local header), so this program needs no zip parser of its own: it seeks
+ * there with `io.File.seek`, reads the compressed octets, inflates them
+ * (method 8) or takes them as they are (method 0) with `limit:` set to the
+ * declared size, and checks three things -- the size, the CRC-32 the zip
+ * declares, computed in 64 KiB pieces with `crc32.update`, and the SHA-256
+ * of the bytes `zipfile` read. One line per failure, then `N passed, M
+ * failed` and the inflate throughput on stderr. */
+
+import compress.zlib;
+import crypto.sha256;
+import hash.crc32;
+import io;
+import os;
+import date;
+
+/* The CRC-32 of `data`, a piece at a time, so the running form is what is
+ * checked -- a zip reader streaming an entry calls it this way. */
+int running_crc(bytes data) {
+    int crc = 0;
+    int start = 0;
+    while (start < data.size()) {
+        int end = start + 65536;
+        if (end > data.size()) {
+            end = data.size();
+        }
+        crc = crc32.update(crc, data, start: start, end: end);
+        start = end;
+    }
+    return crc;
+}
+
+int number(str field) {
+    match (field.parse_int()) {
+        case Some(int value): {
+            return value;
+        }
+        case None: {
+            io.eprint("not a number in the manifest: " + field);
+            os.exit(2);
+            return 0;
+        }
+    }
+}
+
+List<str> argv = os.arguments();
+if (argv.size() < 2) {
+    io.eprint("usage: t_zipentries <manifest>");
+    os.exit(2);
+}
+str manifest = "";
+match (io.read(argv[1])) {
+    case Ok(str content): {
+        manifest = content;
+    }
+    case Err(io.Error error): {
+        io.eprint("cannot read " + argv[1] + ": " + error.to_str());
+        os.exit(2);
+    }
+}
+int passed = 0;
+int failed = 0;
+int inflated_bytes = 0;
+int inflate_ns = 0;
+int deflated = 0;
+for (str line in manifest.split("\n")) {
+    if (line.size() == 0) {
+        continue;
+    }
+    List<str> fields = line.split("\t");
+    str archive = fields[0];
+    int offset = number(fields[1]);
+    int compressed_size = number(fields[2]);
+    int method = number(fields[3]);
+    int size = number(fields[4]);
+    int want_crc = number(fields[5]);
+    str want_sha = fields[6];
+    str where = archive + " @" + offset.to_str();
+    bytes packed = [];
+    match (io.open(archive)) {
+        case Ok(io.File file): {
+            match (file.seek(offset)) {
+                case Ok: {
+                }
+                case Err(io.Error error): {
+                    print("FAIL " + where + ": seek: " + error.to_str());
+                    failed = failed + 1;
+                    continue;
+                }
+            }
+            while (packed.size() < compressed_size) {
+                match (file.read(compressed_size - packed.size())) {
+                    case Ok(bytes piece): {
+                        if (piece.size() == 0) {
+                            break;
+                        }
+                        packed.extend(piece);
+                    }
+                    case Err(io.Error error): {
+                        print("FAIL " + where + ": read: " + error.to_str());
+                        break;
+                    }
+                }
+            }
+        }
+        case Err(io.Error error): {
+            print("FAIL " + where + ": open: " + error.to_str());
+            failed = failed + 1;
+            continue;
+        }
+    }
+    if (packed.size() != compressed_size) {
+        print("FAIL " + where + ": read " + packed.size().to_str() + " of " + compressed_size.to_str() + " octets");
+        failed = failed + 1;
+        continue;
+    }
+    bytes plain = [];
+    if (method == 0) {
+        plain = packed;
+    } else if (method == 8) {
+        int started = date.now_ns();
+        match (zlib.inflate(packed, limit: size)) {
+            case Ok(bytes out): {
+                plain = out;
+            }
+            case Err(zlib.Error error): {
+                print("FAIL " + where + ": inflate: " + error.to_str());
+                failed = failed + 1;
+                continue;
+            }
+        }
+        inflate_ns = inflate_ns + date.now_ns() - started;
+        inflated_bytes = inflated_bytes + plain.size();
+        deflated = deflated + 1;
+    } else {
+        print("FAIL " + where + ": method " + method.to_str() + " is neither stored nor deflate");
+        failed = failed + 1;
+        continue;
+    }
+    int got_crc = running_crc(plain);
+    str got_sha = sha256.hex(plain);
+    if (plain.size() != size || got_crc != want_crc || got_sha != want_sha) {
+        print("FAIL " + where + ": size " + plain.size().to_str() + "/" + size.to_str() + " crc " + got_crc.to_str() + "/" + want_crc.to_str() + " sha " + got_sha + "/" + want_sha);
+        failed = failed + 1;
+        continue;
+    }
+    passed = passed + 1;
+}
+if (inflate_ns > 0) {
+    io.eprint("inflate: " + deflated.to_str() + " deflate entries, " + inflated_bytes.to_str() + " octets out in " + (inflate_ns / 1_000_000).to_str() + " ms = " + (inflated_bytes * 1_000 / inflate_ns).to_str() + " MB/s");
+}
+print(passed.to_str() + " passed, " + failed.to_str() + " failed (" + deflated.to_str() + " deflate entries)");
+if (failed > 0) {
+    os.exit(1);
+}

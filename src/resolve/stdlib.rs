@@ -147,6 +147,9 @@ const MODULES: &[(&str, &str)] = &[
         "net.deadlinestream",
         include_str!("../../lib/net/deadlinestream.m31"),
     ),
+    ("compress.zlib", include_str!("../../lib/compress/zlib.m31")),
+    ("hash.crc32", include_str!("../../lib/hash/crc32.m31")),
+    ("net.httpfile", include_str!("../../lib/net/httpfile.m31")),
 ];
 
 /// Modules that exist only for the compiler's own tests, and only when the

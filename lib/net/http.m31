@@ -197,8 +197,9 @@
  *     send one, and adding it would make every response a function of the
  *     wall clock -- untestable, and a dependency on `date` for a field the
  *     caller can set in one line.
- *   - **`Expect: 100-continue`**, HTTP/2, HTTP/3, upgrades, `multipart`,
- *     static file serving and routing.
+ *   - **`Expect: 100-continue`**, HTTP/2, HTTP/3, upgrades, `multipart`
+ *     and routing. Serving one file -- byte ranges, `ETag`, a body
+ *     streamed from disk -- is `lib/net/httpfile.m31`, over this seam.
  *   - **`501` and `505`.** A refusal this module makes answers `400`, or
  *     `431` for a limit. Splitting out "not implemented" and "version not
  *     supported" means carrying a status through every error value, and the

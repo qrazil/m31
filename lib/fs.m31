@@ -12,6 +12,7 @@
  *   fs.remove(path)          -> Result<bool, io.Error>        a file or a link
  *   fs.rmdir(path)           -> Result<bool, io.Error>        an empty directory
  *   fs.rename(from, to)      -> Result<bool, io.Error>
+ *   fs.sync_directory(path)  -> Result<bool, io.Error>        make its renames durable
  *   fs.symlink(target, path) -> Result<bool, io.Error>        a link at path, to target
  *   fs.readlink(path)        -> Result<str, io.Error>         where a link points, as written
  *   fs.realpath(path)        -> Result<str, io.Error>         absolute, no links, no . or ..
@@ -44,6 +45,9 @@ prim int __mkdir(str path, int mode);
 prim int __unlink(str path);
 prim int __rmdir(str path);
 prim int __rename(str from, str to_path);
+prim int __open(str path, int flags, int mode);
+prim int __fsync(int descriptor);
+prim int __close(int descriptor);
 prim int __symlink(str target, str path);
 /* The target's bytes into `buffer`, at most its size: the count, or -errno.
  * A count equal to the size may be a cut target (runtime/sys.h). */
@@ -238,6 +242,33 @@ pub Result<bool, io.Error> rmdir(str path) {
  * `Other(18)` (EXDEV), and copying is the caller's decision. */
 pub Result<bool, io.Error> rename(str from, str to_path) {
     return done(__rename(from, to_path));
+}
+
+/** Make the names in the directory `path` durable: open it, fsync(2) it,
+ * close it.
+ *
+ * A `rename`, a new file or a `remove` changes the directory, and the
+ * directory is written out when the kernel chooses -- so after a crash the
+ * old name can come back even though the new file's own data was synced.
+ * Syncing the directory is the last step of an atomic replace: write a
+ * temporary file beside the target, `File.sync` it, close it, `rename` it
+ * over the target, then `sync_directory` the directory holding both.
+ *
+ * `NotADirectory` for a path that is not one. Retried on EINTR. */
+pub Result<bool, io.Error> sync_directory(str path) {
+    /* O_RDONLY | O_DIRECTORY, the sys layer's own bit (runtime/sys.h,
+     * SYS_O_DIRECTORY): a directory is synced through a read-only
+     * descriptor, and the flag refuses a file rather than syncing it. */
+    int descriptor = __open(path, 0o200000, 0);
+    if (descriptor < 0) {
+        return Result<bool, io.Error>.Err(io.from_errno(-descriptor));
+    }
+    int status_code = __fsync(descriptor);
+    while (status_code == -4) {
+        status_code = __fsync(descriptor);
+    }
+    __close(descriptor);
+    return done(status_code);
 }
 
 /** Make `path` a symbolic link to `target`. The target is stored as

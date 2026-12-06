@@ -64,6 +64,7 @@
 #define NR_setsockopt   54
 #define NR_getsockopt   55
 #define NR_fcntl        72
+#define NR_fsync        74
 #define NR_chdir        80
 #define NR_getcwd       79
 #define NR_kill         62
@@ -86,6 +87,7 @@
 #define NR_statx        332
 #elif defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)
 #define NR_fcntl         25
+#define NR_fsync         82
 #define NR_dup3          24
 #define NR_setsid       157
 #define NR_chdir         49
@@ -231,6 +233,10 @@ int64_t sys_write(int64_t fd, const void *buf, int64_t n) {
 
 int64_t sys_close(int64_t fd) {
     return sc(NR_close, fd, 0, 0, 0, 0, 0);
+}
+
+int64_t sys_fsync(int64_t fd) {
+    return sc(NR_fsync, fd, 0, 0, 0, 0, 0);
 }
 
 int64_t sys_lseek(int64_t fd, int64_t off, int64_t whence) {

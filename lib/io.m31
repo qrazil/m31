@@ -20,6 +20,7 @@
  *   f.seek_by(d)               -> Result<int, Error>    `d` from where `read` continues
  *   f.seek_from_end(n)         -> Result<int, Error>    to `n` from the end (0 or below)
  *   f.tell()                   -> Result<int, Error>    where `read` continues
+ *   f.sync()                   -> Result<bool, Error>   wait until the file is on disk
  *   f.close()                  -> Result<bool, Error>
  *
  *   io.Stream                 interface                the five methods above
@@ -67,6 +68,7 @@ prim int __read_chunk(int descriptor, int max_n, bytes out);
 prim int __write_str(int descriptor, str text, int off, int byte_count);
 prim int __close(int descriptor);
 prim int __seek(int descriptor, int off, int whence);
+prim int __fsync(int descriptor);
 prim int __fstat(int descriptor, List<int> out);
 prim void __out_flush();
 
@@ -490,6 +492,35 @@ pub Result<int, Error> File.tell() {
         return Result<int, Error>.Err(from_errno(-here));
     }
     return Result<int, Error>.Ok(here - (end - position));
+}
+
+/** Wait until everything written to the file -- its data and its size,
+ * mtime and the rest of its metadata -- is on stable storage: fsync(2).
+ *
+ * `write` hands bytes to the kernel, and the kernel writes them out when it
+ * chooses; a crash before then loses them even though `write` said `Ok`.
+ * `sync` is the point after which they survive a power cut. The usual
+ * shape is an atomic replace: write a temporary file, `sync` it, `close`
+ * it, `fs.rename` it over the old name, then `fs.sync_directory` the directory
+ * so the rename itself is durable.
+ *
+ * Writes are not buffered here, so there is nothing of this `File`'s own
+ * to flush first. A pipe, a socket or a terminal answers `Err`
+ * (`Other(22)`, EINVAL); a file system that cannot sync answers what it
+ * says. Retried on EINTR. Syncing a closed file traps. */
+pub Result<bool, Error> File.sync() {
+    if (!is_live) {
+        trap("sync on a closed file");
+    }
+    while (true) {
+        int status_code = __fsync(descriptor);
+        if (status_code == 0) {
+            return Result<bool, Error>.Ok(true);
+        }
+        if (status_code != -4) {
+            return Result<bool, Error>.Err(from_errno(-status_code));
+        }
+    }
 }
 
 /* The three seeks, on the kernel's own `whence` numbers (SET 0, CUR 1,

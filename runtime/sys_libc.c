@@ -127,6 +127,10 @@ int64_t sys_close(int64_t fd) {
     return ret(close((int)fd));
 }
 
+int64_t sys_fsync(int64_t fd) {
+    return ret(fsync((int)fd));
+}
+
 int64_t sys_lseek(int64_t fd, int64_t off, int64_t whence) {
     int w = whence == SYS_SEEK_CUR ? SEEK_CUR : whence == SYS_SEEK_END ? SEEK_END : SEEK_SET;
     return ret((int64_t)lseek((int)fd, (off_t)off, w));

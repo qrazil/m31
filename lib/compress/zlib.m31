@@ -1,0 +1,762 @@
+/* DEFLATE decompression (RFC 1951) and the zlib wrapper around it (RFC 1950),
+ * written in the language.
+ *
+ * Zip entries (EPUB, CBZ, docx), PDF `FlateDecode` streams, PNG `IDAT` and
+ * git objects are all DEFLATE underneath, so this is the one decoder the
+ * library has for every one of them. It is the place where a decoder that
+ * accepts a stream nobody else accepts is a security bug rather than a
+ * curiosity -- so it is strict, and every refusal has a name.
+ *
+ * API */
+// ---
+/*   zlib.decompress(source)            -> Result<bytes, Error>   RFC 1950, checked
+ *   zlib.decompress(source, limit: n)  -> the same, refusing to emit more than n
+ *   zlib.decompress_at(source, start)  -> Result<Decoded, Error> RFC 1950,
+ *                                         starting at `source[start]`, reporting how
+ *                                         many input octets it consumed
+ *   zlib.inflate(source)               -> Result<bytes, Error>   raw RFC 1951
+ *   zlib.inflate_at(source, start)     -> Result<Decoded, Error> raw RFC 1951,
+ *                                         starting at `source[start]`, reporting how
+ *                                         many input octets it consumed
+ *   zlib.adler32(b)                    -> int, the RFC 1950 check value
+ *   zlib.deflate_stored(data)          -> bytes   RFC 1951, uncompressed stored blocks
+ *   zlib.compress(data)                -> bytes   RFC 1950 wrapping the above
+ *
+ * `decompress` verifies the two-octet header, refuses a preset dictionary,
+ * and verifies the trailing Adler-32 against what it produced. A stream whose
+ * check value does not match is an error and not a warning: the bytes came off
+ * a disk, and the one thing the format offers to say they arrived intact is
+ * worth the one pass it costs. A raw stream (`inflate`) has no check value of
+ * its own; the container around it carries one (a zip entry's CRC-32, which
+ * `hash.crc32` computes).
+ *
+ * **`limit` is the zip-bomb guard.** DEFLATE can expand a thousandfold, so a
+ * caller that knows how large the output should be -- a zip entry's declared
+ * size, a PDF image's width times height -- passes it, and a stream that
+ * would produce more is refused with `TooBig` as soon as it passes the limit,
+ * not after the memory is gone. -1, the default, is no limit, and is right
+ * only for input the program wrote itself.
+ *
+ * Provenance: this is gitui's `GIT_zlib.m31` (the git client written in the
+ * language), promoted into the standard library unchanged in behaviour.
+ * */
+// --- `inflate_at`: one DEFLATE stream among several in the same buffer -------
+/*
+ * A git packfile, or a whole zip archive read into memory, is many
+ * independently-compressed streams back to back, so reading one of them
+ * means starting to decompress partway into a buffer that holds more after
+ * it, and stopping exactly where that one stream ends -- DEFLATE streams are
+ * self-terminating (an end-of-block symbol, RFC 1951 §3.2.3), so this never
+ * needs to be told in advance how long the stream is, only where it starts.
+ *
+ * `Bits` already carries its own read position (`position`) rather than assuming
+ * its `source` starts at octet zero -- `decompress` above already begins reading
+ * at `position: 2`, past the two-octet zlib header -- so `inflate_at` costs nothing
+ * new in the reader itself: it is `inflate`'s `Bits` construction with a
+ * caller-given start instead of zero, plus `align()` afterwards (exactly the
+ * alignment `decompress` already does before reading its trailing Adler-32)
+ * to round the stopping point up to the octet boundary the next stream starts
+ * on, and `bits.position - start` for how many input octets that was.
+ *
+ * **No copy.** `bytes` is a reference type (reference §3.10): passing the
+ * whole buffer into `Bits(source, position: start)` aliases it, it does not
+ * clone it, so decompressing one small stream from partway through a large
+ * buffer costs nothing proportional to the buffer's size or to how far into
+ * it the stream sits -- only to the stream's own compressed length.
+ * */
+// --- the bit reader does not fail --------------------------------------------
+/*
+ * Every `Result` here is an enum, and an enum is a heap object (reference
+ * §3.7). A `take(n)` that returned `Result<int, Error>` would therefore
+ * allocate once per bit field read -- several times per symbol, millions of
+ * times for a megabyte -- which is not a price a codec can pay.
+ *
+ * So the reader cannot fail. Past the end of the input it hands back zero bits
+ * and sets `has_overrun`, and every loop that consumes symbols checks `has_overrun` once per
+ * symbol and stops. The cost is that a truncated stream may decode one more
+ * symbol than it should before it is noticed, and that symbol's output is
+ * thrown away with the error; the gain is that the inner loop allocates
+ * nothing. What this must never do is loop forever on a truncated stream, and
+ * it cannot: zero bits decode to *some* symbol, `has_overrun` is already set, and the
+ * check is at the top of the next iteration.
+ * */
+// --- decoding is puff's, not zlib's ------------------------------------------
+/*
+ * Symbols are decoded a bit at a time against the canonical code's per-length
+ * counts, which is Mark Adler's `puff.c` and is the shape RFC 1951 §3.2.2
+ * describes directly. zlib's own decoder builds a multi-level lookup table and
+ * reads several bits at once; that is perhaps three times faster and perhaps
+ * ten times more code, and it pays for its table in a fixed cost per block.
+ * The test driver (tests/compress/t_zlib.m31) prints the throughput it
+ * measured, so the cost of this choice is a number, not a guess. */
+
+/** Why a stream was refused. Payload-free (docs/errors-decision.md §4): the
+ * octet count, the table name, the symbol -- everything a variant used to
+ * carry -- is context the caller already has, from the same call that got
+ * this `Error` back, when it reports. */
+pub enum Error {
+    /// The input ran out mid-stream.
+    Truncated;
+    /// Block type 3, which RFC 1951 reserves and no writer emits.
+    BlockType;
+    /// A stored block's LEN and its one's-complement NLEN disagree.
+    StoredLength;
+    /** A Huffman code table whose lengths claim more codes than exist, or
+     * fewer. */
+    OverSubscribed;
+    /** A code table that leaves some bit patterns undefined, which would let
+     * a stream decode differently in two decoders. */
+    Incomplete;
+    /// Bits that match no code in the table.
+    BadCode;
+    /** A literal/length symbol of 286 or 287, which exist in the code space
+     * and have no meaning. */
+    BadLength;
+    /// A distance symbol of 30 or 31, likewise.
+    BadDistance;
+    /// A back-reference reaching before the start of the output.
+    TooFar;
+    /// The output passed the limit the caller set.
+    TooBig;
+    /// A dynamic block's header counts are out of range: HLIT+257, HDIST+1.
+    BadCounts;
+    /** A code-length repeat of 16 as the very first code, with nothing to
+     * repeat. */
+    NothingToRepeat;
+    /// Code lengths that run past the end of the two tables they describe.
+    TooManyLengths;
+    /** A literal/length table with no code for end-of-block, which could
+     * never terminate. */
+    NoEndOfBlock;
+    /// The zlib header is not one.
+    BadHeader;
+    /** The zlib header asks for a preset dictionary, which no zip, PDF or
+     * git writer uses and this does not implement. */
+    PresetDictionary;
+    /// The trailing Adler-32 does not match what came out.
+    Checksum;
+}
+
+pub str Error.to_str() {
+    match (this) {
+        case Truncated: {
+            return "the deflate stream ends inside a block";
+        }
+        case BlockType: {
+            return "reserved deflate block type 3";
+        }
+        case StoredLength: {
+            return "stored block length does not match its complement";
+        }
+        case OverSubscribed: {
+            return "a code table's lengths describe more codes than a Huffman code has room for";
+        }
+        case Incomplete: {
+            return "a code table is incomplete: some bit patterns decode to nothing";
+        }
+        case BadCode: {
+            return "bits that match no code in the table";
+        }
+        case BadLength: {
+            return "a literal/length symbol has no meaning";
+        }
+        case BadDistance: {
+            return "a distance symbol has no meaning";
+        }
+        case TooFar: {
+            return "a back-reference reaches before the start of the output";
+        }
+        case TooBig: {
+            return "the stream expands past the limit it was allowed";
+        }
+        case BadCounts: {
+            return "a dynamic block's header counts are out of range: the limits are 286 and 30";
+        }
+        case NothingToRepeat: {
+            return "a code-length repeat came first, with no previous length to repeat";
+        }
+        case TooManyLengths: {
+            return "the code lengths run past the end of a table the header declared";
+        }
+        case NoEndOfBlock: {
+            return "the literal/length code has no end-of-block symbol";
+        }
+        case BadHeader: {
+            return "not a zlib header";
+        }
+        case PresetDictionary: {
+            return "the zlib header asks for a preset dictionary";
+        }
+        case Checksum: {
+            return "Adler-32 mismatch";
+        }
+    }
+}
+
+// --- RFC 1951's three tables -------------------------------------------------
+/*
+ * Module constants, so they are static data with no initialisation and no
+ * copy (reference §4.5). The values are quotations from RFC 1951 §3.2.5 and
+ * §3.2.7 and should be read against it. */
+
+/// Base length for literal/length symbols 257..285.
+const Array<int> LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+/// Extra bits that follow each of those.
+const Array<int> LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+/// Base distance for distance symbols 0..29.
+const Array<int> DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+/// Extra bits that follow each of those.
+const Array<int> DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+/// The order a dynamic block's code-length code lengths arrive in.
+const Array<int> CLEN_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+// --- the bit reader ----------------------------------------------------------
+
+/** A DEFLATE stream is read least-significant-bit first within each octet, and
+ * the octets themselves are in order. `value` holds `count` bits not yet handed
+ * out, low bits first. */
+type Bits {
+    bytes source;
+    int position = 0;
+    int value = 0;
+    int count = 0;
+    /** Set the first time a read went past the end. See the module header:
+     * the reader answers zero bits rather than failing, and the caller's loop
+     * checks this once per symbol. */
+    bool has_overrun = false;
+}
+
+/** The next `bit_count` bits as an integer, low bit first. `bit_count` is at most 16 here, so
+ * `value` never holds more than 23 bits and nothing can overflow. */
+int Bits.take(int bit_count) {
+    while (count < bit_count) {
+        if (position >= source.size()) {
+            has_overrun = true;
+            count = count + 8;
+        } else {
+            value = value | source[position] << count;
+            position = position + 1;
+            count = count + 8;
+        }
+    }
+    int taken = value & (1 << bit_count) - 1;
+    value = value >> bit_count;
+    count = count - bit_count;
+    return taken;
+}
+
+/** Drop to the next octet boundary and give back to the stream any whole
+ * octets the accumulator was holding, so `position` is again where reading should
+ * continue. A stored block starts here. */
+void Bits.align() {
+    int back = count / 8;
+    if (back > position) {
+        back = position;
+    }
+    position = position - back;
+    value = 0;
+    count = 0;
+}
+
+/// One octet, read directly. Only valid straight after `align`.
+int Bits.byte() {
+    if (position >= source.size()) {
+        has_overrun = true;
+        return 0;
+    }
+    int octet = source[position];
+    position = position + 1;
+    return octet;
+}
+
+// --- canonical Huffman codes -------------------------------------------------
+
+/** A canonical Huffman code as RFC 1951 §3.2.2 describes it: how many codes
+ * there are of each length, and the symbols in canonical order. `left` is how
+ * much of the code space is unused -- zero for a complete code, negative for
+ * one that claims more than exists. */
+type Huff {
+    Array<int> count = [0; 16];
+    Array<int> symbol = [0; 320];
+    int left = 0;
+}
+
+/** The next symbol, or -1 if the bits match no code. One bit at a time, the
+ * way §3.2.2 defines the code: `first` is the smallest code of this length,
+ * `index` where its symbols start. */
+int Huff.decode(Bits bits) {
+    int code = 0;
+    int first = 0;
+    int index = 0;
+    int length = 1;
+    while (length <= 15) {
+        code = code | bits.take(1);
+        int here = count[length];
+        if (code - first < here) {
+            return symbol[index + code - first];
+        }
+        index = index + here;
+        first = first + here << 1;
+        code = code << 1;
+        length = length + 1;
+    }
+    return -1;
+}
+
+/// The code `lengths[off .. off+n]` describes.
+Huff build(Array<int> lengths, int off, int symbol_count) {
+    Huff huff = Huff();
+    int symbol = 0;
+    while (symbol < symbol_count) {
+        int length = lengths[off + symbol];
+        huff.count[length] = huff.count[length] + 1;
+        symbol = symbol + 1;
+    }
+    if (huff.count[0] == symbol_count) {
+        return huff;
+    }
+    int left = 1;
+    int length = 1;
+    while (length <= 15) {
+        left = left << 1;
+        left = left - huff.count[length];
+        if (left < 0) {
+            huff.left = left;
+            return huff;
+        }
+        length = length + 1;
+    }
+    huff.left = left;
+    Array<int> offs = [0; 17];
+    length = 1;
+    while (length < 15) {
+        offs[length + 1] = offs[length] + huff.count[length];
+        length = length + 1;
+    }
+    symbol = 0;
+    while (symbol < symbol_count) {
+        int code_length = lengths[off + symbol];
+        if (code_length != 0) {
+            huff.symbol[offs[code_length]] = symbol;
+            offs[code_length] = offs[code_length] + 1;
+        }
+        symbol = symbol + 1;
+    }
+    return huff;
+}
+
+// --- the three block types ---------------------------------------------------
+
+Result<void, Error> stored(Bits bits, bytes out, int limit) {
+    bits.align();
+    int length_low = bits.byte();
+    int length_high = bits.byte();
+    int complement_low = bits.byte();
+    int complement_high = bits.byte();
+    if (bits.has_overrun) {
+        return Result<void, Error>.Err(Error.Truncated);
+    }
+    int length = length_low | length_high << 8;
+    int nlen = complement_low | complement_high << 8;
+    if (nlen != length ^ 0xFFFF) {
+        return Result<void, Error>.Err(Error.StoredLength);
+    }
+    if (bits.position + length > bits.source.size()) {
+        return Result<void, Error>.Err(Error.Truncated);
+    }
+    if (limit >= 0 && out.size() + length > limit) {
+        return Result<void, Error>.Err(Error.TooBig);
+    }
+    out.extend(bits.source.substr(bits.position, bits.position + length));
+    bits.position = bits.position + length;
+    return Result<void, Error>.Ok;
+}
+
+/** The fixed code of RFC 1951 §3.2.6, built afresh per block. Both tables are
+ * complete -- 288 literal/length codes and 32 distance codes -- so the two
+ * symbols at each end that have no meaning are refused where they are used
+ * rather than left out of the table, which would make it incomplete. */
+Huff fixed_literal() {
+    Array<int> lengths = [0; 320];
+    int index = 0;
+    while (index < 144) {
+        lengths[index] = 8;
+        index = index + 1;
+    }
+    while (index < 256) {
+        lengths[index] = 9;
+        index = index + 1;
+    }
+    while (index < 280) {
+        lengths[index] = 7;
+        index = index + 1;
+    }
+    while (index < 288) {
+        lengths[index] = 8;
+        index = index + 1;
+    }
+    return build(lengths, 0, 288);
+}
+
+Huff fixed_distance() {
+    Array<int> lengths = [5; 32];
+    return build(lengths, 0, 32);
+}
+
+/** The two code tables a dynamic block declares. A struct, rather than two
+ * returns, because the language has no second return value (reference §9). */
+type Tables {
+    Huff lit;
+    Huff dist;
+}
+
+Result<Tables, Error> dynamic_tables(Bits bits) {
+    int nlen = bits.take(5) + 257;
+    int ndist = bits.take(5) + 1;
+    int ncode = bits.take(4) + 4;
+    if (bits.has_overrun) {
+        return Result<Tables, Error>.Err(Error.Truncated);
+    }
+    if (nlen > 286 || ndist > 30) {
+        return Result<Tables, Error>.Err(Error.BadCounts);
+    }
+    Array<int> clen = [0; 19];
+    for (int i in 0 .. ncode) {
+        clen[CLEN_ORDER[i]] = bits.take(3);
+    }
+    Huff length_huff = build(clen, 0, 19);
+    if (length_huff.left < 0) {
+        return Result<Tables, Error>.Err(Error.OverSubscribed);
+    }
+    if (length_huff.left > 0) {
+        return Result<Tables, Error>.Err(Error.Incomplete);
+    }
+    Array<int> lengths = [0; 320];
+    int index = 0;
+    int want = nlen + ndist;
+    while (index < want) {
+        int symbol = length_huff.decode(bits);
+        if (bits.has_overrun) {
+            return Result<Tables, Error>.Err(Error.Truncated);
+        }
+        if (symbol < 0) {
+            return Result<Tables, Error>.Err(Error.BadCode);
+        }
+        if (symbol < 16) {
+            lengths[index] = symbol;
+            index = index + 1;
+        } else {
+            int previous_length = 0;
+            int report = 0;
+            if (symbol == 16) {
+                if (index == 0) {
+                    return Result<Tables, Error>.Err(Error.NothingToRepeat);
+                }
+                previous_length = lengths[index - 1];
+                report = 3 + bits.take(2);
+            } else if (symbol == 17) {
+                report = 3 + bits.take(3);
+            } else {
+                report = 11 + bits.take(7);
+            }
+            if (index + report > want) {
+                return Result<Tables, Error>.Err(Error.TooManyLengths);
+            }
+            while (report > 0) {
+                lengths[index] = previous_length;
+                index = index + 1;
+                report = report - 1;
+            }
+        }
+    }
+    if (bits.has_overrun) {
+        return Result<Tables, Error>.Err(Error.Truncated);
+    }
+    if (lengths[256] == 0) {
+        return Result<Tables, Error>.Err(Error.NoEndOfBlock);
+    }
+    Huff lit = build(lengths, 0, nlen);
+    if (lit.left < 0) {
+        return Result<Tables, Error>.Err(Error.OverSubscribed);
+    }
+    if (lit.left > 0) {
+        return Result<Tables, Error>.Err(Error.Incomplete);
+    }
+    Huff dist = build(lengths, nlen, ndist);
+    /* An incomplete DISTANCE code is legal in exactly one case: a block that
+     * uses a single distance, which cannot fill a one-bit code space. zlib
+     * and puff both allow it, and streams in the wild contain it. */
+    if (dist.left < 0) {
+        return Result<Tables, Error>.Err(Error.OverSubscribed);
+    }
+    if (dist.left > 0 && ndist - dist.count[0] > 1) {
+        return Result<Tables, Error>.Err(Error.Incomplete);
+    }
+    return Result<Tables, Error>.Ok(Tables(lit, dist));
+}
+
+/** The symbols of one compressed block, literal by literal and match by
+ * match, until end-of-block. */
+Result<void, Error> symbols(Bits bits, Huff lit, Huff dist, bytes out, int limit) {
+    while (true) {
+        int symbol = lit.decode(bits);
+        if (bits.has_overrun) {
+            return Result<void, Error>.Err(Error.Truncated);
+        }
+        if (symbol < 0) {
+            return Result<void, Error>.Err(Error.BadCode);
+        }
+        if (symbol < 256) {
+            if (limit >= 0 && out.size() >= limit) {
+                return Result<void, Error>.Err(Error.TooBig);
+            }
+            out.push(symbol);
+        } else if (symbol == 256) {
+            return Result<void, Error>.Ok;
+        } else {
+            int length_symbol = symbol - 257;
+            if (length_symbol >= 29) {
+                return Result<void, Error>.Err(Error.BadLength);
+            }
+            int length = LENGTH_BASE[length_symbol] + bits.take(LENGTH_EXTRA[length_symbol]);
+            int distance_symbol = dist.decode(bits);
+            if (bits.has_overrun) {
+                return Result<void, Error>.Err(Error.Truncated);
+            }
+            if (distance_symbol < 0) {
+                return Result<void, Error>.Err(Error.BadCode);
+            }
+            if (distance_symbol >= 30) {
+                return Result<void, Error>.Err(Error.BadDistance);
+            }
+            int distance = DIST_BASE[distance_symbol] + bits.take(DIST_EXTRA[distance_symbol]);
+            if (bits.has_overrun) {
+                return Result<void, Error>.Err(Error.Truncated);
+            }
+            if (distance > out.size()) {
+                return Result<void, Error>.Err(Error.TooFar);
+            }
+            if (limit >= 0 && out.size() + length > limit) {
+                return Result<void, Error>.Err(Error.TooBig);
+            }
+            int from = out.size() - distance;
+            int index = 0;
+            /* One octet at a time on purpose: the ranges overlap when the
+             * distance is shorter than the length, which is how DEFLATE
+             * spells a run, and a block copy would get that wrong. */
+            while (index < length) {
+                out.push(out[from + index]);
+                index = index + 1;
+            }
+        }
+    }
+}
+
+// --- the stream --------------------------------------------------------------
+
+Result<void, Error> run(Bits bits, bytes out, int limit) {
+    bool is_last = false;
+    while (!is_last) {
+        is_last = bits.take(1) == 1;
+        int kind = bits.take(2);
+        if (bits.has_overrun) {
+            return Result<void, Error>.Err(Error.Truncated);
+        }
+        if (kind == 0) {
+            stored(bits, out, limit)?;
+        } else if (kind == 1) {
+            symbols(bits, fixed_literal(), fixed_distance(), out, limit)?;
+        } else if (kind == 2) {
+            Tables tables = dynamic_tables(bits)?;
+            symbols(bits, tables.lit, tables.dist, out, limit)?;
+        } else {
+            return Result<void, Error>.Err(Error.BlockType);
+        }
+    }
+    return Result<void, Error>.Ok;
+}
+
+/** A raw DEFLATE stream (RFC 1951), with no zlib header and no check value.
+ * `limit` is the most output that will be produced before the stream is
+ * refused; -1, the default, is no limit. */
+pub Result<bytes, Error> inflate(bytes source, int limit = -1) {
+    bytes out = [];
+    Bits bits = Bits(source);
+    run(bits, out, limit)?;
+    return Result<bytes, Error>.Ok(out);
+}
+
+/** `inflate_at`'s answer: the plaintext, and how many octets of `source` (from
+ * the `start` it was given) the stream actually occupied. */
+pub type Decoded {
+    pub bytes data;
+    pub int used;
+}
+
+/** A raw DEFLATE stream (RFC 1951) that begins at `source[start]` rather than at
+ * `source[0]` -- one stream's compressed data inside a buffer that holds
+ * more before and after it (a zip entry, a git packfile object). See the
+ * module header, "one DEFLATE stream among several in the same buffer":
+ * this does not copy `source`, and `used` is exactly the number of input
+ * octets between `start` and the octet boundary the stream's end-of-block
+ * symbol aligns up to, which is where the next stream (or whatever else the
+ * caller placed after this one) begins. */
+pub Result<Decoded, Error> inflate_at(bytes source, int start, int limit = -1) {
+    bytes out = [];
+    Bits bits = Bits(source, position: start);
+    run(bits, out, limit)?;
+    bits.align();
+    return Result<Decoded, Error>.Ok(Decoded(out, bits.position - start));
+}
+
+// --- writing: stored blocks only ---------------------------------------------
+/*
+ * There is no Huffman encoder here. RFC 1951 §3.2.4's stored block -- a
+ * length, its one's-complement, and the octets verbatim -- is a completely
+ * legal DEFLATE block on its own, and `run` above already reads one exactly
+ * this way: `BFINAL`+`BTYPE` as one byte (the five unused bits are zero, so
+ * the three real bits fill a whole byte), `b.align()` to the next octet
+ * boundary, then `LEN`, `NLEN`, and `LEN` octets straight from the input. So
+ * this writer produces bytes no real decoder can tell apart from a "properly"
+ * compressed stream, zlib's own included -- it is only bigger, never wrong. A
+ * Huffman encoder can replace this later without any caller noticing; nothing
+ * above `deflate_stored` cares how the bytes it hands back were chosen.
+ *
+ * `LEN` is 16 bits, so a stream longer than 65 535 octets is several stored
+ * blocks, all but the last with `BFINAL` clear. */
+
+/** `data`, as one or more RFC 1951 stored blocks -- correct, uncompressed
+ * DEFLATE. See the note above: this is the whole of the compressor. */
+pub bytes deflate_stored(bytes data) {
+    bytes out = [];
+    int position = 0;
+    int data_length = data.size();
+    while (true) {
+        int length = data_length - position;
+        if (length > 65535) {
+            length = 65535;
+        }
+        bool is_last = position + length == data_length;
+        int header = 0;
+        if (is_last) {
+            header = 1;
+        }
+        out.push(header);
+        int nlen = length ^ 0xFFFF;
+        out.push(length & 0xFF);
+        out.push(length >> 8 & 0xFF);
+        out.push(nlen & 0xFF);
+        out.push(nlen >> 8 & 0xFF);
+        out.extend(data.substr(position, position + length));
+        position = position + length;
+        if (is_last) {
+            return out;
+        }
+    }
+}
+
+/** A zlib stream (RFC 1950) that `zlib.decompress` above -- or any other
+ * RFC 1950 reader, Python's `zlib` and git included -- reads back to exactly `data`: the header
+ * octets `0x78 0x01` (method 8, a 32K window, the "fastest" `FLEVEL`, which
+ * is what this is), `deflate_stored(data)`, and the big-endian Adler-32
+ * `decompress` checks. `0x78 0x01` is a real header zlib itself writes at
+ * compression level 0 or 1, not a value invented for this: `(0x78 * 256 +
+ * 0x01) % 31 == 0`, as the format requires, and the preset-dictionary bit is
+ * clear. */
+pub bytes compress(bytes data) {
+    bytes out = [];
+    out.push(0x78);
+    out.push(0x01);
+    out.extend(deflate_stored(data));
+    int sum = adler32(data);
+    out.push(sum >> 24 & 0xFF);
+    out.push(sum >> 16 & 0xFF);
+    out.push(sum >> 8 & 0xFF);
+    out.push(sum & 0xFF);
+    return out;
+}
+
+/** A zlib stream (RFC 1950): the two header octets, a DEFLATE stream, and a
+ * big-endian Adler-32 of the output, all checked. This is what git writes,
+ * and what a PDF `FlateDecode` stream holds.
+ *
+ * Anything after the check value is ignored, which is the behaviour of
+ * `zlib.decompress` in Python and C. A caller that wants the stream to be
+ * the whole input compares its declared size with what came out (a git
+ * object's header, a PDF stream's `/Length`). */
+pub Result<bytes, Error> decompress(bytes source, int limit = -1) {
+    Decoded decoded = decompress_from(source, 0, limit)?;
+    return Result<bytes, Error>.Ok(decoded.data);
+}
+
+/** `decompress`, starting at `source[start]` instead of `source[0]` and reporting
+ * how many octets of `source` -- header, DEFLATE stream and trailing Adler-32
+ * together -- the object occupied, the same pairing `inflate_at` gives the
+ * raw format. A git packfile entry is a full RFC 1950 stream exactly like a
+ * loose object's, just not alone in its buffer, so it needs everything `decompress` checks
+ * (the header, the preset-dictionary bit, the checksum) and not merely
+ * `inflate_at`'s raw DEFLATE. No copy, for the same reason `inflate_at` does
+ * not need one: `bytes` is a reference type, so `source` is aliased, not cloned,
+ * however large the buffer around this one stream is. */
+pub Result<Decoded, Error> decompress_at(bytes source, int start, int limit = -1) {
+    return decompress_from(source, start, limit);
+}
+
+Result<Decoded, Error> decompress_from(bytes source, int start, int limit) {
+    if (start + 2 > source.size()) {
+        return Result<Decoded, Error>.Err(Error.Truncated);
+    }
+    int cmf = source[start];
+    int flg = source[start + 1];
+    if ((cmf & 0x0F) != 8 || cmf >> 4 > 7 || (cmf * 256 + flg) % 31 != 0) {
+        return Result<Decoded, Error>.Err(Error.BadHeader);
+    }
+    if ((flg & 0x20) != 0) {
+        return Result<Decoded, Error>.Err(Error.PresetDictionary);
+    }
+    bytes out = [];
+    Bits bits = Bits(source, position: start + 2);
+    run(bits, out, limit)?;
+    bits.align();
+    int adler_first = bits.byte();
+    int adler_second = bits.byte();
+    int adler_third = bits.byte();
+    int adler_fourth = bits.byte();
+    if (bits.has_overrun) {
+        return Result<Decoded, Error>.Err(Error.Truncated);
+    }
+    int want = adler_first << 24 | adler_second << 16 | adler_third << 8 | adler_fourth;
+    int got = adler32(out);
+    if (want != got) {
+        return Result<Decoded, Error>.Err(Error.Checksum);
+    }
+    return Result<Decoded, Error>.Ok(Decoded(out, bits.position - start));
+}
+
+/** RFC 1950's check value: two sums modulo 65521, the second of the first.
+ *
+ * The modulo is deferred for 5552 octets at a time, which is the most that
+ * can be accumulated before the larger sum could exceed what 32 bits hold.
+ * It is not 32 bits here -- `int` is 64 -- but the constant is kept because
+ * it is the one every other implementation uses and a reader checking this
+ * against zlib's `adler32.c` should find it. */
+pub int adler32(bytes data) {
+    int low_sum = 1;
+    int high_sum = 0;
+    int index = 0;
+    int data_length = data.size();
+    while (index < data_length) {
+        int end = index + 5552;
+        if (end > data_length) {
+            end = data_length;
+        }
+        while (index < end) {
+            low_sum = low_sum + data[index];
+            high_sum = high_sum + low_sum;
+            index = index + 1;
+        }
+        low_sum = low_sum % 65521;
+        high_sum = high_sum % 65521;
+    }
+    return high_sum << 16 | low_sum;
+}

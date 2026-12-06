@@ -3156,6 +3156,10 @@ int64_t rt_seek(int64_t fd, int64_t off, int64_t whence) {
     return sys_lseek(fd, off, whence);
 }
 
+int64_t rt_fsync(int64_t fd) {
+    return sys_fsync(fd);
+}
+
 /* A prim cannot return a struct, so SysStat's three fields are pushed in
  * order -- size, mode, mtime_ns -- and the library builds its own type. */
 static void push_stat(Obj *out, const SysStat *st) {

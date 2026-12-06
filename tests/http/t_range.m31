@@ -1,0 +1,218 @@
+/* `httpfile.parse_range`, `httpfile.select_range` and `httpfile.serve_file`.
+ *
+ *   ./t_range DIR
+ *
+ * The parser against the rules in lib/net/httpfile.m31's header, then whole
+ * responses: `serve_file` writes into an `io.Buffer` and `http.read_response`
+ * reads it back, so status, fields and body are checked as a client sees
+ * them. DIR is a scratch directory for the files served. Prints one line per
+ * failure and `N passed, M failed`. */
+
+import net.http;
+import net.httpfile;
+import io;
+import fs;
+import os;
+
+type Tally {
+    int passed = 0;
+    int failed = 0;
+}
+
+void Tally.same(str what, str got, str want) {
+    if (got == want) {
+        passed = passed + 1;
+    } else {
+        print("FAIL " + what + ": got [" + got + "], want [" + want + "]");
+        failed = failed + 1;
+    }
+}
+
+str show(httpfile.Range range) {
+    match (range) {
+        case Whole: {
+            return "200";
+        }
+        case Part(int first, int last): {
+            return "206 " + first.to_str() + "-" + last.to_str();
+        }
+        case Unsatisfiable: {
+            return "416";
+        }
+    }
+}
+
+http.Request request_of(str method, str range, str condition) {
+    match (http.request(method, "http://test/file")) {
+        case Ok(http.Request built): {
+            if (range.size() > 0) {
+                built.set("range", range);
+            }
+            if (condition.size() > 0) {
+                built.set("if-range", condition);
+            }
+            return built;
+        }
+        case Err: {
+            trap("cannot build a request");
+        }
+    }
+}
+
+str field(http.Response reply, str name) {
+    return reply.header(name).or("-");
+}
+
+/* `serve_file` into a buffer, read back as a client would: the status, the
+ * framing fields and the body, with `fields` added. */
+http.Response served(str path, http.Request request, http.Headers fields) {
+    io.Buffer wire = io.buffer();
+    match (httpfile.serve_file(wire, request, path, fields, true)) {
+        case Ok(bool is_keep_alive): {
+            if (!is_keep_alive) {
+                print("FAIL keep-alive dropped for " + path);
+            }
+        }
+        case Err(http.Error error): {
+            print("FAIL serve_file " + path + ": " + error.to_str());
+        }
+    }
+    match (http.read_response(wire, request.method())) {
+        case Ok(http.Response reply): {
+            if (wire.size() != 0) {
+                print("FAIL " + wire.size().to_str() + " octets left over after the response");
+            }
+            return reply;
+        }
+        case Err(http.Error error): {
+            trap("read_response: " + error.to_str());
+        }
+    }
+}
+
+str summary(http.Response reply) {
+    return reply.status().to_str() + " len=" + field(reply, "content-length") + " range=" + field(reply, "content-range") + " body=" + reply.body().size().to_str();
+}
+
+List<str> argv = os.arguments();
+if (argv.size() < 2) {
+    io.eprint("usage: t_range <dir>");
+    os.exit(2);
+}
+str directory = argv[1];
+Tally tally = Tally();
+// --- the parser --------------------------------------------------------------
+tally.same("bytes=0-99", show(httpfile.parse_range("bytes=0-99", 1000)), "206 0-99");
+tally.same("bytes=100-", show(httpfile.parse_range("bytes=100-", 1000)), "206 100-999");
+tally.same("bytes=-500", show(httpfile.parse_range("bytes=-500", 1000)), "206 500-999");
+tally.same("bytes=0-0", show(httpfile.parse_range("bytes=0-0", 1000)), "206 0-0");
+tally.same("bytes=999-999", show(httpfile.parse_range("bytes=999-999", 1000)), "206 999-999");
+tally.same("last past the end is cut", show(httpfile.parse_range("bytes=900-5000", 1000)), "206 900-999");
+tally.same("suffix longer than the file", show(httpfile.parse_range("bytes=-2000", 1000)), "206 0-999");
+tally.same("unit is case-insensitive", show(httpfile.parse_range("Bytes=1-2", 1000)), "206 1-2");
+tally.same("a 30-digit last is cut", show(httpfile.parse_range("bytes=0-999999999999999999999999999999", 1000)), "206 0-999");
+tally.same("multi-range is ignored", show(httpfile.parse_range("bytes=0-99,200-299", 1000)), "200");
+tally.same("multi-range, suffixes", show(httpfile.parse_range("bytes=-1, -2", 1000)), "200");
+tally.same("another unit", show(httpfile.parse_range("items=0-1", 1000)), "200");
+tally.same("no =", show(httpfile.parse_range("bytes 0-1", 1000)), "200");
+tally.same("nothing after =", show(httpfile.parse_range("bytes=", 1000)), "200");
+tally.same("a bare dash", show(httpfile.parse_range("bytes=-", 1000)), "200");
+tally.same("no dash", show(httpfile.parse_range("bytes=5", 1000)), "200");
+tally.same("first after last", show(httpfile.parse_range("bytes=5-1", 1000)), "200");
+tally.same("letters", show(httpfile.parse_range("bytes=abc-def", 1000)), "200");
+tally.same("a sign", show(httpfile.parse_range("bytes=+1-2", 1000)), "200");
+tally.same("two dashes", show(httpfile.parse_range("bytes=1-2-3", 1000)), "200");
+tally.same("a space inside", show(httpfile.parse_range("bytes=1 0-20", 1000)), "200");
+tally.same("empty value", show(httpfile.parse_range("", 1000)), "200");
+tally.same("first at the end", show(httpfile.parse_range("bytes=1000-", 1000)), "416");
+tally.same("first past the end", show(httpfile.parse_range("bytes=5000-6000", 1000)), "416");
+tally.same("a 30-digit first", show(httpfile.parse_range("bytes=999999999999999999999999999999-", 1000)), "416");
+tally.same("suffix of zero", show(httpfile.parse_range("bytes=-0", 1000)), "416");
+tally.same("empty file, bytes=0-", show(httpfile.parse_range("bytes=0-", 0)), "416");
+tally.same("empty file, suffix", show(httpfile.parse_range("bytes=-5", 0)), "416");
+// --- the request: method and If-Range -----------------------------------------
+str tag = "\"1000-17\"";
+str date_text = "Sun, 06 Dec 2026 08:00:00 GMT";
+tally.same("GET with a range", show(httpfile.select_range(request_of("GET", "bytes=0-9", ""), 1000, etag: tag, last_modified: date_text)), "206 0-9");
+tally.same("GET with no range", show(httpfile.select_range(request_of("GET", "", ""), 1000, etag: tag, last_modified: date_text)), "200");
+tally.same("HEAD ignores the range", show(httpfile.select_range(request_of("HEAD", "bytes=0-9", ""), 1000, etag: tag, last_modified: date_text)), "200");
+tally.same("POST ignores the range", show(httpfile.select_range(request_of("POST", "bytes=0-9", ""), 1000, etag: tag, last_modified: date_text)), "200");
+tally.same("If-Range, same tag", show(httpfile.select_range(request_of("GET", "bytes=0-9", tag), 1000, etag: tag, last_modified: date_text)), "206 0-9");
+tally.same("If-Range, other tag", show(httpfile.select_range(request_of("GET", "bytes=0-9", "\"1000-18\""), 1000, etag: tag, last_modified: date_text)), "200");
+tally.same("If-Range, weak tag", show(httpfile.select_range(request_of("GET", "bytes=0-9", "W/" + tag), 1000, etag: tag, last_modified: date_text)), "200");
+tally.same("If-Range, same date", show(httpfile.select_range(request_of("GET", "bytes=0-9", date_text), 1000, etag: tag, last_modified: date_text)), "206 0-9");
+tally.same("If-Range, other date", show(httpfile.select_range(request_of("GET", "bytes=0-9", "Sat, 05 Dec 2026 08:00:00 GMT"), 1000, etag: tag, last_modified: date_text)), "200");
+tally.same("If-Range, no validators", show(httpfile.select_range(request_of("GET", "bytes=0-9", tag), 1000)), "200");
+tally.same("If-Range on an unsatisfiable range", show(httpfile.select_range(request_of("GET", "bytes=5000-", "\"x\""), 1000, etag: tag)), "200");
+// --- whole responses ---------------------------------------------------------
+bytes small = [];
+for (int index in 0 .. 1000) {
+    small.push(index * 7 & 0xFF);
+}
+bytes large = [];
+for (int index in 0 .. 200_000) {
+    large.push(index * 13 + index / 256 & 0xFF);
+}
+str small_path = fs.join(directory, "small.bin");
+str large_path = fs.join(directory, "large.bin");
+str empty_path = fs.join(directory, "empty.bin");
+bytes nothing = [];
+if (io.write_bytes(small_path, small).is_err() || io.write_bytes(large_path, large).is_err() || io.write_bytes(empty_path, nothing).is_err()) {
+    trap("cannot write the fixtures in " + directory);
+}
+http.Headers no_fields = http.headers();
+http.Response whole = served(small_path, request_of("GET", "", ""), no_fields);
+tally.same("GET whole", summary(whole), "200 len=1000 range=- body=1000");
+tally.same("GET whole: the body", (whole.body() == small).to_str(), "true");
+tally.same("GET whole: accept-ranges", field(whole, "accept-ranges"), "bytes");
+tally.same("GET whole: default type", field(whole, "content-type"), "application/octet-stream");
+str served_tag = field(whole, "etag");
+str served_date = field(whole, "last-modified");
+tally.same("GET whole: etag is quoted", (served_tag.starts_with("\"1000-") && served_tag.ends_with("\"")).to_str(), "true");
+tally.same("GET whole: last-modified is a date", served_date.ends_with(" GMT").to_str(), "true");
+http.Response first = served(small_path, request_of("GET", "bytes=0-99", ""), no_fields);
+tally.same("bytes=0-99", summary(first), "206 len=100 range=bytes 0-99/1000 body=100");
+tally.same("bytes=0-99: the body", (first.body() == small.substr(0, 100)).to_str(), "true");
+http.Response rest = served(small_path, request_of("GET", "bytes=100-", ""), no_fields);
+tally.same("bytes=100-", summary(rest), "206 len=900 range=bytes 100-999/1000 body=900");
+tally.same("bytes=100-: the body", (rest.body() == small.substr(100, 1000)).to_str(), "true");
+http.Response tail = served(small_path, request_of("GET", "bytes=-500", ""), no_fields);
+tally.same("bytes=-500", summary(tail), "206 len=500 range=bytes 500-999/1000 body=500");
+tally.same("bytes=-500: the body", (tail.body() == small.substr(500, 1000)).to_str(), "true");
+http.Response one = served(small_path, request_of("GET", "bytes=0-0", ""), no_fields);
+tally.same("bytes=0-0", summary(one), "206 len=1 range=bytes 0-0/1000 body=1");
+tally.same("bytes=0-0: the body", (one.body() == small.substr(0, 1)).to_str(), "true");
+tally.same("multi-range is a full 200", summary(served(small_path, request_of("GET", "bytes=0-1,5-6", ""), no_fields)), "200 len=1000 range=- body=1000");
+tally.same("malformed is a full 200", summary(served(small_path, request_of("GET", "bytes=zz", ""), no_fields)), "200 len=1000 range=- body=1000");
+http.Response beyond = served(small_path, request_of("GET", "bytes=1000-", ""), no_fields);
+tally.same("start at the size is 416", summary(beyond), "416 len=0 range=bytes */1000 body=0");
+tally.same("416 still names its validator", (field(beyond, "etag") == served_tag).to_str(), "true");
+tally.same("If-Range mismatch is a full 200", summary(served(small_path, request_of("GET", "bytes=0-99", "\"stale\""), no_fields)), "200 len=1000 range=- body=1000");
+tally.same("If-Range with the served etag", summary(served(small_path, request_of("GET", "bytes=0-99", served_tag), no_fields)), "206 len=100 range=bytes 0-99/1000 body=100");
+tally.same("If-Range with the served date", summary(served(small_path, request_of("GET", "bytes=0-99", served_date), no_fields)), "206 len=100 range=bytes 0-99/1000 body=100");
+tally.same("HEAD: the GET's length, no body", summary(served(small_path, request_of("HEAD", "bytes=0-99", ""), no_fields)), "200 len=1000 range=- body=0");
+tally.same("empty file", summary(served(empty_path, request_of("GET", "", ""), no_fields)), "200 len=0 range=- body=0");
+tally.same("empty file, a range", summary(served(empty_path, request_of("GET", "bytes=0-", ""), no_fields)), "416 len=0 range=bytes */0 body=0");
+// Across the 64 KiB pieces the body is read in.
+http.Response span = served(large_path, request_of("GET", "bytes=1000-150000", ""), no_fields);
+tally.same("a range across pieces", summary(span), "206 len=149001 range=bytes 1000-150000/200000 body=149001");
+tally.same("a range across pieces: the body", (span.body() == large.substr(1000, 150_001)).to_str(), "true");
+http.Response big = served(large_path, request_of("GET", "", ""), no_fields);
+tally.same("a large file whole", (big.body() == large).to_str(), "true");
+// The caller's fields go out; the framing ones are serve_file's.
+http.Headers fields = http.headers();
+fields.set("content-type", "application/pdf");
+fields.set("cache-control", "private, max-age=3600");
+fields.set("content-length", "7");
+http.Response typed = served(small_path, request_of("GET", "", ""), fields);
+tally.same("the caller's type", field(typed, "content-type"), "application/pdf");
+tally.same("the caller's cache-control", field(typed, "cache-control"), "private, max-age=3600");
+tally.same("serve_file's own length wins", field(typed, "content-length"), "1000");
+// What is not a file.
+tally.same("missing file", summary(served(fs.join(directory, "missing"), request_of("GET", "", ""), no_fields)), "404 len=10 range=- body=10");
+tally.same("a directory", summary(served(directory, request_of("GET", "", ""), no_fields)), "404 len=10 range=- body=10");
+tally.same("a path through a file", summary(served(fs.join(small_path, "x"), request_of("GET", "", ""), no_fields)), "404 len=10 range=- body=10");
+print(tally.passed.to_str() + " passed, " + tally.failed.to_str() + " failed");
+if (tally.failed > 0) {
+    os.exit(1);
+}

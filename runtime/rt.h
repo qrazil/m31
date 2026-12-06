@@ -429,6 +429,7 @@ int64_t rt_write(int64_t fd, Obj *buf, int64_t off, int64_t n);  /* bytes writte
 int64_t rt_write_str(int64_t fd, Obj *s, int64_t off, int64_t n);
 int64_t rt_close(int64_t fd);
 int64_t rt_seek(int64_t fd, int64_t off, int64_t whence);        /* new offset */
+int64_t rt_fsync(int64_t fd);                                    /* 0 */
 int64_t rt_fstat(int64_t fd, Obj *out);           /* pushes size, mode, mtime_ns */
 int64_t rt_stat(Obj *path, bool follow, Obj *out);/* the same, by name */
 int64_t rt_mkdir(Obj *path, int64_t mode);

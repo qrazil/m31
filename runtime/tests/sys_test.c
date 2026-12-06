@@ -1287,6 +1287,7 @@ int test_main(void) {
     expect("write a bad fd", sys_write(-1, buf, 1), -SYS_EBADF);
     expect("close a closed fd", sys_close(root), -SYS_EBADF);
     expect("lseek a bad fd", sys_lseek(-1, 0, SYS_SEEK_SET), -SYS_EBADF);
+    expect("fsync a bad fd", sys_fsync(-1), -SYS_EBADF);
     /* Zeroed so a failed fstat below is reported as a wrong value, not as
      * whatever the stack held. */
     SysStat st = {0, 0, 0};
@@ -1314,6 +1315,7 @@ int test_main(void) {
     int64_t fd = sys_open(a, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC, 0644);
     expect_true("create", fd >= 0);
     expect("write", sys_write(fd, "hello", 5), 5);
+    expect("fsync a written file", sys_fsync(fd), 0);
     expect("isatty on a file", sys_isatty(fd), 0);
     expect("close", sys_close(fd), 0);
 
@@ -1324,6 +1326,7 @@ int test_main(void) {
     expect_true("O_DIRECTORY on a directory", dfd >= 0);
     expect("fstat a directory", sys_fstat(dfd, &st), 0);
     expect("directory type bits", st.mode & SYS_S_IFMT, SYS_S_IFDIR);
+    expect("fsync a directory", sys_fsync(dfd), 0);
     sys_close(dfd);
 
     fd = sys_open(a, SYS_O_WRONLY | SYS_O_APPEND, 0);

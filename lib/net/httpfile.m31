@@ -1,0 +1,389 @@
+/* Serving a file over HTTP: byte ranges (RFC 9110 §14), validators, and a
+ * body streamed from disk in constant memory.
+ *
+ * API */
+// ---
+/*   httpfile.Range                   enum      Whole, Part(first, last), Unsatisfiable
+ *   httpfile.parse_range(value, size) -> Range  one `Range` field value, against `size` octets
+ *   httpfile.select_range(req, size, etag, last_modified)
+ *                                    -> Range  what to answer `req` with: method,
+ *                                              `Range` and `If-Range` together
+ *   httpfile.etag(stat)              -> str     a strong validator from size and mtime
+ *   httpfile.serve_file(stream, req, path, fields, keep_alive)
+ *                                    -> Result<bool, http.Error>
+ *                                              the whole answer, written; true if the
+ *                                              connection may carry another request
+ *
+ * `serve_file` is the seam's kind of function (lib/net/http.m31): it writes
+ * one response to any `io.Stream` through `http.start_response`, so a server
+ * that runs its own loop over `http.read_request_stream` serves a 300 MB
+ * file with one 64 KiB buffer, and a test hands it an `io.Buffer`.
+ *
+ * **Exactly one range, or the whole file.** A `Range` field asking for
+ * several ranges at once would need a `multipart/byteranges` body; RFC 9110
+ * §14.2 lets a server ignore the field instead, and every client that asks
+ * for several (a PDF viewer is the usual one) handles a 200. The rules, all
+ * of them the RFC's:
+ *
+ *   - `bytes=0-99`, `bytes=100-` and `bytes=-500` (the last 500 octets) are
+ *     the three forms of one range. A last position past the end is cut to
+ *     the end; a suffix longer than the file is the whole file, as a 206.
+ *   - A range whose first position is at or past the end is `Unsatisfiable`
+ *     -- a `416` whose `Content-Range` is `bytes *`, a slash and the size
+ *     -- and so is a suffix of zero and any range of an empty file.
+ *   - Anything else is ignored, which means a `200` with the whole file:
+ *     another unit, a missing `=`, a first position after the last, a sign,
+ *     a space inside a number, several ranges. Ignoring a field the server
+ *     does not understand is what the RFC asks; refusing it would break a
+ *     client for asking something this module does not do.
+ *   - Only `GET` has ranges (§14.2). A `HEAD` is answered as its `GET`
+ *     would be without the range: a 200 with the full length.
+ *   - `If-Range` (§13.1.5) turns the range off unless its validator is
+ *     current: an entity tag must equal `etag` exactly and be strong (a
+ *     `W/` tag never matches), a date must equal `last_modified` exactly.
+ *     A client resuming a download of a file that has since changed gets
+ *     the new file whole instead of the old file's tail glued to the new
+ *     one's head.
+ *
+ * **What is not here**: conditional requests other than `If-Range`
+ * (`If-None-Match`, `If-Modified-Since` and their 304), `multipart/
+ * byteranges`, content types from a file's extension, and directory
+ * listings. Each is a policy the server owns; the validators `serve_file`
+ * sends (`ETag`, `Last-Modified`) are what a server needs to add them. */
+
+import io;
+import fs;
+import date;
+import net.http;
+
+/** How much of the file is read and written at a time: one `io.File`
+ * buffer, so a read is one system call. */
+const int PIECE = 65536;
+
+/** What a request's `Range` field asks of a representation of a known size.
+ *
+ * `Part(first, last)` holds octet positions counted from zero, both
+ * inclusive, as RFC 9110 writes them: `bytes=0-0` is `Part(0, 0)`, one
+ * octet. Every `Part` this module makes is inside the file: `0 <= first <=
+ * last < size`. */
+pub enum Range {
+    /// Send everything, as a 200: no range, or one this module ignores.
+    Whole;
+    /// Send octets `first` through `last`, as a 206.
+    Part(int, int);
+    /// Answer 416: the range starts at or past the end.
+    Unsatisfiable;
+}
+
+/** A run of ASCII digits as a number, or -1 if `text` is empty or holds
+ * anything else. Past eighteen digits the value saturates at 10^18 rather
+ * than overflowing: a position that large is past the end of any file, and
+ * "past the end" is the answer it must give, not "malformed". */
+int digits_of(str text) {
+    if (text.size() == 0) {
+        return -1;
+    }
+    int value = 0;
+    for (int index in 0 .. text.size()) {
+        int octet = text.byte_at(index);
+        if (octet < '0' || octet > '9') {
+            return -1;
+        }
+        if (value < 100_000_000_000_000_000) {
+            value = value * 10 + (octet - '0');
+        }
+    }
+    if (value > 1_000_000_000_000_000_000) {
+        value = 1_000_000_000_000_000_000;
+    }
+    return value;
+}
+
+/** What the `Range` field value `value` asks of `size` octets: the rules in
+ * the module header. `value` is the field as it arrived, already stripped
+ * of the whitespace around it by the header parser. */
+pub Range parse_range(str value, int size) {
+    Option<int> equals = value.index_of("=");
+    int split_at = 0;
+    match (equals) {
+        case Some(int where): {
+            split_at = where;
+        }
+        case None: {
+            return Range.Whole;
+        }
+    }
+    if (value.substr(0, split_at).trim().to_lower() != "bytes") {
+        return Range.Whole;
+    }
+    str spec = value.substr(split_at + 1, value.size()).trim();
+    if (spec.contains(",")) {
+        return Range.Whole;
+    }
+    Option<int> dash = spec.index_of("-");
+    int dash_at = 0;
+    match (dash) {
+        case Some(int where): {
+            dash_at = where;
+        }
+        case None: {
+            return Range.Whole;
+        }
+    }
+    str first_text = spec.substr(0, dash_at);
+    str last_text = spec.substr(dash_at + 1, spec.size());
+    if (first_text.size() == 0) {
+        // `-N`: the last N octets.
+        int suffix = digits_of(last_text);
+        if (suffix < 0) {
+            return Range.Whole;
+        }
+        if (suffix == 0 || size == 0) {
+            return Range.Unsatisfiable;
+        }
+        if (suffix > size) {
+            return Range.Part(0, size - 1);
+        }
+        return Range.Part(size - suffix, size - 1);
+    }
+    int first = digits_of(first_text);
+    if (first < 0) {
+        return Range.Whole;
+    }
+    int last = size - 1;
+    if (last_text.size() > 0) {
+        last = digits_of(last_text);
+        if (last < 0 || last < first) {
+            return Range.Whole;
+        }
+    }
+    if (first >= size) {
+        return Range.Unsatisfiable;
+    }
+    if (last >= size) {
+        last = size - 1;
+    }
+    return Range.Part(first, last);
+}
+
+/** Whether an `If-Range` value names the current representation: a strong
+ * entity tag equal to `etag`, or a date equal to `last_modified`. */
+bool is_current(str condition, str etag, str last_modified) {
+    if (condition.starts_with("W/")) {
+        return false;
+    }
+    if (condition.starts_with("\"")) {
+        return etag.size() > 0 && condition == etag;
+    }
+    return last_modified.size() > 0 && condition == last_modified;
+}
+
+/** What to answer `request` with, for a representation of `size` octets
+ * whose validators are `etag` and `last_modified` (either may be empty, and
+ * an empty one matches nothing): `Whole` for anything but a `GET`, for no
+ * `Range` field, and for an `If-Range` that is not current; otherwise what
+ * `parse_range` makes of the field. */
+pub Range select_range(http.Request request, int size, str etag = "", str last_modified = "") {
+    if (request.method() != "GET") {
+        return Range.Whole;
+    }
+    str value = "";
+    match (request.header("range")) {
+        case Some(str found): {
+            value = found;
+        }
+        case None: {
+            return Range.Whole;
+        }
+    }
+    match (request.header("if-range")) {
+        case Some(str condition): {
+            if (!is_current(condition, etag, last_modified)) {
+                return Range.Whole;
+            }
+        }
+        case None: {
+        }
+    }
+    return parse_range(value, size);
+}
+
+/** A strong entity tag for a file, quoted as the field wants it: its size
+ * and its modification time in nanoseconds. Two versions of a file differ
+ * in one or the other unless something set the mtime back on purpose. */
+pub str etag(fs.Stat file_status) {
+    return "\"" + file_status.size.to_str() + "-" + file_status.mtime_ns.to_str() + "\"";
+}
+
+/* A short text answer, written whole: the file could not be served. */
+Result<bool, http.Error> refuse(io.Stream stream, http.Request request, int status, str message, bool is_keep_alive) {
+    http.Response reply = http.text_response(message + "\n", status: status);
+    http.write_response(stream, request, reply, is_keep_alive)?;
+    return Result<bool, http.Error>.Ok(is_keep_alive);
+}
+
+/* The status a failed open or stat is answered with, and its sentence. */
+Result<bool, http.Error> refuse_io(io.Stream stream, http.Request request, io.Error error, bool is_keep_alive) {
+    match (error) {
+        case NotFound: {
+            return refuse(stream, request, 404, "not found", is_keep_alive);
+        }
+        case NotADirectory: {
+            return refuse(stream, request, 404, "not found", is_keep_alive);
+        }
+        case IsDirectory: {
+            return refuse(stream, request, 404, "not found", is_keep_alive);
+        }
+        case PermissionDenied: {
+            return refuse(stream, request, 403, "forbidden", is_keep_alive);
+        }
+        case AlreadyExists: {
+            return refuse(stream, request, 500, "cannot read the file", is_keep_alive);
+        }
+        case NotEmpty: {
+            return refuse(stream, request, 500, "cannot read the file", is_keep_alive);
+        }
+        case InvalidUtf8: {
+            return refuse(stream, request, 500, "cannot read the file", is_keep_alive);
+        }
+        case Other: {
+            return refuse(stream, request, 500, "cannot read the file", is_keep_alive);
+        }
+    }
+}
+
+/** Answer `request` with the file at `path`, written to `stream`: the
+ * whole of it as a 200, one range of it as a 206, or a 416, by the rules in
+ * the module header. A missing file, a directory or a path through a file
+ * is a 404 with a short text body, an unreadable one a 403, any other
+ * failure to open it a 500 -- so a caller that has already decided the path
+ * is one it may serve needs no error handling of its own.
+ *
+ * `fields` are added to the response: `Content-Type` (else
+ * `application/octet-stream`), `Cache-Control`, `Content-Disposition`,
+ * whatever the server wants. `serve_file` sets `Content-Length`,
+ * `Content-Range`, `Accept-Ranges`, `ETag` and `Last-Modified` itself, over
+ * any the caller set.
+ *
+ * The body is read and written 64 KiB at a time, so memory does not grow
+ * with the file. A `HEAD` gets the same head and no body.
+ *
+ * `Ok(true)` means the connection may carry another request; `Ok(false)`
+ * that it must be closed. `Err` is a failure writing to `stream`, or a file
+ * that shrank while it was being sent (`Framing`: fewer octets than the
+ * `Content-Length` promised went out, so the connection is out of step);
+ * either way the caller closes the connection. */
+pub Result<bool, http.Error> serve_file(io.Stream stream, http.Request request, str path, http.Headers fields, bool is_keep_alive) {
+    match (io.open(path)) {
+        case Ok(io.File file): {
+            match (fs.stat(path)) {
+                case Ok(fs.Stat file_status): {
+                    return send_open(stream, request, file, file_status, fields, is_keep_alive);
+                }
+                case Err(io.Error error): {
+                    return refuse_io(stream, request, error, is_keep_alive);
+                }
+            }
+        }
+        case Err(io.Error error): {
+            return refuse_io(stream, request, error, is_keep_alive);
+        }
+    }
+}
+
+/* `serve_file` once the file is open and measured. */
+Result<bool, http.Error> send_open(io.Stream stream, http.Request request, io.File file, fs.Stat file_status, http.Headers fields, bool is_keep_alive) {
+    if (!file_status.is_file()) {
+        return refuse(stream, request, 404, "not found", is_keep_alive);
+    }
+    int size = file_status.size;
+    str tag = etag(file_status);
+    str modified = date.http_date(file_status.mtime_ns / 1_000_000_000);
+    Range wanted = select_range(request, size, etag: tag, last_modified: modified);
+    int first = 0;
+    int last = size - 1;
+    int status = 200;
+    match (wanted) {
+        case Whole: {
+        }
+        case Part(int from, int through): {
+            first = from;
+            last = through;
+            status = 206;
+        }
+        case Unsatisfiable: {
+            status = 416;
+        }
+    }
+    http.Response reply = http.response(status);
+    for (str name in fields.names()) {
+        match (fields.get(name)) {
+            case Some(str field_value): {
+                reply.set(name, field_value);
+            }
+            case None: {
+            }
+        }
+    }
+    if (!fields.has_name("content-type")) {
+        reply.set("content-type", "application/octet-stream");
+    }
+    reply.set("accept-ranges", "bytes");
+    reply.set("etag", tag);
+    reply.set("last-modified", modified);
+    if (status == 416) {
+        reply.set("content-range", "bytes */" + size.to_str());
+        reply.set("content-length", "0");
+        http.BodyWriter empty = http.start_response(stream, request, reply, is_keep_alive)?;
+        empty.finish()?;
+        return Result<bool, http.Error>.Ok(empty.is_keep_alive());
+    }
+    int length = last - first + 1;
+    if (status == 206) {
+        reply.set("content-range", "bytes " + first.to_str() + "-" + last.to_str() + "/" + size.to_str());
+    }
+    reply.set("content-length", length.to_str());
+    http.BodyWriter writer = http.start_response(stream, request, reply, is_keep_alive)?;
+    if (request.method() == "HEAD" || length == 0) {
+        writer.finish()?;
+        return Result<bool, http.Error>.Ok(writer.is_keep_alive());
+    }
+    if (first > 0) {
+        match (file.seek(first)) {
+            case Ok: {
+            }
+            case Err: {
+                /* The connection is owed `length` octets it will not get:
+                 * `finish` says so with `Framing`. */
+                writer.finish()?;
+                return Result<bool, http.Error>.Ok(false);
+            }
+        }
+    }
+    int left = length;
+    while (left > 0) {
+        int want = left;
+        if (want > PIECE) {
+            want = PIECE;
+        }
+        bytes piece = [];
+        match (file.read(want)) {
+            case Ok(bytes got): {
+                piece = got;
+            }
+            case Err: {
+                writer.finish()?;
+                return Result<bool, http.Error>.Ok(false);
+            }
+        }
+        if (piece.size() == 0) {
+            // The file is shorter than when it was measured: `Framing`.
+            writer.finish()?;
+            return Result<bool, http.Error>.Ok(false);
+        }
+        writer.write(piece)?;
+        left = left - piece.size();
+    }
+    writer.finish()?;
+    return Result<bool, http.Error>.Ok(writer.is_keep_alive());
+}
