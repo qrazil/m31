@@ -1,0 +1,161 @@
+import encoding.json;
+
+/* Reading a parsed document: `get` and `member`, the typed getters, `items`
+ * and `members`, and `deep_copy`. Every expected line is written by hand from
+ * the document below. */
+str shown(json.Value value) {
+    match (json.stringify(value)) {
+        case Ok(str text): {
+            return text;
+        }
+        case Err(json.Error failure): {
+            return "stringify error: " + failure.to_str();
+        }
+    }
+}
+
+str maybe_text(Option<str> found) {
+    match (found) {
+        case Some(str text): {
+            return "Some(" + text + ")";
+        }
+        case None: {
+            return "None";
+        }
+    }
+}
+
+str maybe_int(Option<int> found) {
+    match (found) {
+        case Some(int whole): {
+            return "Some(" + whole.to_str() + ")";
+        }
+        case None: {
+            return "None";
+        }
+    }
+}
+
+str maybe_float(Option<float> found) {
+    match (found) {
+        case Some(float real): {
+            return "Some(" + real.to_str() + ")";
+        }
+        case None: {
+            return "None";
+        }
+    }
+}
+
+str maybe_bool(Option<bool> found) {
+    match (found) {
+        case Some(bool flag_value): {
+            return "Some(" + flag_value.to_str() + ")";
+        }
+        case None: {
+            return "None";
+        }
+    }
+}
+
+str maybe_value(Option<json.Value> found) {
+    match (found) {
+        case Some(json.Value value): {
+            return "Some(" + shown(value) + ")";
+        }
+        case None: {
+            return "None";
+        }
+    }
+}
+
+str document_text = "{\"name\": \"Ada\", \"age\": 36, \"ratio\": 0.5, \"admin\": true, \"nothing\": null, \"tags\": [\"a\", \"b\"], \"user\": {\"name\": \"Bo\", \"langs\": [\"m31\", {\"deep\": [1, 2]}]}}";
+match (json.parse(document_text)) {
+    case Ok(json.Value doc): {
+        // get: a missing key and a null one are told apart.
+        print("get name: " + maybe_value(doc.get("name")));
+        print("get nothing: " + maybe_value(doc.get("nothing")));
+        print("get missing: " + maybe_value(doc.get("missing")));
+        print("get on an array: " + maybe_value(doc.member("tags").get("name")));
+        // member: Null for both, so a chain can go on.
+        print("member missing: " + shown(doc.member("missing")));
+        print("member missing is null: " + doc.member("missing").is_null().to_str());
+        print("member name is null: " + doc.member("name").is_null().to_str());
+        print("nested: " + maybe_text(doc.member("user").member("name").text()));
+        print("nested missing: " + maybe_text(doc.member("account").member("name").text()));
+        // The typed getters: the value's own kind, and None for every other.
+        print("text: " + maybe_text(doc.member("name").text()) + " " + maybe_text(doc.member("age").text()));
+        print("integer: " + maybe_int(doc.member("age").integer()) + " " + maybe_int(doc.member("ratio").integer()) + " " + maybe_int(doc.member("name").integer()));
+        print("number: " + maybe_float(doc.member("ratio").number()) + " " + maybe_float(doc.member("age").number()) + " " + maybe_float(doc.member("admin").number()));
+        print("boolean: " + maybe_bool(doc.member("admin").boolean()) + " " + maybe_bool(doc.member("nothing").boolean()));
+        print("fallback: " + doc.member("verbose").boolean().or(false).to_str() + " " + doc.member("size").integer().or(-1).to_str());
+        print("array: " + doc.member("tags").array().is_some().to_str() + " " + doc.member("user").array().is_some().to_str());
+        print("object: " + doc.member("user").object().is_some().to_str() + " " + doc.member("tags").object().is_some().to_str());
+        // items and members: empty for the wrong kind.
+        for (json.Value tag in doc.member("tags").items()) {
+            print("tag " + maybe_text(tag.text()));
+        }
+        print("items of a string: " + doc.member("name").items().size().to_str());
+        print("members of user: " + doc.member("user").members().size().to_str());
+        print("members of an int: " + doc.member("age").members().size().to_str());
+        // deep_copy: equal text, and changing the copy leaves the original.
+        json.Value copied = doc.member("user").deep_copy();
+        print("copy: " + shown(copied));
+        match (copied.member("langs").member("missing")) {
+            case Null: {
+                print("a member of an array is null");
+            }
+            case Bool: {
+            }
+            case Int: {
+            }
+            case Float: {
+            }
+            case Str: {
+            }
+            case Array: {
+            }
+            case Object: {
+            }
+        }
+        copied.members().set("name", json.Value.Str("Cy"));
+        json.Value inner = copied.member("langs").items()[1];
+        inner.members().get("deep").or(json.Value.Null).items().push(json.Value.Int(3));
+        print("copy changed: " + shown(copied));
+        print("original: " + shown(doc.member("user")));
+        print("scalar copy: " + shown(json.Value.Float(2.5).deep_copy()) + " " + shown(json.Value.Null.deep_copy()));
+    }
+    case Err(json.Error failure): {
+        print("error: " + failure.to_str());
+    }
+}
+
+// A copy shares nothing, so it can be sent while the original is kept.
+void receive(Chan<json.Value> inbox, Chan<str> done) {
+    json.Value got = recv(inbox);
+    send(done, shown(got));
+}
+
+match (json.parse("{\"list\": [\"x\", {\"y\": \"z\"}]}")) {
+    case Ok(json.Value kept): {
+        Chan<json.Value> inbox = Chan<json.Value>(1);
+        Chan<str> done = Chan<str>(1);
+        spawn receive(inbox, done);
+        send(inbox, kept.deep_copy());
+        print("sent: " + recv(done));
+        print("kept: " + shown(kept));
+    }
+    case Err(json.Error failure): {
+        print("error: " + failure.to_str());
+    }
+}
+// Depth costs heap, not stack: 9 000 levels copy as they parse.
+str deep_text = "[".repeat(9000) + "]".repeat(9000);
+match (json.parse(deep_text)) {
+    case Ok(json.Value nested): {
+        print("deep copy: " + (shown(nested.deep_copy()) == deep_text).to_str());
+    }
+    case Err(json.Error failure): {
+        print("error: " + failure.to_str());
+    }
+}

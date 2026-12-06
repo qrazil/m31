@@ -1,0 +1,10 @@
+import encoding.json;
+
+/* A `json.Value` that contains itself has no end to copy. `deep_copy` stops
+ * at the depth `parse` and `stringify` also stop at, instead of copying
+ * until memory runs out. */
+List<json.Value> entries = [];
+json.Value looped = json.Value.Array(entries);
+entries.push(looped);
+json.Value copied = looped.deep_copy();
+print(copied.items().size());

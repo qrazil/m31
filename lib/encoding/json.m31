@@ -50,7 +50,20 @@
  *   value have no JSON spelling. Oro raised.
  * - Integers past 64 bits are an error rather than a bignum (see above). */
 
-/// A JSON value.
+/** A JSON value.
+ *
+ * Reading one is a member lookup and a typed getter, without a seven-armed
+ * `match` at every step. Each getter -- `text`, `integer`, `number`,
+ * `boolean`, `array`, `object` -- answers `None` for every other kind of
+ * value, so a document of the wrong shape is an answer to check rather than
+ * a trap, and `member` answers `Null` for a missing key, so one chain reads
+ * a nested field:
+ *
+ *     doc.member("user").member("name").text().or("anonymous")
+ *
+ * Nothing converts. `"1"` is not an integer and `1` is not a string; the one
+ * widening is `number`, which reads an `Int` as a float too, because JSON
+ * has one kind of number and `parse` only splits it by how it was spelled. */
 pub enum Value {
     Null;
     Bool(bool);
@@ -59,6 +72,223 @@ pub enum Value {
     Str(str);
     Array(List<Value>);
     Object(Map<str, Value>);
+}
+
+/** The member `key` of an object, or `None` when this is not an object or
+ * has no such key. `get` tells a missing key from a `null` one; `member` is
+ * the version to chain.
+ *
+ *     // doc is {"a": null}
+ *     doc.get("a")   -> Some(Null)
+ *     doc.get("b")   -> None */
+pub Option<Value> Value.get(str key) {
+    return members().get(key);
+}
+
+/** The member `key` of an object, or `Null` when this is not an object or
+ * has no such key -- so the typed getters can follow it directly.
+ *
+ *     doc.member("size").integer().or(0) */
+pub Value Value.member(str key) {
+    return members().get(key).or(Value.Null);
+}
+
+/// The members of an object, or an empty map for any other value.
+pub Map<str, Value> Value.members() {
+    Map<str, Value> none = {};
+    return object().or(none);
+}
+
+/// The items of an array, in order, or an empty list for any other value.
+pub List<Value> Value.items() {
+    List<Value> none = [];
+    return array().or(none);
+}
+
+/// The members, or `None` when this is not an object.
+pub Option<Map<str, Value>> Value.object() {
+    match (this) {
+        case Object(Map<str, Value> fields): {
+            return Option<Map<str, Value>>.Some(fields);
+        }
+        case Null: {
+        }
+        case Bool: {
+        }
+        case Int: {
+        }
+        case Float: {
+        }
+        case Str: {
+        }
+        case Array: {
+        }
+    }
+    return Option<Map<str, Value>>.None;
+}
+
+/// The items, or `None` when this is not an array.
+pub Option<List<Value>> Value.array() {
+    match (this) {
+        case Array(List<Value> entries): {
+            return Option<List<Value>>.Some(entries);
+        }
+        case Null: {
+        }
+        case Bool: {
+        }
+        case Int: {
+        }
+        case Float: {
+        }
+        case Str: {
+        }
+        case Object: {
+        }
+    }
+    return Option<List<Value>>.None;
+}
+
+/// The string, or `None` when this is not a string.
+pub Option<str> Value.text() {
+    match (this) {
+        case Str(str found): {
+            return Option<str>.Some(found);
+        }
+        case Null: {
+        }
+        case Bool: {
+        }
+        case Int: {
+        }
+        case Float: {
+        }
+        case Array: {
+        }
+        case Object: {
+        }
+    }
+    return Option<str>.None;
+}
+
+/** The integer, or `None` when this is not an `Int` -- a `Float` included,
+ * even a whole one: `2.0` was written as a float on purpose. */
+pub Option<int> Value.integer() {
+    match (this) {
+        case Int(int found): {
+            return Option<int>.Some(found);
+        }
+        case Null: {
+        }
+        case Bool: {
+        }
+        case Float: {
+        }
+        case Str: {
+        }
+        case Array: {
+        }
+        case Object: {
+        }
+    }
+    return Option<int>.None;
+}
+
+/** The number as a float -- a `Float`, or an `Int` widened -- or `None`
+ * when this is not a number. */
+pub Option<float> Value.number() {
+    match (this) {
+        case Float(float found): {
+            return Option<float>.Some(found);
+        }
+        case Int(int whole): {
+            return Option<float>.Some(float(whole));
+        }
+        case Null: {
+        }
+        case Bool: {
+        }
+        case Str: {
+        }
+        case Array: {
+        }
+        case Object: {
+        }
+    }
+    return Option<float>.None;
+}
+
+/** The boolean, or `None` when this is not `true` or `false`.
+ *
+ *     settings.member("verbose").boolean().or(false) */
+pub Option<bool> Value.boolean() {
+    match (this) {
+        case Bool(bool found): {
+            return Option<bool>.Some(found);
+        }
+        case Null: {
+        }
+        case Int: {
+        }
+        case Float: {
+        }
+        case Str: {
+        }
+        case Array: {
+        }
+        case Object: {
+        }
+    }
+    return Option<bool>.None;
+}
+
+/// Whether this is `null` -- which a missing `member` also reads as.
+pub bool Value.is_null() {
+    match (this) {
+        case Null: {
+            return true;
+        }
+        case Bool: {
+        }
+        case Int: {
+        }
+        case Float: {
+        }
+        case Str: {
+        }
+        case Array: {
+        }
+        case Object: {
+        }
+    }
+    return false;
+}
+
+/** A copy that shares nothing with this value: new lists and maps all the
+ * way down, and new strings. `clone` is shallow and would share them, so
+ * this is the copy to `send` or `spawn` with while the original is kept
+ * (reference §8.3).
+ *
+ * Iterative, like `parse` and `stringify`, so depth costs heap and not
+ * stack; and bounded the same way, so a value that contains itself traps
+ * rather than copying forever. */
+pub Value Value.deep_copy() {
+    List<CopyJob> pending = [];
+    Value top = copy_shell(this, 0, pending);
+    while (pending.size() > 0) {
+        CopyJob job = pending.pop();
+        if (job.is_object) {
+            for (str key in job.source_members.keys()) {
+                Value child = job.source_members.get(key).or(Value.Null);
+                job.target_members.set(clone(key), copy_shell(child, job.level + 1, pending));
+            }
+        } else {
+            for (Value item in job.source_items) {
+                job.target_items.push(copy_shell(item, job.level + 1, pending));
+            }
+        }
+    }
+    return top;
 }
 
 /** Why `parse` or `stringify` failed. Payload-free by design
@@ -150,6 +380,58 @@ pub Result<str, Error> stringify(Value document, int indent = 0) {
  * anything a real document reaches, and the same order as CPython's. */
 int max_depth() {
     return 10000;
+}
+
+// --- copying -----------------------------------------------------------------
+/* A container `deep_copy` has made but not filled yet: the source's entries
+ * go into the target's, each as a copy. */
+type CopyJob {
+    int level;
+    bool is_object = false;
+    List<Value> source_items = [];
+    List<Value> target_items = [];
+    Map<str, Value> source_members = {};
+    Map<str, Value> target_members = {};
+}
+
+/* A copy of `value` at nesting `level`. A scalar is copied whole; a container
+ * comes back new and empty, and the job of filling it is pushed on `pending`. */
+Value copy_shell(Value value, int level, List<CopyJob> pending) {
+    match (value) {
+        case Null: {
+            return Value.Null;
+        }
+        case Bool(bool flag_value): {
+            return Value.Bool(flag_value);
+        }
+        case Int(int whole): {
+            return Value.Int(whole);
+        }
+        case Float(float real): {
+            return Value.Float(real);
+        }
+        case Str(str text): {
+            return Value.Str(clone(text));
+        }
+        case Array(List<Value> entries): {
+            check_copy_depth(level);
+            List<Value> copied = [];
+            pending.push(CopyJob(level, source_items: entries, target_items: copied));
+            return Value.Array(copied);
+        }
+        case Object(Map<str, Value> fields): {
+            check_copy_depth(level);
+            Map<str, Value> copied = {};
+            pending.push(CopyJob(level, is_object: true, source_members: fields, target_members: copied));
+            return Value.Object(copied);
+        }
+    }
+}
+
+void check_copy_depth(int level) {
+    if (level >= max_depth()) {
+        trap("json.Value.deep_copy: deeper than " + max_depth().to_str() + " levels -- a value that contains itself, or near enough");
+    }
 }
 
 // --- decoding ----------------------------------------------------------------
