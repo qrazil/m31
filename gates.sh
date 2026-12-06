@@ -241,6 +241,10 @@ run "fsync reaches the kernel" bash tests/fs/test_sync.sh
 # lib/net/httpfile.m31: Range, If-Range, and serve_file's responses read
 # back through http.read_response.
 run "http byte ranges and serve_file" bash tests/http/test_range.sh
+# Channels are freed with their last reference (reference §8.2): a million
+# made and dropped, and per-request reply channels across threads, in flat
+# resident memory, then under ASan+UBSan.
+run "channels are freed" bash tests/chan/test_chan_churn.sh
 
 # The formatter must not change what a program means, and must reach a fixed
 # point. Both are checked against every corpus program rather than asserted:

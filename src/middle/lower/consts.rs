@@ -603,8 +603,8 @@ impl Lowerer {
     /// reach through its fields, variant payloads and elements -- a type
     /// "owns a resource" if it has a destructor or can hold one that does.
     /// An interface answers no: what implements it is not known here, which
-    /// is why the runtime checks too. So does a channel: it is immortal, a
-    /// snapshot never walks into it.
+    /// is why the runtime checks too. So does a channel: its header reads as
+    /// immortal, so a snapshot never walks into it.
     pub(super) fn resource_in(&self, ty: Ty) -> Option<u32> {
         let mut seen = vec![false; self.typedefs.len()];
         self.resource_walk(ty, &mut seen)

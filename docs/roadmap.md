@@ -326,9 +326,10 @@ the surface, then self-host against something that is not moving.
 the placeholder for a direct one. Cross-compilation is a requirement, and the
 C emitter already satisfies it.
 
-**Mortal channels.** Channels never free today, because a channel is the one
-value exempt from the move rule and so the one refcount that would genuinely
-race. Fixable with an atomic count on that single type.
+**Mortal channels. Done.** A channel is the one value exempt from the move
+rule and so the one refcount that would genuinely race; it now has an atomic
+count of its own and is freed with its last reference (`runtime/rt.c`,
+`rt_chan_new`; reference §8.2).
 
 **Performance.** No optimiser of our own — the C compiler is the optimiser.
 Worth measuring before assuming otherwise.

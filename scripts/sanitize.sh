@@ -9,9 +9,10 @@
 # the refcount ended at zero -- the oracle compares builds with each other,
 # and all four were wrong the same way. Only a memory checker sees it.
 #
-# Channels are immortal by design (docs/concurrency-decision.md), so
-# LeakSanitizer is told to ignore what rt_alloc_immortal and rt_chan_new
-# hand out. Anything else it reports is a real leak.
+# LeakSanitizer runs with no suppressions: whatever it reports is a real
+# leak. Channels used to be immortal and suppressed here; they are freed with
+# their last reference now (runtime/rt.c, rt_chan_new), so a channel left at
+# exit is a leak like any other.
 #
 # clang only: this host's gcc has no sanitizer runtime installed. If clang
 # cannot link a sanitized binary at all, the check is skipped and says so,
@@ -33,8 +34,6 @@ trap 'rm -rf "$WORK"' EXIT
 export M31_HEAPWATCH_DIR="$WORK/heapwatch"
 
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
-printf 'leak:rt_alloc_immortal\nleak:rt_chan_new\n' >"$WORK/lsan.supp"
-export LSAN_OPTIONS="suppressions=$WORK/lsan.supp:print_suppressions=0"
 export ASAN_OPTIONS="detect_leaks=1"
 
 echo 'int main(void){return 0;}' >"$WORK/probe.c"
