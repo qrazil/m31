@@ -5,6 +5,30 @@ change landed on master.
 
 ## Unreleased (local branch feat/neo-reader-libs)
 
+### Fixed (feat/m31-fixes)
+
+- **Channels are freed.** A channel used to be immortal, so a reply channel
+  per request leaked about 230 bytes each (a million: 12.8 MiB of resident
+  memory grew to 237 MiB). It now has an atomic count of its own and is
+  freed with its last reference, releasing any values still queued in it.
+  Crossing a thread boundary retains a channel instead of moving it.
+  `rt_chan_new` takes a second argument, whether a slot is an object.
+  corpus/core/1371, `tests/chan/test_chan_churn.sh` (flat RSS over a
+  million channels, ASan+UBSan clean), and LeakSanitizer no longer
+  suppresses channels.
+
+### Added (feat/m31-fixes)
+
+- **`json.Value` accessors**: `get(key)` (`Option<Value>`), `member(key)`
+  (`Null` when missing, for chaining), `members()`, `items()`, the typed
+  getters `text()`, `integer()`, `number()` (an `Int` widened too),
+  `boolean()`, `array()` and `object()` -- each `None` for any other kind of
+  value -- `is_null()`, and `deep_copy()`, a copy sharing nothing that may
+  be sent while the original is kept (iterative, depth-bounded like
+  `parse`). Replaces the private helpers neo_reader (`NR_store`) and comfy2
+  (`C2_json`) each carried. corpus/modules/stdlib-json-access,
+  corpus/traps/1410.
+
 ### Added
 
 - **`compress.zlib`**: DEFLATE (RFC 1951) and zlib (RFC 1950) decoding --

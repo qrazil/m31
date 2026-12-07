@@ -895,10 +895,16 @@ int64_t rt_seq_index_of(Obj *o, int64_t v, int kind);
  *
  * Values are MOVED across a channel: the sender gives up its reference and
  * the receiver acquires it, with no retain or release in between. That is
- * what keeps rc_inc/rc_dec non-atomic. */
+ * what keeps rc_inc/rc_dec non-atomic.
+ *
+ * The channel itself is shared, and is the one object with an ATOMIC count:
+ * its header says RC_IMMORTAL and the count lives in the Chan (rt.c,
+ * rt_chan_new). It is freed with its last reference, and releases what is
+ * still queued in it when it is -- `holds_refs` says whether a slot is an
+ * object. */
 typedef struct Chan Chan;
 
-Chan *rt_chan_new(int64_t capacity);
+Chan *rt_chan_new(int64_t capacity, bool holds_refs);
 void  rt_chan_send(Chan *c, int64_t slot);
 int64_t rt_chan_recv(Chan *c);
 void  rt_chan_close(Chan *c);

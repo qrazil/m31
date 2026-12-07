@@ -1,0 +1,98 @@
+/* A channel is freed when its last reference goes, like any other object
+ * (reference §8.2). Its count is the one atomic count in the language,
+ * because several threads hold it at once; everything else here is the
+ * ordinary refcount rules. Before this, a channel was never freed.
+ *
+ * The corpus runner's `__rc_live=0` line counts channels too, so every
+ * channel below must really be gone by the end. */
+
+type Note {
+    str name;
+}
+
+void Note.drop() {
+    print("dropped " + name);
+}
+
+/* 1. Values still queued when the channel goes are released with it, in
+ * the order they were sent. */
+void leave_two_queued() {
+    Chan<Note> notes = Chan<Note>(4);
+    send(notes, Note("a"));
+    send(notes, Note("b"));
+    send(notes, Note("c"));
+    if (true) {
+        Note first = recv(notes);
+        print("received " + first.name);
+    }
+    print("leaving");
+}
+
+leave_two_queued();
+print("left");
+/* 2. A channel sent through a channel: the receiver holds its own
+ * reference, and the sender's local keeps working. */
+Chan<Chan<int>> outer = Chan<Chan<int>>(1);
+Chan<int> inner = Chan<int>(1);
+send(outer, inner);
+Chan<int> same = recv(outer);
+send(same, 7);
+print(recv(inner));
+
+/* 3. One reply channel per request, made fresh every time and dropped by
+ * both sides -- the shape a client of a worker thread has. */
+type Ask {
+    int number;
+    Chan<int> reply;
+}
+
+void doubler(Chan<Ask> asks, int count) {
+    int index = 0;
+    while (index < count) {
+        Ask ask = recv(asks);
+        send(ask.reply, ask.number * 2);
+        index = index + 1;
+    }
+}
+
+const int ASKS = 2000;
+
+Chan<Ask> asks = Chan<Ask>(8);
+spawn doubler(asks, ASKS);
+int total = 0;
+int index = 0;
+while (index < ASKS) {
+    Chan<int> reply = Chan<int>(1);
+    send(asks, Ask(index, reply));
+    total = total + recv(reply);
+    index = index + 1;
+}
+print(total);
+
+/* 4. The thread that made a channel lets go of it while others are still
+ * parked on it. The waiters' own references keep it alive; the last of
+ * them to finish frees it. */
+void take_one(Chan<int> jobs, Chan<int> done) {
+    send(done, recv(jobs) + 100);
+}
+
+void feed(Chan<int> jobs, Chan<int> gate) {
+    int start = recv(gate);
+    send(jobs, start);
+    send(jobs, start + 1);
+    send(jobs, start + 2);
+}
+
+void start_workers(Chan<int> done, Chan<int> gate) {
+    Chan<int> jobs = Chan<int>(1);
+    spawn take_one(jobs, done);
+    spawn take_one(jobs, done);
+    spawn take_one(jobs, done);
+    spawn feed(jobs, gate);
+}
+
+Chan<int> done = Chan<int>(3);
+Chan<int> gate = Chan<int>(1);
+start_workers(done, gate);
+send(gate, 1);
+print(recv(done) + recv(done) + recv(done));

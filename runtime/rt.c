@@ -121,8 +121,20 @@ static inline bool hw_watching(void) {
 #define HW_ONLY(...)
 #endif
 
+/* A channel is the one object several threads hold at once, so its header
+ * says RC_IMMORTAL -- every walk, freeze, copy and uniqueness check already
+ * treats it as shared and leaves its header alone -- and its real count is a
+ * separate ATOMIC field of the Chan (rt_chan_new). Only the immortal branch
+ * of rc_inc/rc_dec looks at the type, so an ordinary object pays nothing. */
+static const TypeInfo rt_chan_type;
+static void chan_retain(Obj *o);
+static void chan_release(Obj *o);
+
 void rc_inc(Obj *o) {
-    if (o->rc == RC_IMMORTAL) return;
+    if (o->rc == RC_IMMORTAL) {
+        if (__builtin_expect(o->ty == &rt_chan_type, 0)) chan_retain(o);
+        return;
+    }
     o->rc++;
 }
 
@@ -261,7 +273,10 @@ __attribute__((cold)) static _Noreturn void rt_busy_gone_trap(long rc) {
 }
 
 void rc_dec(Obj *o) {
-    if (o->rc == RC_IMMORTAL) return;
+    if (o->rc == RC_IMMORTAL) {
+        if (__builtin_expect(o->ty == &rt_chan_type, 0)) chan_release(o);
+        return;
+    }
     RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
     /* The flags and heap watch's fields sit above the count (rt.h), so the
      * count is the low bits alone: a frozen object is freed like any other
@@ -921,7 +936,8 @@ static void lst_drop_vals(Obj *o) {
 }
 
 /* Walks report references; they do not release them. A channel has none of
- * these because it is immortal, and the uniqueness check skips immortals. */
+ * these: its header reads as immortal (rt_chan_new), and the uniqueness
+ * check skips immortals. */
 static void arr_walk_refs(Obj *o, VisitFn visit, void *ctx) {
     Arr *a = (Arr *)o;
     for (int64_t i = 0; i < a->len; i++) {
@@ -2293,7 +2309,9 @@ static rt_chan_waiter_t *wq_drain(rt_chan_wqueue_t *q) {
 }
 
 struct Chan {
-    Obj              hdr;
+    Obj              hdr;      /* rc is RC_IMMORTAL; `refs` is the count */
+    int64_t          refs;     /* atomic: every thread holding it counts */
+    bool             holds_refs; /* a slot is an object pointer, not a word */
     pthread_mutex_t  lock;
     int64_t         *buf;
     int64_t          cap;
@@ -2304,43 +2322,74 @@ struct Chan {
     rt_chan_wqueue_t send_waiters; /* parked on `send`: channel was full */
 };
 
-static void chan_drop(Obj *o) {
-    Chan *c = (Chan *)o;
+/* The last reference went: free the channel and release what is still
+ * queued in it.
+ *
+ * No other thread can be inside a send, recv or close on it, nor parked in
+ * one, because each of those calls is made through a reference its caller
+ * holds for the whole call -- a local, a temporary, a field of something it
+ * owns, or a parameter its own caller holds -- and that reference counts.
+ * So both waiter queues are empty here and nobody can take the lock again;
+ * the queues are freed anyway, defensively, and RC_DEBUG checks the claim.
+ *
+ * The queued values were moved in by their senders and nobody can receive
+ * them now. A sent object has a count the uniqueness check proved private,
+ * so it is released here, on whichever thread let the channel go -- the
+ * same as an object a thread drops after `recv`. The acquire half of the
+ * decrement in chan_release makes every sender's writes visible first. */
+static void chan_free(Chan *c) {
+    RC_ASSERT(c->recv_waiters.head == NULL && c->send_waiters.head == NULL,
+              "a channel was freed with a thread still waiting on it");
     pthread_mutex_destroy(&c->lock);
-    free(c->buf);
-    /* Channels are immortal (rt_chan_new's own comment below), so in
-     * practice this never runs with a live waiter on either queue -- a
-     * process exits by waiting for every green thread to finish first
-     * (rt_run_program), and a finished green thread cannot still be parked.
-     * Freed defensively anyway, so this function has no hidden dependency
-     * on that always being true. */
     rt_chan_waiter_t *n;
     n = wq_drain(&c->recv_waiters);
     while (n != NULL) { rt_chan_waiter_t *next = n->next; free(n); n = next; }
     n = wq_drain(&c->send_waiters);
     while (n != NULL) { rt_chan_waiter_t *next = n->next; free(n); n = next; }
+    int64_t *buf = c->buf;
+    int64_t len = c->len, head = c->head, cap = c->cap;
+    bool refs = c->holds_refs;
+    RC_TRACK_FREE();
+    free(c);
+    if (refs) {
+        for (int64_t i = 0; i < len; i++) {
+            rc_dec((Obj *)(intptr_t)buf[(head + i) % cap]);
+        }
+    }
+    free(buf);
 }
 
-static const TypeInfo rt_chan_type = { chan_drop, NULL, NULL, NULL, NULL,
+static void chan_retain(Obj *o) {
+    __atomic_add_fetch(&((Chan *)o)->refs, 1, __ATOMIC_RELAXED);
+}
+
+static void chan_release(Obj *o) {
+    Chan *c = (Chan *)o;
+    int64_t left = __atomic_sub_fetch(&c->refs, 1, __ATOMIC_ACQ_REL);
+    RC_ASSERT(left >= 0, "channel decrement below zero");
+    if (left == 0) chan_free(c);
+}
+
+/* No drop function: rc_release never sees a channel, whose header count is
+ * RC_IMMORTAL; chan_free is its release. */
+static const TypeInfo rt_chan_type = { NULL, NULL, NULL, NULL, NULL,
                                        NULL, NULL, NULL,
                                        &rt_chan_type, 0, 0, "Chan", NULL, 0 };
 
-Chan *rt_chan_new(int64_t capacity) {
+Chan *rt_chan_new(int64_t capacity, bool holds_refs) {
     if (capacity < 1) rt_trap("channel capacity must be at least 1");
     Chan *c = (Chan *)rt_alloc_immortal(sizeof(Chan), &rt_chan_type);
-    /* NOTE: channels are IMMORTAL, and that is a deliberate v0 simplification.
-     *
-     * A channel is the one value that must be reachable from several threads
+    /* A channel is the one value that must be reachable from several threads
      * at once -- that is its whole job -- so it is exempt from the move rule
-     * that keeps everything else single-threaded. But that exemption is
-     * exactly what would make its own refcount race, and refcounts are
-     * non-atomic by design.
-     *
-     * So a channel is never freed. A program creates few of them, and the
-     * leak is bounded by that count. The real fix is an atomic refcount for
-     * this one type, which is the same machinery a threaded refcount needs
-     * in general -- see docs/concurrency-decision.md. */
-
+     * that keeps everything else single-threaded, and its count would race
+     * if it were the ordinary non-atomic one. So the header keeps
+     * RC_IMMORTAL, which every walk, copy, freeze and uniqueness check
+     * already skips, and the real count is `refs`, changed atomically by
+     * rc_inc/rc_dec (chan_retain, chan_release above). The last reference
+     * frees it (chan_free). Until 0.14 a channel was never freed at all. */
+    RC_TRACK_ALLOC();
+    c->refs = 1;
+    c->holds_refs = holds_refs;
     c->buf = malloc(slot_bytes(0, capacity));
     if (c->buf == NULL) rt_trap("out of memory");
     c->cap = capacity;
@@ -2549,8 +2598,8 @@ void rt_spawn(void (*entry)(void *), void *arg) {
  * test would wrongly refuse.
  *
  * Immortal objects are skipped and not walked: literals are never freed, and
- * a channel is immortal precisely because it is the one thing threads are
- * meant to share.
+ * a channel's header reads as immortal because it is the one thing threads
+ * are meant to share -- its real count is atomic (rt_chan_new).
  *
  * Cost is proportional to the graph, paid once per value crossing a
  * boundary. A boundary crossing already costs a lock and a condition

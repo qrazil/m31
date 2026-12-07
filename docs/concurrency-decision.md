@@ -576,11 +576,19 @@ combination each already covers, plus their own ASan+UBSan builds) pass
 clean, exercising the exact modified functions (`rt_stack_alloc`/`free`,
 `rt_fiber_switch`'s callers) under every one of those configurations.
 
-**Known v0 simplification: channels are immortal.** A channel must be
-reachable from several threads at once, so it is exempt from the move rule --
-and that exemption is exactly what would make its own refcount race. Rather
-than make one refcount atomic ahead of the general answer, a channel is never
-freed. A program creates few, so the leak is bounded by that count.
+**Channels have the one atomic count.** A channel must be reachable from
+several threads at once, so it is exempt from the move rule -- and that
+exemption is exactly what would make its own refcount race. Until 0.14 a
+channel was therefore never freed; a server that made a reply channel per
+request leaked about 230 bytes a request. Now its header still reads
+`RC_IMMORTAL`, so every walk, copy, freeze and uniqueness check treats it
+exactly as before, and its real count is a separate field changed with
+atomic operations: `rc_inc`/`rc_dec` look at the type only on their immortal
+branch, so no other object pays for it. Crossing a thread boundary retains a
+channel instead of moving it (an owned temporary gives its reference up).
+The last release frees it and releases any values still queued in it. No
+thread can be parked on it then: a `send` or `recv` is made through a
+reference its caller holds for the whole call.
 
 ## Phases
 

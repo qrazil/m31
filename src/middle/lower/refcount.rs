@@ -27,7 +27,21 @@ impl Lowerer {
     /// the arm's own name for a payload the `match` alone holds, so it can be
     /// TAKEN out of the enum -- see `take_payload`.
     pub(super) fn transfer(&mut self, v: &Val, arg: &Expr, span: Span) -> Result<(), Diag> {
-        if !self.is_ref(v.ty) || self.chan_elem(v.ty).is_some() {
+        if !self.is_ref(v.ty) {
+            return Ok(());
+        }
+        // A channel is how threads share, so it is ALIASED across the
+        // boundary rather than moved: the receiver -- the `recv` that gets
+        // it, or the spawned thread's trampoline -- releases one reference,
+        // so it is handed one. An owned temporary gives its own up; anything
+        // else is retained, which is safe because a channel's count is the
+        // one atomic count (runtime/rt.c, rt_chan_new).
+        if self.chan_elem(v.ty).is_some() {
+            if v.owned {
+                self.stmt_temps.retain(|t| *t != v.val());
+            } else {
+                self.rc_inc(v.val());
+            }
             return Ok(());
         }
         // A value enum crossing a thread boundary. `rt_check_unique` walks an

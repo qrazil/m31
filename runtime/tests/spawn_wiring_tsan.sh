@@ -157,6 +157,15 @@ else
     fail=1
 fi
 
+# Channels are freed by an atomic count (runtime/rt.c, rt_chan_new): reply
+# channels made and dropped on two threads, and a channel whose maker lets
+# go while three waiters are parked on it.
+if bin=$(build corpus/core/1371-a-channel-is-freed-with-its-last-reference.m31 chan_freed); then
+    gate "$bin" "$(cat corpus/core/1371-a-channel-is-freed-with-its-last-reference.out)" chan_freed "$chan_runs"
+else
+    fail=1
+fi
+
 if bin=$(build runtime/tests/net_concurrency_demo/main.m31 net_concurrent_clients); then
     report "$bin" net_concurrent_clients "$net_runs"
 else

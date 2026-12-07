@@ -451,11 +451,19 @@ impl Lowerer {
                     self.mismatch(Ty::Int, cap.ty),
                 ));
             }
+            // Whether a slot holds an object: a channel freed with values
+            // still queued releases them (runtime/rt.c, chan_free).
+            let elem = self.chan_elem(ty).expect("a channel type has an element");
+            let flag = self.new_val(IrTy::I1);
+            self.push(Inst::BConst {
+                dst: flag,
+                val: self.irty(elem) == IrTy::Ref,
+            });
             let d = self.new_val(IrTy::Ref);
             self.push(Inst::Call {
                 dst: Some(d),
                 func: "rt_chan_new".to_string(),
-                args: vec![cap.val()],
+                args: vec![cap.val(), flag],
             });
             self.stmt_temps.push(d);
             return Ok(Val::new(d, ty, true));

@@ -1,0 +1,89 @@
+import fs;
+import io;
+
+/* The program half of tests/chan/test_chan_churn.sh. It makes, uses and
+ * drops a million channels -- half of them with a value still queued when
+ * they go -- and then answers 200 000 requests from a worker thread, each
+ * through a reply channel of its own. It prints its resident memory after a
+ * warm-up and again at the end; with channels freed the two are within a
+ * few hundred KiB, where a program that kept every channel would grow by
+ * well over a hundred MiB. */
+
+// `VmRSS` from /proc/self/status in KiB, or -1 off Linux.
+int resident_kib() {
+    if (!fs.is_file("/proc/self/status")) {
+        return -1;
+    }
+    match (io.read("/proc/self/status")) {
+        case Ok(str text): {
+            for (str line in text.split("\n")) {
+                if (line.starts_with("VmRSS:")) {
+                    return line.substr(6, line.size() - 2).trim().parse_int().or(-1);
+                }
+            }
+        }
+        case Err(io.Error failure): {
+        }
+    }
+    return -1;
+}
+
+/* Make, use and drop `count` channels. Every odd one is dropped with its
+ * value still queued, which the channel must release as it goes. */
+int churn(int count) {
+    int total = 0;
+    int index = 0;
+    while (index < count) {
+        Chan<str> box = Chan<str>(2);
+        send(box, "v" + index.to_str());
+        if (index % 2 == 0) {
+            total = total + recv(box).size();
+        }
+        index = index + 1;
+    }
+    return total;
+}
+
+type Ask {
+    int number;
+    Chan<int> reply;
+}
+
+void answer(Chan<Ask> asks, int count) {
+    int index = 0;
+    while (index < count) {
+        Ask ask = recv(asks);
+        send(ask.reply, ask.number + 1);
+        index = index + 1;
+    }
+}
+
+// `count` requests to a worker thread, a fresh reply channel for each.
+int ask_all(int count) {
+    Chan<Ask> asks = Chan<Ask>(16);
+    spawn answer(asks, count);
+    int total = 0;
+    int index = 0;
+    while (index < count) {
+        Chan<int> reply = Chan<int>(1);
+        send(asks, Ask(index, reply));
+        total = total + recv(reply);
+        index = index + 1;
+    }
+    return total;
+}
+
+const int WARM = 20000;
+const int CHANNELS = 1000000;
+const int ASKS = 200000;
+
+int warm = churn(WARM) + ask_all(WARM);
+int before = resident_kib();
+int sum = churn(CHANNELS);
+int answered = ask_all(ASKS);
+int after = resident_kib();
+print("warm " + warm.to_str());
+print("churned " + sum.to_str());
+print("answered " + answered.to_str());
+print("rss_before_kib " + before.to_str());
+print("rss_after_kib " + after.to_str());

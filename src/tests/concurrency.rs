@@ -13,8 +13,8 @@ fn a_send_moves_and_a_recv_acquires() {
         "a move must not retain:\n{main}"
     );
     // Two: the received string, and the channel local at scope end. The
-    // channel's is a no-op, because a channel is immortal -- see
-    // rt_chan_new -- but the lowering does not special-case it.
+    // channel's is its atomic count's decrement (runtime/rt.c, rt_chan_new);
+    // the lowering does not special-case it.
     assert_eq!(
         main.matches("rc_dec").count(),
         2,
@@ -52,6 +52,61 @@ fn a_channel_is_shared_rather_than_moved() {
     // be written at all.
     let out = ir("void w(Chan<int> c) { send(c, 1); }\nChan<int> c = Chan<int>(2);\nspawn w(c);\nprint(recv(c));");
     assert!(out.contains("spawn w"), "expected the spawn:\n{out}");
+}
+
+#[test]
+fn a_shared_channel_is_retained_for_the_other_side() {
+    // The spawned thread's trampoline releases every reference argument, and
+    // a `recv` owns what it gets, so a channel that crosses -- aliased, not
+    // moved -- hands the other side a reference of its own: one retain, and
+    // the local's own release at the end.
+    let out = ir("void w(Chan<int> c) { send(c, 1); }\nChan<int> c = Chan<int>(2);\nspawn w(c);\nprint(recv(c));");
+    let main = out.split("func $main").nth(1).unwrap();
+    assert_eq!(
+        main.matches("rc_inc").count(),
+        1,
+        "one retain for the spawn:\n{main}"
+    );
+    assert_eq!(
+        main.matches("rc_dec").count(),
+        1,
+        "the local, once:\n{main}"
+    );
+
+    let out = ir("Chan<Chan<int>> o = Chan<Chan<int>>(1);\nChan<int> c = Chan<int>(1);\nsend(o, c);\nprint(recv(c));");
+    let main = out.split("func $main").nth(1).unwrap();
+    assert_eq!(
+        main.matches("rc_inc").count(),
+        1,
+        "one retain for the send:\n{main}"
+    );
+}
+
+#[test]
+fn a_fresh_channel_crosses_without_a_retain() {
+    // An owned temporary gives its own reference up, like any other move.
+    let out = ir("void w(Chan<int> c) { send(c, 1); }\nspawn w(Chan<int>(1));");
+    let main = out.split("func $main").nth(1).unwrap();
+    assert_eq!(
+        main.matches("rc_inc").count(),
+        0,
+        "a move must not retain:\n{main}"
+    );
+    assert_eq!(main.matches("rc_dec").count(), 0, "nor release:\n{main}");
+}
+
+#[test]
+fn a_channel_says_whether_its_slots_are_objects() {
+    // A channel freed with values still queued releases them, so it has to
+    // know whether a slot is an object or a plain word.
+    let out = ir("Chan<str> s = Chan<str>(1);\nChan<int> n = Chan<int>(1);");
+    let main = out.split("func $main").nth(1).unwrap();
+    let flags: Vec<&str> = main
+        .lines()
+        .filter(|l| l.contains("bconst"))
+        .map(|l| l.trim().rsplit(' ').next().unwrap())
+        .collect();
+    assert_eq!(flags, ["true", "false"], "the element flags:\n{main}");
 }
 
 #[test]

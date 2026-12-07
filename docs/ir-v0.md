@@ -325,7 +325,8 @@ assertion, and costs time proportional to the graph, paid once per crossing
 — against a lock and a condition variable that the crossing already pays.
 
 Channels are exempt. A channel is *how* threads share, so it is aliased
-rather than moved, and is immortal in v0 (`rt_chan_new`).
+rather than moved: crossing retains it, and its count is atomic so that the
+retain cannot race (`rt_chan_new`).
 
 ---
 

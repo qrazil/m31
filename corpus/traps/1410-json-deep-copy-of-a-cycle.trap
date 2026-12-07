@@ -1,0 +1,1 @@
+trap: json.Value.deep_copy: deeper than 10000 levels -- a value that contains itself, or near enough

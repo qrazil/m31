@@ -2611,8 +2611,14 @@ print(recv(ch));
 `Chan<T>(cap)` is bounded. `send` blocks when full, `recv` blocks when empty,
 `close` wakes every waiter. `recv` on a closed and drained channel traps.
 
-A channel is **aliased, not moved** — it is how threads share. Channels are
-immortal in v0.
+A channel is **aliased, not moved** — it is how threads share. Passing one
+to `spawn` or `send` gives the other side a reference of its own, and a
+channel is freed when the last reference goes, from whichever thread lets go
+of it last. Its count is the one **atomic** count in the language; nothing
+else changes. Values still queued in a channel when it is freed are released
+with it, oldest first, so their destructors run then. A thread parked in
+`send` or `recv` holds a reference for the whole call, so a channel is never
+freed under a waiter.
 
 ### 8.3 Moves
 
@@ -2674,7 +2680,8 @@ anywhere else. The check counts the references into each reachable object
 from within the graph and requires that to equal its refcount. An object
 reached twice *inside* the graph is fine — one thread still owns all of it.
 Immortal objects are skipped, which is why a literal and a channel cost
-nothing here.
+nothing here (a channel's header reads as immortal; its real count is the
+atomic one, §8.2).
 
 It traps rather than corrupting the heap, and costs time proportional to the
 graph, paid once per crossing.

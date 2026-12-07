@@ -1,0 +1,29 @@
+get name: Some("Ada")
+get nothing: Some(null)
+get missing: None
+get on an array: None
+member missing: null
+member missing is null: true
+member name is null: false
+nested: Some(Bo)
+nested missing: None
+text: Some(Ada) None
+integer: Some(36) None None
+number: Some(0.5) Some(36) None
+boolean: Some(true) None
+fallback: false -1
+array: true false
+object: true false
+tag Some(a)
+tag Some(b)
+items of a string: 0
+members of user: 2
+members of an int: 0
+copy: {"langs":["m31",{"deep":[1,2]}],"name":"Bo"}
+a member of an array is null
+copy changed: {"langs":["m31",{"deep":[1,2,3]}],"name":"Cy"}
+original: {"langs":["m31",{"deep":[1,2]}],"name":"Bo"}
+scalar copy: 2.5 null
+sent: {"list":["x",{"y":"z"}]}
+kept: {"list":["x",{"y":"z"}]}
+deep copy: true
