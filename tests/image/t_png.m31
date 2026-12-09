@@ -1,0 +1,47 @@
+/* `png.encode`, read back by Python (tests/image/test_png.sh).
+ *
+ *   ./t_png DIR
+ *
+ * For every `<width>x<height>x<channels>-<tag>.raw` in DIR (that many
+ * octets of pixels, top row first), writes `<same>.png` with png.encode
+ * and prints `<name> written <octets>`. */
+
+import fs;
+import image.png;
+import io;
+import os;
+
+List<str> argv = os.arguments();
+str directory = argv[1];
+match (fs.listdir(directory)) {
+    case Ok(List<str> names): {
+        for (str file_name in names) {
+            if (!file_name.ends_with(".raw")) {
+                continue;
+            }
+            List<str> parts = file_name.split("-")[0].split("x");
+            int width = parts[0].parse_int().or(0);
+            int height = parts[1].parse_int().or(0);
+            int channels = parts[2].parse_int().or(0);
+            match (io.read_bytes(fs.join(directory, file_name))) {
+                case Ok(bytes pixels): {
+                    bytes encoded = png.encode(width, height, channels, pixels);
+                    match (io.write_bytes(fs.join(directory, file_name + ".png"), encoded)) {
+                        case Ok(_): {
+                            print(file_name + " written " + encoded.size().to_str());
+                        }
+                        case Err(io.Error error): {
+                            print(file_name + " FAIL write: " + error.to_str());
+                        }
+                    }
+                }
+                case Err(io.Error error): {
+                    print(file_name + " FAIL read: " + error.to_str());
+                }
+            }
+        }
+    }
+    case Err(io.Error error): {
+        print("FAIL listdir: " + error.to_str());
+    }
+}

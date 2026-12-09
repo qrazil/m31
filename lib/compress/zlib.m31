@@ -20,7 +20,9 @@
  *                                         many input octets it consumed
  *   zlib.adler32(b)                    -> int, the RFC 1950 check value
  *   zlib.deflate_stored(data)          -> bytes   RFC 1951, uncompressed stored blocks
- *   zlib.compress(data)                -> bytes   RFC 1950 wrapping the above
+ *   zlib.deflate(data)                 -> bytes   RFC 1951, compressed (LZ77 and
+ *                                                 dynamic or fixed Huffman blocks)
+ *   zlib.compress(data)                -> bytes   RFC 1950 wrapping `deflate`
  *
  * `decompress` verifies the two-octet header, refuses a preset dictionary,
  * and verifies the trailing Adler-32 against what it produced. A stream whose
@@ -609,24 +611,30 @@ pub Result<Decoded, Error> inflate_at(bytes source, int start, int limit = -1) {
     return Result<Decoded, Error>.Ok(Decoded(out, bits.position - start));
 }
 
-// --- writing: stored blocks only ---------------------------------------------
+// --- writing: stored blocks, and real compression ---------------------------
 /*
- * There is no Huffman encoder here. RFC 1951 §3.2.4's stored block -- a
- * length, its one's-complement, and the octets verbatim -- is a completely
- * legal DEFLATE block on its own, and `run` above already reads one exactly
- * this way: `BFINAL`+`BTYPE` as one byte (the five unused bits are zero, so
- * the three real bits fill a whole byte), `b.align()` to the next octet
- * boundary, then `LEN`, `NLEN`, and `LEN` octets straight from the input. So
- * this writer produces bytes no real decoder can tell apart from a "properly"
- * compressed stream, zlib's own included -- it is only bigger, never wrong. A
- * Huffman encoder can replace this later without any caller noticing; nothing
- * above `deflate_stored` cares how the bytes it hands back were chosen.
+ * RFC 1951 §3.2.4's stored block -- a length, its one's-complement, and the
+ * octets verbatim -- is a completely legal DEFLATE block on its own, and
+ * `run` above reads one exactly this way: `BFINAL`+`BTYPE` as one byte (the
+ * five unused bits are zero, so the three real bits fill a whole byte),
+ * `b.align()` to the next octet boundary, then `LEN`, `NLEN`, and `LEN`
+ * octets straight from the input. `deflate_stored` writes only those: bigger
+ * than it need be, never wrong, and the cheapest thing to produce.
  *
- * `LEN` is 16 bits, so a stream longer than 65 535 octets is several stored
- * blocks, all but the last with `BFINAL` clear. */
+ * `deflate` compresses. It finds repeats with a hash chain over the last
+ * 32 KiB (three octets hashed, at most MAX_CHAIN earlier positions tried,
+ * the longest match taken greedily), and writes each run of BLOCK_SYMBOLS
+ * symbols as whichever of the three block types is smallest for it: dynamic
+ * Huffman codes built from that block's own counts (§3.2.7, lengths limited
+ * to 15 bits, and 7 for the code-length code), the fixed codes (§3.2.6), or
+ * stored. So incompressible data grows by five octets per 64 KiB at most,
+ * as with zlib.
+ *
+ * `LEN` is 16 bits, so stored data longer than 65 535 octets is several
+ * stored blocks, all but the last with `BFINAL` clear. */
 
 /** `data`, as one or more RFC 1951 stored blocks -- correct, uncompressed
- * DEFLATE. See the note above: this is the whole of the compressor. */
+ * DEFLATE. */
 pub bytes deflate_stored(bytes data) {
     bytes out = [];
     int position = 0;
@@ -655,19 +663,511 @@ pub bytes deflate_stored(bytes data) {
     }
 }
 
+/// How far back a match may reach (§3.2.5's largest distance).
+const int WINDOW = 32768;
+/// The size of the hash table of three-octet prefixes.
+const int HASH_SIZE = 1 << 15;
+/// The most earlier positions tried for one match.
+const int MAX_CHAIN = 48;
+/// The symbols one block holds before its tables are written.
+const int BLOCK_SYMBOLS = 16384;
+/// The longest match (§3.2.5).
+const int MAX_MATCH = 258;
+
+/** Bits written least-significant first, as DEFLATE wants: `pending` holds
+ * `count` (< 8) bits not yet in `out`. */
+type BitWriter {
+    bytes out = [];
+    int pending = 0;
+    int count = 0;
+}
+
+/// The low `width` (at most 24) bits of `value`.
+void BitWriter.put(int value, int width) {
+    pending = pending | (value & (1 << width) - 1) << count;
+    count = count + width;
+    while (count >= 8) {
+        out.push(pending & 0xFF);
+        pending = pending >> 8;
+        count = count - 8;
+    }
+}
+
+/// Pad with zero bits to the next octet boundary.
+void BitWriter.align() {
+    if (count > 0) {
+        out.push(pending & 0xFF);
+        pending = 0;
+        count = 0;
+    }
+}
+
+/** `data` as RFC 1951 DEFLATE with real compression (see the note above).
+ * `zlib.inflate` -- or any other inflater -- reads it back exactly. */
+pub bytes deflate(bytes data) {
+    BitWriter writer = BitWriter();
+    int size = data.size();
+    Array<int> head = [-1; HASH_SIZE];
+    Array<int> previous = [-1; WINDOW];
+    /* A literal is its octet; a match is `length << 16 | distance`, which is
+     * at least 3 << 16 and so never a literal. */
+    List<int> pending_symbols = [];
+    int block_start = 0;
+    int position = 0;
+    while (position < size) {
+        int best_length = 0;
+        int best_distance = 0;
+        if (position + 2 < size) {
+            int hash = hash3(data, position);
+            int candidate = head[hash];
+            int most = size - position;
+            if (most > MAX_MATCH) {
+                most = MAX_MATCH;
+            }
+            int tried = 0;
+            while (candidate >= 0 && position - candidate <= WINDOW && tried < MAX_CHAIN) {
+                if (data[candidate + best_length] == data[position + best_length]) {
+                    int length = 0;
+                    while (length < most && data[candidate + length] == data[position + length]) {
+                        length = length + 1;
+                    }
+                    if (length > best_length) {
+                        best_length = length;
+                        best_distance = position - candidate;
+                        if (length == most) {
+                            break;
+                        }
+                    }
+                }
+                int next = previous[candidate & WINDOW - 1];
+                if (next >= candidate) {
+                    break;
+                }
+                candidate = next;
+                tried = tried + 1;
+            }
+            previous[position & WINDOW - 1] = head[hash];
+            head[hash] = position;
+        }
+        if (best_length >= 3) {
+            pending_symbols.push(best_length << 16 | best_distance);
+            int end = position + best_length;
+            position = position + 1;
+            while (position < end) {
+                if (position + 2 < size) {
+                    int hash = hash3(data, position);
+                    previous[position & WINDOW - 1] = head[hash];
+                    head[hash] = position;
+                }
+                position = position + 1;
+            }
+        } else {
+            pending_symbols.push(data[position]);
+            position = position + 1;
+        }
+        if (pending_symbols.size() >= BLOCK_SYMBOLS) {
+            write_block(writer, pending_symbols, data, block_start, position, false);
+            pending_symbols.clear();
+            block_start = position;
+        }
+    }
+    write_block(writer, pending_symbols, data, block_start, position, true);
+    writer.align();
+    return writer.out;
+}
+
+int hash3(bytes data, int start) {
+    return (data[start] << 10 ^ data[start + 1] << 5 ^ data[start + 2]) & HASH_SIZE - 1;
+}
+
+// The literal/length symbol (257..285) for a match of `length`.
+int length_code_of(int length) {
+    int index = 0;
+    while (index < 28 && LENGTH_BASE[index + 1] <= length) {
+        index = index + 1;
+    }
+    return 257 + index;
+}
+
+// The distance code (0..29) for `distance`.
+int distance_code_of(int distance) {
+    int index = 0;
+    while (index < 29 && DIST_BASE[index + 1] <= distance) {
+        index = index + 1;
+    }
+    return index;
+}
+
+/** One block of `block` (which encode `data[start .. end]`), as the
+ * smallest of dynamic, fixed and stored. */
+void write_block(BitWriter writer, List<int> block, bytes data, int start, int end, bool is_last) {
+    Array<int> literal_counts = [0; 286];
+    Array<int> distance_counts = [0; 30];
+    for (int symbol in block) {
+        if (symbol < 256) {
+            literal_counts[symbol] = literal_counts[symbol] + 1;
+        } else {
+            int code = length_code_of(symbol >> 16);
+            literal_counts[code] = literal_counts[code] + 1;
+            int distance_code = distance_code_of(symbol & 0xFFFF);
+            distance_counts[distance_code] = distance_counts[distance_code] + 1;
+        }
+    }
+    literal_counts[256] = 1;
+    Array<int> literal_lengths = code_lengths(literal_counts, 15);
+    Array<int> distance_lengths = code_lengths(distance_counts, 15);
+    int literal_used = 286;
+    while (literal_used > 257 && literal_lengths[literal_used - 1] == 0) {
+        literal_used = literal_used - 1;
+    }
+    int distance_used = 30;
+    while (distance_used > 1 && distance_lengths[distance_used - 1] == 0) {
+        distance_used = distance_used - 1;
+    }
+    // The code-length sequence, run-length coded (§3.2.7): value | extra << 8.
+    List<int> sequence = [];
+    for (int i in 0 .. literal_used) {
+        sequence.push(literal_lengths[i]);
+    }
+    for (int i in 0 .. distance_used) {
+        sequence.push(distance_lengths[i]);
+    }
+    List<int> coded = run_lengths(sequence);
+    Array<int> length_counts = [0; 19];
+    for (int item in coded) {
+        int code = item & 0xFF;
+        length_counts[code] = length_counts[code] + 1;
+    }
+    Array<int> length_lengths = code_lengths(length_counts, 7);
+    int order_used = 19;
+    while (order_used > 4 && length_lengths[CLEN_ORDER[order_used - 1]] == 0) {
+        order_used = order_used - 1;
+    }
+    // Sizes in bits of the three choices.
+    int dynamic_bits = 3 + 14 + order_used * 3;
+    for (int item in coded) {
+        int code = item & 0xFF;
+        dynamic_bits = dynamic_bits + length_lengths[code] + CODE_LENGTH_EXTRA[code];
+    }
+    int fixed_bits = 3;
+    for (int i in 0 .. 286) {
+        dynamic_bits = dynamic_bits + literal_counts[i] * literal_lengths[i];
+        fixed_bits = fixed_bits + literal_counts[i] * fixed_literal_length(i);
+    }
+    for (int i in 0 .. 29) {
+        dynamic_bits = dynamic_bits + distance_counts[i] * (distance_lengths[i] + DIST_EXTRA[i]);
+        fixed_bits = fixed_bits + distance_counts[i] * (5 + DIST_EXTRA[i]);
+    }
+    for (int i in 0 .. 28) {
+        dynamic_bits = dynamic_bits + literal_counts[257 + i] * LENGTH_EXTRA[i];
+        fixed_bits = fixed_bits + literal_counts[257 + i] * LENGTH_EXTRA[i];
+    }
+    int stored_bits = (end - start) * 8 + ((end - start) / 65535 + 1) * 40 + 10;
+    int final_bit = 0;
+    if (is_last) {
+        final_bit = 1;
+    }
+    if (stored_bits <= dynamic_bits && stored_bits <= fixed_bits) {
+        write_stored(writer, data, start, end, is_last);
+        return;
+    }
+    if (fixed_bits <= dynamic_bits) {
+        Array<int> fixed_lengths = [0; 288];
+        for (int i in 0 .. 288) {
+            fixed_lengths[i] = fixed_literal_length(i);
+        }
+        Array<int> fixed_distances = [5; 30];
+        writer.put(final_bit, 1);
+        writer.put(1, 2);
+        write_symbols(writer, block, fixed_lengths, codes_of(fixed_lengths), fixed_distances, codes_of(fixed_distances));
+        return;
+    }
+    writer.put(final_bit, 1);
+    writer.put(2, 2);
+    writer.put(literal_used - 257, 5);
+    writer.put(distance_used - 1, 5);
+    writer.put(order_used - 4, 4);
+    for (int i in 0 .. order_used) {
+        writer.put(length_lengths[CLEN_ORDER[i]], 3);
+    }
+    Array<int> length_codes = codes_of(length_lengths);
+    for (int item in coded) {
+        int code = item & 0xFF;
+        writer.put(length_codes[code], length_lengths[code]);
+        if (CODE_LENGTH_EXTRA[code] > 0) {
+            writer.put(item >> 8, CODE_LENGTH_EXTRA[code]);
+        }
+    }
+    write_symbols(writer, block, literal_lengths, codes_of(literal_lengths), distance_lengths, codes_of(distance_lengths));
+}
+
+/// Extra bits after the code-length symbols 16, 17 and 18.
+const Array<int> CODE_LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 7];
+
+int fixed_literal_length(int symbol) {
+    if (symbol < 144) {
+        return 8;
+    }
+    if (symbol < 256) {
+        return 9;
+    }
+    if (symbol < 280) {
+        return 7;
+    }
+    return 8;
+}
+
+void write_stored(BitWriter writer, bytes data, int start, int end, bool is_last) {
+    int position = start;
+    while (true) {
+        int length = end - position;
+        if (length > 65535) {
+            length = 65535;
+        }
+        bool is_final = is_last && position + length == end;
+        if (is_final) {
+            writer.put(1, 1);
+        } else {
+            writer.put(0, 1);
+        }
+        writer.put(0, 2);
+        writer.align();
+        int nlen = length ^ 0xFFFF;
+        writer.out.push(length & 0xFF);
+        writer.out.push(length >> 8 & 0xFF);
+        writer.out.push(nlen & 0xFF);
+        writer.out.push(nlen >> 8 & 0xFF);
+        writer.out.extend(data.substr(position, position + length));
+        position = position + length;
+        if (position >= end) {
+            return;
+        }
+    }
+}
+
+void write_symbols(BitWriter writer, List<int> block, Array<int> literal_lengths, Array<int> literal_codes, Array<int> distance_lengths, Array<int> distance_codes) {
+    for (int symbol in block) {
+        if (symbol < 256) {
+            writer.put(literal_codes[symbol], literal_lengths[symbol]);
+        } else {
+            int length = symbol >> 16;
+            int distance = symbol & 0xFFFF;
+            int code = length_code_of(length);
+            writer.put(literal_codes[code], literal_lengths[code]);
+            int extra = LENGTH_EXTRA[code - 257];
+            if (extra > 0) {
+                writer.put(length - LENGTH_BASE[code - 257], extra);
+            }
+            int distance_code = distance_code_of(distance);
+            writer.put(distance_codes[distance_code], distance_lengths[distance_code]);
+            int distance_extra = DIST_EXTRA[distance_code];
+            if (distance_extra > 0) {
+                writer.put(distance - DIST_BASE[distance_code], distance_extra);
+            }
+        }
+    }
+    writer.put(literal_codes[256], literal_lengths[256]);
+}
+
+/** A list of code lengths as the §3.2.7 alphabet: 0-15 literally, 16 to
+ * repeat the previous 3-6 times, 17 for 3-10 zeros, 18 for 11-138 zeros.
+ * Each item is the symbol, with its extra bits' value shifted left by 8. */
+List<int> run_lengths(List<int> lengths) {
+    List<int> out = [];
+    int index = 0;
+    int total = lengths.size();
+    while (index < total) {
+        int value = lengths[index];
+        int same = 1;
+        while (index + same < total && lengths[index + same] == value) {
+            same = same + 1;
+        }
+        if (value == 0 && same >= 3) {
+            int left = same;
+            while (left >= 3) {
+                if (left >= 11) {
+                    int take = left;
+                    if (take > 138) {
+                        take = 138;
+                    }
+                    out.push(18 | take - 11 << 8);
+                    left = left - take;
+                } else {
+                    out.push(17 | left - 3 << 8);
+                    left = 0;
+                }
+            }
+            while (left > 0) {
+                out.push(0);
+                left = left - 1;
+            }
+        } else if (value != 0 && same >= 4) {
+            out.push(value);
+            int left = same - 1;
+            while (left >= 3) {
+                int take = left;
+                if (take > 6) {
+                    take = 6;
+                }
+                out.push(16 | take - 3 << 8);
+                left = left - take;
+            }
+            while (left > 0) {
+                out.push(value);
+                left = left - 1;
+            }
+        } else {
+            for (int copy in 0 .. same) {
+                out.push(value);
+            }
+        }
+        index = index + same;
+    }
+    return out;
+}
+
+/** Huffman code lengths for `counts`, none longer than `limit` bits. At
+ * least two symbols get a code (the count-zero ones first, from symbol 0),
+ * so every code is complete, which strict inflaters -- this one included --
+ * require. The lengths come from a Huffman tree built with two queues; when
+ * the tree is deeper than `limit`, the over-long codes are folded to
+ * `limit` and the shortest leaves lengthened until Kraft's sum is exact
+ * again (the method of zlib's and miniz's encoders). */
+Array<int> code_lengths(Array<int> counts, int limit) {
+    int symbol_count = counts.size();
+    Array<int> lengths = [0; symbol_count];
+    List<int> used = [];
+    for (int i in 0 .. symbol_count) {
+        if (counts[i] > 0) {
+            used.push(counts[i] << 10 | i);
+        }
+    }
+    int filler = 0;
+    while (used.size() < 2 && filler < symbol_count) {
+        if (counts[filler] == 0) {
+            used.push(filler);
+        }
+        filler = filler + 1;
+    }
+    used.sort();
+    int leaves = used.size();
+    // Leaves are 0 .. leaves-1 (ascending weight), internal nodes follow.
+    Array<int> weight = [0; 2 * leaves];
+    Array<int> parent = [0; 2 * leaves];
+    for (int i in 0 .. leaves) {
+        weight[i] = used[i] >> 10;
+    }
+    int next_leaf = 0;
+    int next_node = leaves;
+    int made = leaves;
+    while (made < 2 * leaves - 1) {
+        int first = 0;
+        if (next_node >= made || next_leaf < leaves && weight[next_leaf] <= weight[next_node]) {
+            first = next_leaf;
+            next_leaf = next_leaf + 1;
+        } else {
+            first = next_node;
+            next_node = next_node + 1;
+        }
+        int second = 0;
+        if (next_node >= made || next_leaf < leaves && weight[next_leaf] <= weight[next_node]) {
+            second = next_leaf;
+            next_leaf = next_leaf + 1;
+        } else {
+            second = next_node;
+            next_node = next_node + 1;
+        }
+        weight[made] = weight[first] + weight[second];
+        parent[first] = made;
+        parent[second] = made;
+        made = made + 1;
+    }
+    Array<int> depth = [0; 2 * leaves];
+    int node = 2 * leaves - 3;
+    while (node >= 0) {
+        depth[node] = depth[parent[node]] + 1;
+        node = node - 1;
+    }
+    Array<int> per_length = [0; 64];
+    for (int i in 0 .. leaves) {
+        int length = depth[i];
+        if (length > limit) {
+            length = limit;
+        }
+        per_length[length] = per_length[length] + 1;
+    }
+    int total = 0;
+    for (int length in 1 .. limit + 1) {
+        total = total + (per_length[length] << limit - length);
+    }
+    while (total > 1 << limit) {
+        per_length[limit] = per_length[limit] - 1;
+        int shorter = limit - 1;
+        while (shorter > 0) {
+            if (per_length[shorter] != 0) {
+                per_length[shorter] = per_length[shorter] - 1;
+                per_length[shorter + 1] = per_length[shorter + 1] + 2;
+                break;
+            }
+            shorter = shorter - 1;
+        }
+        total = total - 1;
+    }
+    // The longest codes go to the rarest symbols, which `used` lists first.
+    int index = 0;
+    int length = limit;
+    while (length > 0) {
+        for (int each in 0 .. per_length[length]) {
+            lengths[used[index] & 0x3FF] = length;
+            index = index + 1;
+        }
+        length = length - 1;
+    }
+    return lengths;
+}
+
+/** The canonical codes for `lengths` (§3.2.2), each already bit-reversed,
+ * because a Huffman code is sent most-significant bit first into a stream
+ * that is otherwise least-significant first. */
+Array<int> codes_of(Array<int> lengths) {
+    Array<int> per_length = [0; 16];
+    for (int length in lengths) {
+        per_length[length] = per_length[length] + 1;
+    }
+    per_length[0] = 0;
+    Array<int> next = [0; 16];
+    int code = 0;
+    for (int bits in 1 .. 16) {
+        code = code + per_length[bits - 1] << 1;
+        next[bits] = code;
+    }
+    Array<int> codes = [0; lengths.size()];
+    for (int i in 0 .. lengths.size()) {
+        int length = lengths[i];
+        if (length != 0) {
+            int value = next[length];
+            next[length] = value + 1;
+            int reversed = 0;
+            for (int bit in 0 .. length) {
+                reversed = reversed << 1 | value >> bit & 1;
+            }
+            codes[i] = reversed;
+        }
+    }
+    return codes;
+}
+
 /** A zlib stream (RFC 1950) that `zlib.decompress` above -- or any other
- * RFC 1950 reader, Python's `zlib` and git included -- reads back to exactly `data`: the header
- * octets `0x78 0x01` (method 8, a 32K window, the "fastest" `FLEVEL`, which
- * is what this is), `deflate_stored(data)`, and the big-endian Adler-32
- * `decompress` checks. `0x78 0x01` is a real header zlib itself writes at
- * compression level 0 or 1, not a value invented for this: `(0x78 * 256 +
- * 0x01) % 31 == 0`, as the format requires, and the preset-dictionary bit is
- * clear. */
+ * RFC 1950 reader, Python's `zlib` and git included -- reads back to
+ * exactly `data`: the header octets `0x78 0x9C` (method 8, a 32K window,
+ * the default `FLEVEL`), `deflate(data)`, and the big-endian Adler-32
+ * `decompress` checks. `(0x78 * 256 + 0x9C) % 31 == 0`, as the format
+ * requires, and the preset-dictionary bit is clear. */
 pub bytes compress(bytes data) {
     bytes out = [];
     out.push(0x78);
-    out.push(0x01);
-    out.extend(deflate_stored(data));
+    out.push(0x9C);
+    out.extend(deflate(data));
     int sum = adler32(data);
     out.push(sum >> 24 & 0xFF);
     out.push(sum >> 16 & 0xFF);

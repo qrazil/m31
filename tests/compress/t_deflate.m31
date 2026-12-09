@@ -1,0 +1,63 @@
+/* `zlib.deflate` and `zlib.compress`, read back by Python's zlib
+ * (tests/compress/test_deflate.sh).
+ *
+ *   ./t_deflate DIR
+ *
+ * For every `<name>.bin` in DIR, writes `<name>.bin.zz` (zlib.compress) and
+ * `<name>.bin.raw` (zlib.deflate), and prints one line:
+ *
+ *   <name> ok <octets in> <octets out>      `zlib.decompress` gives it back
+ *   <name> FAIL <why>
+ *
+ * The throughput over all inputs goes to stderr, `deflate: ... MB/s`. */
+
+import compress.zlib;
+import date;
+import fs;
+import io;
+import os;
+
+List<str> argv = os.arguments();
+str directory = argv[1];
+int total = 0;
+int started = date.now_ns();
+match (fs.listdir(directory)) {
+    case Ok(List<str> names): {
+        for (str file_name in names) {
+            if (!file_name.ends_with(".bin")) {
+                continue;
+            }
+            match (io.read_bytes(fs.join(directory, file_name))) {
+                case Ok(bytes data): {
+                    bytes wrapped = zlib.compress(data);
+                    bytes raw = zlib.deflate(data);
+                    total = total + data.size();
+                    bool is_written = io.write_bytes(fs.join(directory, file_name + ".zz"), wrapped).is_ok() && io.write_bytes(fs.join(directory, file_name + ".raw"), raw).is_ok();
+                    match (zlib.decompress(wrapped)) {
+                        case Ok(bytes back): {
+                            if (back == data && is_written) {
+                                print(file_name + " ok " + data.size().to_str() + " " + wrapped.size().to_str());
+                            } else {
+                                print(file_name + " FAIL the round trip differs");
+                            }
+                        }
+                        case Err(zlib.Error error): {
+                            print(file_name + " FAIL " + error.to_str());
+                        }
+                    }
+                }
+                case Err(io.Error error): {
+                    print(file_name + " FAIL read: " + error.to_str());
+                }
+            }
+        }
+    }
+    case Err(io.Error error): {
+        print("FAIL listdir: " + error.to_str());
+    }
+}
+int elapsed = date.now_ns() - started;
+if (elapsed < 1) {
+    elapsed = 1;
+}
+io.eprint("deflate: " + total.to_str() + " octets in " + (elapsed / 1_000_000).to_str() + " ms = " + (total * 1_000 / elapsed).to_str() + " MB/s");

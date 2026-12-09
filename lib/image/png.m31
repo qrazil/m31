@@ -1,0 +1,142 @@
+/* PNG writing (ISO/IEC 15948, RFC 2083), written in the language.
+ *
+ * API */
+// ---
+/*   png.encode(width, height, channels, pixels) -> bytes   a whole PNG file
+ *
+ * `pixels` is `height` rows of `width` pixels, top row first, each pixel
+ * `channels` octets: 1 is gray, 2 gray and alpha, 3 RGB, 4 RGBA (colour
+ * types 0, 4, 2 and 6), eight bits a sample. A size or a channel count out
+ * of range, or `pixels` of the wrong length, traps: the caller made the
+ * image, so a wrong one is its bug.
+ *
+ * Each row takes the filter (§9: None, Sub, Up, Average, Paeth) whose
+ * output has the smallest sum of absolute values, the heuristic the
+ * specification suggests and libpng uses, and the filtered rows are one
+ * zlib stream (`zlib.compress`, real DEFLATE) in one IDAT chunk. Every
+ * chunk carries its CRC-32 (`hash.crc32`). There is no ancillary chunk: no
+ * gamma, no colour profile, no time -- so the same pixels are always the
+ * same file. */
+
+import compress.zlib;
+import hash.crc32;
+
+/** `pixels` as a PNG file; see the module comment. */
+pub bytes encode(int width, int height, int channels, bytes pixels) {
+    if (width < 1 || height < 1 || width > 0x7FFF_FFFF || height > 0x7FFF_FFFF) {
+        trap("png.encode: a " + width.to_str() + " x " + height.to_str() + " image");
+    }
+    if (channels < 1 || channels > 4) {
+        trap("png.encode: " + channels.to_str() + " channels");
+    }
+    int stride = width * channels;
+    if (pixels.size() != stride * height) {
+        trap("png.encode: " + pixels.size().to_str() + " octets for " + width.to_str() + " x " + height.to_str() + " x " + channels.to_str());
+    }
+    Array<int> colour_types = [0, 4, 2, 6];
+    bytes header = [];
+    put32(header, width);
+    put32(header, height);
+    header.push(8);
+    header.push(colour_types[channels - 1]);
+    header.push(0);
+    header.push(0);
+    header.push(0);
+    bytes filtered = [];
+    bytes candidate = [0; stride];
+    bytes best = [0; stride];
+    for (int row in 0 .. height) {
+        int start = row * stride;
+        int best_filter = 0;
+        int best_cost = -1;
+        for (int filter in 0 .. 5) {
+            int cost = 0;
+            for (int i in 0 .. stride) {
+                int raw = pixels[start + i];
+                int left = 0;
+                if (i >= channels) {
+                    left = pixels[start + i - channels];
+                }
+                int above = 0;
+                int above_left = 0;
+                if (row > 0) {
+                    above = pixels[start - stride + i];
+                    if (i >= channels) {
+                        above_left = pixels[start - stride + i - channels];
+                    }
+                }
+                int predicted = 0;
+                if (filter == 1) {
+                    predicted = left;
+                } else if (filter == 2) {
+                    predicted = above;
+                } else if (filter == 3) {
+                    predicted = (left + above) / 2;
+                } else if (filter == 4) {
+                    predicted = paeth(left, above, above_left);
+                }
+                int value = raw - predicted & 0xFF;
+                candidate[i] = value;
+                if (value < 128) {
+                    cost = cost + value;
+                } else {
+                    cost = cost + 256 - value;
+                }
+            }
+            if (best_cost < 0 || cost < best_cost) {
+                best_cost = cost;
+                best_filter = filter;
+                bytes swap = best;
+                best = candidate;
+                candidate = swap;
+            }
+        }
+        filtered.push(best_filter);
+        filtered.extend(best);
+    }
+    bytes out = [137, 80, 78, 71, 13, 10, 26, 10];
+    chunk(out, "IHDR", header);
+    chunk(out, "IDAT", zlib.compress(filtered));
+    chunk(out, "IEND", []);
+    return out;
+}
+
+// The Paeth predictor (§9.4).
+int paeth(int left, int above, int above_left) {
+    int estimate = left + above - above_left;
+    int to_left = estimate - left;
+    if (to_left < 0) {
+        to_left = -to_left;
+    }
+    int to_above = estimate - above;
+    if (to_above < 0) {
+        to_above = -to_above;
+    }
+    int to_above_left = estimate - above_left;
+    if (to_above_left < 0) {
+        to_above_left = -to_above_left;
+    }
+    if (to_left <= to_above && to_left <= to_above_left) {
+        return left;
+    }
+    if (to_above <= to_above_left) {
+        return above;
+    }
+    return above_left;
+}
+
+void put32(bytes out, int value) {
+    out.push(value >> 24 & 0xFF);
+    out.push(value >> 16 & 0xFF);
+    out.push(value >> 8 & 0xFF);
+    out.push(value & 0xFF);
+}
+
+// One chunk: length, type, data, and the CRC-32 of type and data.
+void chunk(bytes out, str kind, bytes data) {
+    put32(out, data.size());
+    bytes typed = kind.to_bytes();
+    typed.extend(data);
+    out.extend(typed);
+    put32(out, crc32.sum(typed));
+}

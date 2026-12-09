@@ -235,6 +235,10 @@ run "http server streaming" bash tests/http/test_server_stream.sh
 # fixed and dynamic blocks, raw and zlib streams, the output limit, the
 # refusals, and both check values on every output.
 run "inflate and crc32 vs python3 zlib" bash -c 'bash tests/compress/test_zlib.sh && bash tests/hash/test_crc32.sh'
+# lib/compress/zlib.m31's deflate and lib/image/png.m31 read back by Python:
+# every compressed input inflates to itself (zlib and raw), sizes within 10%
+# of zlib level 6; every PNG's CRCs, IHDR and unfiltered pixels exact.
+run "deflate and png vs python3" bash -c 'bash tests/compress/test_deflate.sh && bash tests/image/test_png.sh'
 # io.File.sync and fs.sync_directory, counted from outside by a syscall
 # tracer (strace, else gdb) on both sys-layer backends.
 run "fsync reaches the kernel" bash tests/fs/test_sync.sh

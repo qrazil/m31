@@ -29,6 +29,24 @@ change landed on master.
   (`C2_json`) each carried. corpus/modules/stdlib-json-access,
   corpus/traps/1410.
 
+### Added (neo_reader PDF stage 2)
+
+- **`zlib.deflate`, real DEFLATE compression**: LZ77 over a 32 KiB window
+  (three-octet hash chains, at most 48 candidates, the longest match
+  greedily) and, per block of 16,384 symbols, whichever is smallest of
+  dynamic Huffman codes (lengths limited to 15 and 7 bits), the fixed codes
+  or stored blocks. `zlib.compress` now uses it (header `78 9C`) instead of
+  stored blocks; its output is still read by any inflater. Within 10% of
+  Python's zlib at level 6 on text, structured and mixed data, and never
+  more than 5 octets per 64 KiB larger than random input
+  (`tests/compress/test_deflate.sh`, read back by Python's zlib).
+- **`image.png`**: `png.encode(width, height, channels, pixels)` writes an
+  8-bit gray, gray+alpha, RGB or RGBA PNG: each row takes the filter with
+  the smallest sum of absolute values, one IDAT through `zlib.compress`, a
+  CRC-32 on every chunk, no ancillary chunks. `tests/image/test_png.sh`
+  decodes every file independently (and with Pillow when installed).
+  A new group, `image` (docs/stdlib-layout-decision.md).
+
 ### Added
 
 - **`compress.zlib`**: DEFLATE (RFC 1951) and zlib (RFC 1950) decoding --
