@@ -623,7 +623,8 @@ pub Result<Decoded, Error> inflate_at(bytes source, int start, int limit = -1) {
  *
  * `deflate` compresses. It finds repeats with a hash chain over the last
  * 32 KiB (three octets hashed, at most MAX_CHAIN earlier positions tried,
- * the longest match taken greedily), and writes each run of BLOCK_SYMBOLS
+ * the longest match taken greedily; the inside of a match longer than
+ * MAX_INSERT is not hashed), and writes each run of BLOCK_SYMBOLS
  * symbols as whichever of the three block types is smallest for it: dynamic
  * Huffman codes built from that block's own counts (§3.2.7, lengths limited
  * to 15 bits, and 7 for the code-length code), the fixed codes (§3.2.6), or
@@ -673,6 +674,8 @@ const int MAX_CHAIN = 48;
 const int BLOCK_SYMBOLS = 16384;
 /// The longest match (§3.2.5).
 const int MAX_MATCH = 258;
+/// The longest match whose inner positions are hashed.
+const int MAX_INSERT = 32;
 
 /** Bits written least-significant first, as DEFLATE wants: `pending` holds
  * `count` (< 8) bits not yet in `out`. */
@@ -753,6 +756,13 @@ pub bytes deflate(bytes data) {
             pending_symbols.push(best_length << 16 | best_distance);
             int end = position + best_length;
             position = position + 1;
+            /* The positions inside a match go into the hash only when it is
+             * short (zlib's max_insert_length): a long match is a run or a
+             * repeat whose inside will be found again from its start, and
+             * hashing every octet of it made runs cost as much as text. */
+            if (best_length > MAX_INSERT) {
+                position = end;
+            }
             while (position < end) {
                 if (position + 2 < size) {
                     int hash = hash3(data, position);

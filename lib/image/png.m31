@@ -45,8 +45,17 @@ pub bytes encode(int width, int height, int channels, bytes pixels) {
     bytes filtered = [];
     bytes candidate = [0; stride];
     bytes best = [0; stride];
+    bytes zeros = [0; stride];
     for (int row in 0 .. height) {
         int start = row * stride;
+        /* A row the same as the one above is all zeros under Up, the least
+         * any filter can cost: no need to try the five (a blank page is
+         * mostly such rows). */
+        if (row > 0 && is_repeat(pixels, start, stride)) {
+            filtered.push(2);
+            filtered.extend(zeros);
+            continue;
+        }
         int best_filter = 0;
         int best_cost = -1;
         for (int filter in 0 .. 5) {
@@ -99,6 +108,16 @@ pub bytes encode(int width, int height, int channels, bytes pixels) {
     chunk(out, "IDAT", zlib.compress(filtered));
     chunk(out, "IEND", []);
     return out;
+}
+
+// Is row `start` (`stride` octets) the same as the row above it?
+bool is_repeat(bytes pixels, int start, int stride) {
+    for (int i in 0 .. stride) {
+        if (pixels[start + i] != pixels[start - stride + i]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // The Paeth predictor (§9.4).
