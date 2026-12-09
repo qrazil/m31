@@ -46,12 +46,12 @@ change landed on master.
   CRC-32 on every chunk, no ancillary chunks. `tests/image/test_png.sh`
   decodes every file independently (and with Pillow when installed).
   A new group, `image` (docs/stdlib-layout-decision.md).
-- **Faster on runs** (neo_reader PDF stage 3): `zlib.deflate` no longer
-  hashes the inside of a match longer than 32 octets (zlib's
-  max_insert_length), and `png.encode` gives a row that repeats the one
+- **Faster on runs** (neo_reader PDF stage 3): `zlib.deflate` hashes
+  only the last three positions of a match longer than 32 octets (zlib's
+  max_insert_length, keeping a run at distance 1), and `png.encode` gives a row that repeats the one
   above it filter Up without trying the five. A 400 x 87,114 white RGB
-  image encodes in 0.9 s instead of 8.5 s; text pages come out about 4%
-  larger. Still within 10% of Python's zlib at level 6.
+  image encodes in 0.9 s instead of 8.5 s. Runs and zeros compress as
+  before; still within 10% of Python's zlib at level 6.
 
 ### Added
 
