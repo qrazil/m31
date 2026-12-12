@@ -715,6 +715,7 @@ Obj    *rt_str_repeat(Obj *o, int64_t n);
 Obj    *rt_str_split(Obj *o, Obj *sep);
 Obj    *rt_str_join(Obj *parts, Obj *sep);
 Obj    *rt_json_join(Obj *pieces, Obj *quoted);  /* lib/encoding/json.m31 */
+Obj    *rt_json_record(Obj *members, Obj *shape);  /* lib/encoding/json.m31 */
 
 /* ---- bytes -------------------------------------------------------------
  *

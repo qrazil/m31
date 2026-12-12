@@ -2202,6 +2202,37 @@ Obj *rt_map_values(Obj *o) {
     return map_collect(o, false);
 }
 
+/* lib/encoding/json.m31's shape test: when the keys of `members`, in table
+ * order, are `shape`, its values in that order; else an empty list. One walk
+ * of the table and one list, where `keys()`, comparing them and `values()`
+ * made two lists and retained every key once more on the way -- per object,
+ * and a list of records is mostly objects of one shape. Nothing here runs
+ * program code: the keys are `str`, compared by content. */
+Obj *rt_json_record(Obj *members, Obj *shape) {
+    Map *m = (Map *)members;
+    Obj *out = rt_list_new(m->val_is_ref);
+    int64_t n = rt_len_of(shape);
+    if (m->len != n || n == 0) return out;
+    int64_t *key = slots(shape);
+    int64_t at = 0;
+    for (int64_t i = 0; i < m->cap; i++) {
+        if (m->slots[i].state != SLOT_FULL) continue;
+        if (!rt_str_eq((Obj *)(intptr_t)m->slots[i].k, (Obj *)(intptr_t)key[at])) return out;
+        at++;
+    }
+    Lst *l = (Lst *)out;
+    l->data = malloc(slot_bytes(0, n));
+    if (l->data == NULL) rt_trap("out of memory");
+    l->cap = n;
+    for (int64_t i = 0; i < m->cap; i++) {
+        if (m->slots[i].state != SLOT_FULL) continue;
+        int64_t e = m->slots[i].v;
+        rt_list_push(out, e);
+        if (m->val_is_ref) rc_inc((Obj *)(intptr_t)e);
+    }
+    return out;
+}
+
 void rt_map_clear(Obj *o) {
     rt_check_mutable(o);
     Map *m = (Map *)o;

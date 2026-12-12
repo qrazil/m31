@@ -83,8 +83,8 @@ change landed on master.
 
 ### Changed (neo_reader R6: fast JSON)
 
-- **`json.stringify` is about 4x faster**, with byte-identical output.
-  neo_reader's book list (245 books, 154 KB) went from 2.3 ms to 0.54 ms;
+- **`json.stringify` is about 4.5x faster**, with byte-identical output.
+  neo_reader's book list (245 books, 154 KB) went from 2.0 ms to 0.42 ms;
   20,000 small objects from 45 ms to 16 ms; long strings with escapes 8x,
   without 12x. What it cost before: a `Job` per value, each carrying three
   freshly made empty containers; every object's keys copied, sorted and
@@ -93,7 +93,10 @@ change landed on master.
   (keys in table order) is kept so a list of records sorts its keys once,
   and the pieces are joined by a new runtime builder, `rt_json_join`
   (`prim __json_join`), which quotes and escapes the marked pieces eight
-  bytes at a time as it copies them. The escaping rules are unchanged.
+  bytes at a time as it copies them. An object is tested against the last
+  shape by a second builder, `rt_json_record` (`prim __json_record`), which
+  walks the table once and hands back its values, so a record of a known
+  shape makes no list of its keys. The escaping rules are unchanged.
   Checked against the previous build on 2,517 random documents and 321 real
   ones, indent 0, 2 and 4, `TooDeep` and `NotFinite` included.
 - **Small maps rehash once on the way to a dozen entries, not twice**: a
