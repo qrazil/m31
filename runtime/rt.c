@@ -763,6 +763,129 @@ Obj *rt_str_join(Obj *parts, Obj *sep) {
     return (Obj *)out;
 }
 
+/* lib/encoding/json.m31's builder: `pieces` joined, as rt_str_join does with
+ * an empty separator, except that each piece whose index is in `quoted` is
+ * written as a JSON string literal -- in quotes, with `"`, `\` and every C0
+ * control escaped the way RFC 8259 spells them, `\n` `\r` `\t` `\b` `\f`
+ * short and the rest as `\u00xx`. Everything else, non-ASCII included, goes
+ * through as it is: the pieces are `str`, so the result is UTF-8 already.
+ *
+ * It is here and not in json.m31 because a document is mostly the bytes of
+ * its strings, and looking at each of them from the language was most of
+ * what `stringify` cost: a call, a bounds check and three compares a byte,
+ * where this looks at eight at a time. One call per document, so
+ * `stringify` pays the blocking-FFI wrap once. `quoted` is ascending;
+ * anything else is a bug in the library, and traps. */
+
+/* What a byte inside a JSON string is written as: 0 for itself, else the
+ * letter after the `\` -- `u` for the `\u00xx` form. */
+static const char json_escape[256] = {
+    'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'b', 't', 'n', 'u', 'f', 'r', 'u', 'u',
+    'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u',
+    ['"'] = '"', ['\\'] = '\\',
+};
+
+/* Whether the eight bytes of `x` include one below 0x20, a `"` or a `\`:
+ * the classic has-less and has-zero word tests, which are exact for "is
+ * there one" (bytes from 0x80 up, the non-ASCII ones, never count). */
+static inline bool json_word_hit(uint64_t x) {
+    const uint64_t ones = 0x0101010101010101ULL;
+    uint64_t quote = x ^ (ones * '"');
+    uint64_t slash = x ^ (ones * '\\');
+    uint64_t hit = ((x - ones * 0x20) & ~x) | ((quote - ones) & ~quote) | ((slash - ones) & ~slash);
+    return (hit & (ones * 0x80)) != 0;
+}
+
+/* How many bytes from the start of `s` go into a JSON string as they are:
+ * the index of the first that needs an escape, or `n`. */
+static inline int64_t json_plain(const char *s, int64_t n) {
+    int64_t i = 0;
+    uint64_t x;
+    for (; i + 8 <= n; i += 8) {
+        memcpy(&x, s + i, 8);
+        if (json_word_hit(x)) break;
+    }
+    /* The last few bytes as one more word, overlapping what was looked at
+     * already, when there are eight to load. */
+    if (i < n && i + 8 > n && n >= 8) {
+        memcpy(&x, s + n - 8, 8);
+        if (!json_word_hit(x)) return n;
+    }
+    while (i < n && json_escape[(unsigned char)s[i]] == 0) i++;
+    return i;
+}
+
+Obj *rt_json_join(Obj *pieces, Obj *quoted) {
+    int64_t n = rt_len_of(pieces);
+    int64_t *el = slots(pieces);
+    int64_t marks = rt_len_of(quoted);
+    int64_t *mark = slots(quoted);
+    /* For each quoted piece, how much of its start needs no escape -- found
+     * once, here, so writing it below copies a piece with no escape at all
+     * without looking at it again. */
+    int64_t *plain = malloc((size_t)(marks > 0 ? marks : 1) * sizeof(int64_t));
+    if (plain == NULL) rt_trap("out of memory");
+
+    int64_t total = 0;
+    int64_t next = 0;
+    for (int64_t i = 0; i < n; i++) {
+        const Str *p = (const Str *)(intptr_t)el[i];
+        int64_t width = p->len;
+        if (next < marks && mark[next] == i) {
+            if (next + 1 < marks && mark[next + 1] <= i) rt_trap("internal: json pieces out of order");
+            int64_t j = json_plain(p->data, p->len);
+            plain[next++] = j;
+            width += 2;
+            while (j < p->len) {
+                width += json_escape[(unsigned char)p->data[j]] == 'u' ? 5 : 1;
+                j += 1 + json_plain(p->data + j + 1, p->len - j - 1);
+            }
+        }
+        if (__builtin_add_overflow(total, width, &total)) rt_trap("string too long");
+    }
+    if (next != marks) rt_trap("internal: a json piece past the end");
+
+    Str *out = (Str *)rt_alloc(sizeof(Str) + (size_t)total + 1, &rt_str_type);
+    char *buf = (char *)(out + 1);
+    int64_t at = 0;
+    next = 0;
+    for (int64_t i = 0; i < n; i++) {
+        const Str *p = (const Str *)(intptr_t)el[i];
+        if (!(next < marks && mark[next] == i)) {
+            memcpy(buf + at, p->data, (size_t)p->len);
+            at += p->len;
+            continue;
+        }
+        int64_t run = plain[next++];
+        buf[at++] = '"';
+        memcpy(buf + at, p->data, (size_t)run);
+        at += run;
+        while (run < p->len) {
+            unsigned char c = (unsigned char)p->data[run++];
+            char e = json_escape[c];
+            buf[at++] = '\\';
+            buf[at++] = e;
+            if (e == 'u') {
+                static const char digits[] = "0123456789abcdef";
+                buf[at++] = '0';
+                buf[at++] = '0';
+                buf[at++] = digits[c >> 4];
+                buf[at++] = digits[c & 15];
+            }
+            int64_t more = json_plain(p->data + run, p->len - run);
+            memcpy(buf + at, p->data + run, (size_t)more);
+            at += more;
+            run += more;
+        }
+        buf[at++] = '"';
+    }
+    free(plain);
+    buf[total] = '\0';
+    out->len = total;
+    out->data = buf;
+    return (Obj *)out;
+}
+
 /* ---- standard output -------------------------------------------------- */
 
 /* print goes to fd 1 through the sys layer, buffered here rather than by C
@@ -1907,6 +2030,15 @@ static void map_rehash(Map *m, int64_t cap) {
     free(old);
 }
 
+/* The capacity a table outgrowing `cap` moves to. A small table quadruples:
+ * a map is most often a record of a dozen fields built one `set` at a time,
+ * and doubling from 8 rehashes it twice on the way (at the 6th and the 12th
+ * entry) where quadrupling rehashes it once. Past 32 it doubles, so a big
+ * table is never more than twice what it needs. */
+static int64_t grown(int64_t cap) {
+    return cap < 32 ? cap * 4 : cap * 2;
+}
+
 /* Every entry point below marks the map for the length of its own probe
  * (rc_guard_take, above). `map_probe` runs the program's `hash` and `eq` and
  * then hands back a slot INDEX, which the caller reads and writes after the
@@ -1926,7 +2058,7 @@ void rt_map_set(Obj *o, int64_t k, int64_t v) {
     if (m->cap == 0) {
         map_rehash(m, 8);
     } else if ((m->used + 1) * 10 >= m->cap * 7) {
-        map_rehash(m, (m->len + 1) * 10 >= m->cap * 4 ? m->cap * 2 : m->cap);
+        map_rehash(m, (m->len + 1) * 10 >= m->cap * 4 ? grown(m->cap) : m->cap);
     }
 
     bool found;
@@ -2044,6 +2176,14 @@ static Obj *map_collect(Obj *o, bool want_keys) {
     Map *m = (Map *)o;
     bool refs = want_keys ? m->key_is_ref : m->val_is_ref;
     Obj *out = rt_list_new(refs);
+    /* Sized once: the count is known, and growing a list of a dozen by
+     * doubling is three allocations where one will do. */
+    if (m->len > 0) {
+        Lst *l = (Lst *)out;
+        l->data = malloc(slot_bytes(0, m->len));
+        if (l->data == NULL) rt_trap("out of memory");
+        l->cap = m->len;
+    }
 
     for (int64_t i = 0; i < m->cap; i++) {
         if (m->slots[i].state != SLOT_FULL) continue;

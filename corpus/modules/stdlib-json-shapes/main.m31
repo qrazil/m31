@@ -1,0 +1,86 @@
+import encoding.json;
+
+// `stringify` keeps the last object's keys, so a list of records sorts its
+// keys once (lib/encoding/json.m31, `Writer`). The output has to be what
+// it would be with every object written on its own: records of one shape,
+// of shapes that alternate, of the same keys put in in other orders (the
+// table's order differs), keys that need escapes, nested records, and all of
+// it pretty too. The expected text is what the writer gave before it kept
+// shapes.
+void both(json.Value v) {
+    List<int> indents = [0, 2];
+    for (int indent in indents) {
+        match (json.stringify(v, indent: indent)) {
+            case Ok(str text): {
+                print(text);
+            }
+            case Err(json.Error e): {
+                print("error: " + e.to_str());
+            }
+        }
+    }
+}
+
+json.Value record(int n, bool reversed) {
+    Map<str, json.Value> fields = {};
+    if (reversed) {
+        fields.set("z", json.Value.Int(n));
+        fields.set("tab\tkey", json.Value.Str("t\"" + str(n)));
+        fields.set("a", json.Value.Null);
+    } else {
+        fields.set("a", json.Value.Bool(n % 2 == 0));
+        fields.set("tab\tkey", json.Value.Str("line\n" + str(n)));
+        fields.set("z", json.Value.Float(0.5));
+    }
+    return json.Value.Object(fields);
+}
+
+List<json.Value> same = [];
+for (int n in 0 .. 4) {
+    same.push(record(n, false));
+}
+both(json.Value.Array(same));
+List<json.Value> orders = [];
+for (int n in 0 .. 6) {
+    orders.push(record(n, n % 2 == 1));
+}
+both(json.Value.Array(orders));
+// A shape, another, and the first again.
+List<json.Value> shapes = [];
+for (int n in 0 .. 6) {
+    Map<str, json.Value> fields = {};
+    if (n % 3 == 2) {
+        fields.set("other", json.Value.Int(n));
+    } else {
+        fields.set("b", json.Value.Int(n));
+        fields.set("c", json.Value.Array([record(n, false)]));
+    }
+    shapes.push(json.Value.Object(fields));
+}
+both(json.Value.Array(shapes));
+// More keys than a small table holds, so the table grows while it is filled.
+List<json.Value> wide = [];
+for (int n in 0 .. 3) {
+    Map<str, json.Value> fields = {};
+    for (int k in 0 .. 40) {
+        fields.set("k" + str((k * 17) % 40), json.Value.Int(k + n));
+    }
+    wide.push(json.Value.Object(fields));
+}
+both(json.Value.Array(wide));
+// Every C0 control, in a key and in a value, next to the characters around them.
+str controls = "";
+for (int code in 0 .. 32) {
+    bytes one = [code];
+    match (one.utf8()) {
+        case Some(str c): {
+            controls = controls + c;
+        }
+        case None: {
+        }
+    }
+}
+Map<str, json.Value> escaped = {};
+escaped.set(controls + " \"\\/é😀", json.Value.Str("x" + controls + "\"\\" + "\u{7f}"));
+both(json.Value.Object(escaped));
+both(json.Value.Array([json.Value.Object(escaped), json.Value.Object(escaped)]));

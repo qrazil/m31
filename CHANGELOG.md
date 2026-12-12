@@ -81,6 +81,26 @@ change landed on master.
 - **`crypto.blowfish`**: the Blowfish core (initial state, EksBlowfish key
   schedule, block encryption) that `bcrypt` and `bcryptpbkdf` now share.
 
+### Changed (neo_reader R6: fast JSON)
+
+- **`json.stringify` is about 4x faster**, with byte-identical output.
+  neo_reader's book list (245 books, 154 KB) went from 2.3 ms to 0.54 ms;
+  20,000 small objects from 45 ms to 16 ms; long strings with escapes 8x,
+  without 12x. What it cost before: a `Job` per value, each carrying three
+  freshly made empty containers; every object's keys copied, sorted and
+  every value looked up again; and a byte loop in the language over every
+  string. Now a scalar is written where it is met, the last object shape
+  (keys in table order) is kept so a list of records sorts its keys once,
+  and the pieces are joined by a new runtime builder, `rt_json_join`
+  (`prim __json_join`), which quotes and escapes the marked pieces eight
+  bytes at a time as it copies them. The escaping rules are unchanged.
+  Checked against the previous build on 2,517 random documents and 321 real
+  ones, indent 0, 2 and 4, `TooDeep` and `NotFinite` included.
+- **Small maps rehash once on the way to a dozen entries, not twice**: a
+  table below 32 slots quadruples when it grows (8 to 32) instead of
+  doubling. Building a 12-field record costs about 12% less.
+  `Map.keys()` and `Map.values()` size their list once.
+
 ## 0.14.2 (2026-11-05)
 
 ### Fixed

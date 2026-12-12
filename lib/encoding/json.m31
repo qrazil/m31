@@ -336,18 +336,47 @@ type Frame {
     str key = "";
 }
 
-/* One step `write` still has to take: write `value` at `level` (`at` is -1),
- * or write entry `at` of a container of `size` entries, where `at == size`
- * closes it. */
+/* A container `write` is in the middle of. Entry `position` is the next to
+ * write, and `position == items.size()` closes it. An array's entries are
+ * its `items`. An object's are its keys in order, `keys` -- bare, or when
+ * `is_quoted` already written out as JSON with the `:` after them -- and their
+ * values: `items[order[position]]`, or `items[position]` when `order` is
+ * empty (`Writer`'s shape says why). */
 type Job {
-    Value value;
     int level;
-    int position = -1;
-    int size = 0;
-    bool is_object = false;
-    List<Value> items = [];
-    Map<str, Value> members = {};
-    List<str> keys = [];
+    bool is_object;
+    List<Value> items;
+    List<int> order;
+    List<str> keys;
+    bool is_quoted = false;
+    int position = 0;
+}
+
+/* What one `stringify` keeps from value to value: the pieces written so far
+ * and which of them are strings still to be quoted (`__json_join`), the
+ * containers still open, and the indents written so far, by level.
+ *
+ * And the last object's shape. A document is mostly objects with the same
+ * keys -- a list of records -- and putting an object's keys in order is the
+ * dear part of writing one: copy them out, sort them, look every value up
+ * again. So the keys of the last object are kept as the table had them, and
+ * when the next one's come out of its table the same, its values are taken
+ * in key order through `order` (a value's place among `values()` is its
+ * key's among `keys()`) and its keys written with `pieces` instead. `order` and
+ * `pieces` are only made on the second object of a shape, so a document
+ * whose objects all differ pays for nothing but the keys it keeps. */
+type Writer {
+    List<str> out;
+    int indent;
+    List<int> quoted = [];
+    List<Job> jobs = [];
+    List<str> pads = [];
+    List<str> no_keys = [];
+    List<int> no_order = [];
+    List<str> shape = [];
+    List<str> sorted = [];
+    List<int> order = [];
+    List<str> pieces = [];
 }
 
 /** The value `text` spells.
@@ -371,9 +400,9 @@ pub Result<Value, Error> parse(str text) {
  *     json.stringify(v)              -> Ok("{\"a\":1,\"b\":[true,null]}")
  *     json.stringify(v, indent: 2)   -> Ok("{\n  \"a\": 1,\n  ...") */
 pub Result<str, Error> stringify(Value document, int indent = 0) {
-    List<str> out = [];
-    write(out, document, indent)?;
-    return Result<str, Error>.Ok(out.join(""));
+    Writer writer = Writer([], indent);
+    write(writer, document)?;
+    return Result<str, Error>.Ok(__json_join(writer.out, writer.quoted));
 }
 
 /* The deepest nesting either direction goes. Three orders of magnitude above
@@ -795,61 +824,83 @@ Result<Value, Error> fail(str what, int error_offset) {
 }
 
 // --- encoding ----------------------------------------------------------------
-/* Append `document` to `out`.
+/* Append `document` to `writer.out`.
  *
- * Iterative for the same reason `value` is: every step still to take is a
+ * Iterative for the same reason `value` is: every container still open is a
  * `Job` on an explicit stack, so a deep value costs heap and not C stack, and
  * a value that contains itself runs into the depth bound instead of off the
- * end of the stack. */
-Result<int, Error> write(List<str> out, Value document, int indent) {
-    List<Job> jobs = [Job(document, 0)];
+ * end of the stack. A scalar is written where it is met and never becomes a
+ * `Job`. The output is pieces in a `List<str>`, joined once at the end, so
+ * the text is copied once; the fewer the pieces the cheaper, which is why a
+ * key that is written again goes out as one. */
+Result<int, Error> write(Writer writer, Value document) {
+    List<str> out = writer.out;
+    List<Job> jobs = writer.jobs;
+    int indent = writer.indent;
+    write_one(writer, document, 0)?;
     while (jobs.size() > 0) {
-        Job job = jobs.pop();
-        if (job.position < 0) {
-            write_one(out, jobs, job.value, job.level, indent)?;
-        } else if (job.position == job.size) {
-            newline(out, job.level, indent);
+        /* The top job's entries, until it is done or one of them opens a
+         * container, whose job is then the top one. */
+        int depth = jobs.size();
+        Job job = jobs[depth - 1];
+        int count = job.items.size();
+        while (job.position < count && jobs.size() == depth) {
+            int position = job.position;
+            job.position = position + 1;
+            if (job.is_quoted && indent == 0) {
+                // The piece holds the `{` or `,` too.
+                out.push(job.keys[position]);
+            } else {
+                if (position > 0) {
+                    out.push(",");
+                }
+                newline(writer, job.level + 1);
+                if (job.is_quoted) {
+                    out.push(job.keys[position]);
+                } else if (job.is_object) {
+                    quote(writer, job.keys[position]);
+                    if (indent > 0) {
+                        out.push(": ");
+                    } else {
+                        out.push(":");
+                    }
+                }
+            }
+            int place = position;
+            if (job.order.size() > 0) {
+                place = job.order[position];
+            }
+            write_one(writer, job.items[place], job.level + 1)?;
+        }
+        if (job.position == count && jobs.size() == depth) {
+            jobs.pop();
+            newline(writer, job.level);
             if (job.is_object) {
                 out.push("}");
             } else {
                 out.push("]");
             }
-        } else {
-            if (job.position > 0) {
-                out.push(",");
-            }
-            newline(out, job.level + 1, indent);
-            Value item = Value.Null;
-            if (job.is_object) {
-                str key = job.keys[job.position];
-                quote(out, key);
-                out.push(":");
-                if (indent > 0) {
-                    out.push(" ");
-                }
-                item = job.members.get(key).or(Value.Null);
-            } else {
-                item = job.items[job.position];
-            }
-            job.position = job.position + 1;
-            jobs.push(job);
-            jobs.push(Job(item, job.level + 1));
         }
     }
     return Result<int, Error>.Ok(0);
 }
 
 // Write a scalar, or open a container and queue its contents.
-Result<int, Error> write_one(List<str> out, List<Job> jobs, Value node, int level, int indent) {
+Result<int, Error> write_one(Writer writer, Value node, int level) {
     if (level > max_depth()) {
         return Result<int, Error>.Err(Error.TooDeep);
     }
+    List<str> out = writer.out;
     match (node) {
         case Null: {
             out.push("null");
         }
         case Bool(bool bool_value): {
-            out.push(bool_value.to_str());
+            if (bool_value) {
+                out.push("true");
+            } else {
+                out.push("false");
+            }
         }
         case Int(int int_value): {
             out.push(int_value.to_str());
@@ -866,80 +917,138 @@ Result<int, Error> write_one(List<str> out, List<Job> jobs, Value node, int leve
             }
         }
         case Str(str text): {
-            quote(out, text);
+            quote(writer, text);
         }
         case Array(List<Value> items): {
             if (items.size() == 0) {
                 out.push("[]");
             } else {
                 out.push("[");
-                jobs.push(Job(node, level, position: 0, size: items.size(), items: items));
+                writer.jobs.push(Job(level, false, items, writer.no_order, writer.no_keys));
             }
         }
         case Object(Map<str, Value> members): {
             if (members.size() == 0) {
                 out.push("{}");
             } else {
-                List<str> keys = members.keys();
-                keys.sort();
-                out.push("{");
-                jobs.push(Job(node, level, position: 0, size: keys.size(), is_object: true, members: members, keys: keys));
+                writer.jobs.push(open_object(writer, members, level));
             }
         }
     }
     return Result<int, Error>.Ok(0);
 }
 
-/* In pretty output, a line break and the indent for `level`; nothing in
- * compact output. */
-void newline(List<str> out, int level, int indent) {
-    if (indent > 0) {
-        out.push("\n");
-        out.push(" ".repeat(indent * level));
+/* Open an object: its `{`, and its `Job`, with its keys sorted, because
+ * the table's order is its own and changes on a rehash, and the output has
+ * to be a function of the value. `Writer` says how the last shape is
+ * reused. */
+Job open_object(Writer writer, Map<str, Value> members, int level) {
+    List<str> keys = members.keys();
+    if (has_shape_keys(keys, writer.shape)) {
+        if (writer.order.size() == 0) {
+            learn_shape(writer);
+        }
+        // Compact, the first piece holds the `{`.
+        if (writer.indent > 0) {
+            writer.out.push("{");
+        }
+        return Job(level, true, members.values(), writer.order, writer.pieces, is_quoted: true);
     }
+    writer.out.push("{");
+    List<str> sorted = keys.slice(0, keys.size());
+    sorted.sort();
+    List<Value> items = [];
+    for (str key in sorted) {
+        match (members.get(key)) {
+            case Some(Value item): {
+                items.push(item);
+            }
+            case None: {
+                items.push(Value.Null);
+            }
+        }
+    }
+    writer.shape = keys;
+    writer.sorted = sorted;
+    writer.order = [];
+    writer.pieces = [];
+    return Job(level, true, items, writer.no_order, sorted);
 }
 
-// `text` as a JSON string literal, quotes included.
-void quote(List<str> out, str text) {
-    out.push("\"");
-    int text_length = text.size();
-    int run = 0;
-    int byte_index = 0;
-    while (byte_index < text_length) {
-        int octet = text.byte_at(byte_index);
-        /* Non-ASCII is written through, a byte at a time: `text` is a `str`, so
-         * it is valid UTF-8 already, and the bytes that need escaping are
-         * all ASCII, so `run` and `byte_index` only ever stop on a boundary. */
-        if (octet >= ' ' && octet != '"' && octet != '\\') {
-            byte_index = byte_index + 1;
-            continue;
-        }
-        out.push(text.substr(run, byte_index));
-        if (octet == '"') {
-            out.push("\\\"");
-        } else if (octet == '\\') {
-            out.push("\\\\");
-        } else if (octet == '\n') {
-            out.push("\\n");
-        } else if (octet == '\r') {
-            out.push("\\r");
-        } else if (octet == '\t') {
-            out.push("\\t");
-        } else if (octet == 8) {
-            out.push("\\b");
-        } else if (octet == 12) {
-            out.push("\\f");
-        } else {
-            // The other C0 controls: one byte below 0x20, as `\u00xx`.
-            bytes one = [octet];
-            out.push("\\u00" + one.hex());
-        }
-        byte_index = byte_index + 1;
-        run = byte_index;
+// Whether `keys` are `shape`, in the same order.
+bool has_shape_keys(List<str> keys, List<str> shape) {
+    int count = keys.size();
+    if (count != shape.size()) {
+        return false;
     }
-    out.push(text.substr(run, text_length));
-    out.push("\"");
+    for (int index in 0 .. count) {
+        if (keys[index] != shape[index]) {
+            return false;
+        }
+    }
+    return true;
 }
+
+/* `writer.order` and `writer.pieces` for the shape in `writer.shape` and `writer.sorted`: where
+ * each sorted key sits in the table's order, and each sorted key as JSON
+ * with its `:` -- and, compact, the `{` or `,` before it. */
+void learn_shape(Writer writer) {
+    Map<str, int> place = {};
+    for (int index in 0 .. writer.shape.size()) {
+        place.set(writer.shape[index], index);
+    }
+    List<int> order = [];
+    List<str> pieces = [];
+    for (str key in writer.sorted) {
+        order.push(place.get(key).or(0));
+        List<str> piece = [];
+        if (writer.indent == 0 && pieces.size() == 0) {
+            piece.push("{");
+        } else if (writer.indent == 0) {
+            piece.push(",");
+        }
+        List<int> quoted = [piece.size()];
+        piece.push(key);
+        if (writer.indent > 0) {
+            piece.push(": ");
+        } else {
+            piece.push(":");
+        }
+        pieces.push(__json_join(piece, quoted));
+    }
+    writer.order = order;
+    writer.pieces = pieces;
+}
+
+/* In pretty output, a line break and the indent for `level`; nothing in
+ * compact output. The shallow indents are made once per `stringify`. */
+void newline(Writer writer, int level) {
+    if (writer.indent == 0) {
+        return;
+    }
+    if (level >= 64) {
+        writer.out.push("\n" + " ".repeat(writer.indent * level));
+        return;
+    }
+    while (writer.pads.size() <= level) {
+        writer.pads.push("\n" + " ".repeat(writer.indent * writer.pads.size()));
+    }
+    writer.out.push(writer.pads[level]);
+}
+
+// `text` as a JSON string literal: the piece is marked, and quoted when joined.
+void quote(Writer writer, str text) {
+    writer.quoted.push(writer.out.size());
+    writer.out.push(text);
+}
+
+/* `pieces` joined, with each piece whose index is in `quoted` written as a
+ * JSON string literal: in quotes, and only what RFC 8259 requires escaped --
+ * `"` and `\`, the short forms `\n \r \t \b \f`, and `\u00xx` for the
+ * rest of the C0 controls. In the runtime (rt.c, `rt_json_join`) because a
+ * document is mostly the bytes of its strings, and a byte loop over them in
+ * the language was most of what `stringify` cost. `quoted` is ascending. */
+prim str __json_join(List<str> pieces, List<int> quoted);
 
 // --- bytes -------------------------------------------------------------------
 /* How many bytes the character at `byte_index` takes, by its lead byte alone, never
