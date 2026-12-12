@@ -1,0 +1,4 @@
+corpus/modules/1505-a-local-named-after-its-own-modules-function/codec.m31:9:5: `length_symbol` is already a function; shadowing is not allowed, rename one
+  |
+9 |     int length_symbol = symbol - 257;
+  |     ^

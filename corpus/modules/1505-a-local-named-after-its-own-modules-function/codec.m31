@@ -1,0 +1,11 @@
+// The other half of the rule: a module's own function is in scope in all
+// of that module, so a local may not take its name. This is what a
+// `length_symbol` helper next to zlib's decoder would run into.
+int length_symbol(int length) {
+    return length + 257;
+}
+
+pub int decode(int symbol) {
+    int length_symbol = symbol - 257;
+    return length_symbol;
+}

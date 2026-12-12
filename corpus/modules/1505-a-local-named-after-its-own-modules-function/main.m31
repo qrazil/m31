@@ -1,0 +1,3 @@
+import codec;
+
+print(codec.decode(260).to_str());

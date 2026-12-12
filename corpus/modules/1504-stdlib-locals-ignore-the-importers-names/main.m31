@@ -1,0 +1,29 @@
+import compress.zlib;
+
+// lib/compress/zlib.m31 decodes a match into locals `length_symbol` and
+// `distance_symbol`. This file declares a function and a constant of those
+// names. Shadowing is checked per module: what an importer declares is not
+// in scope inside the library, so the library still compiles and still
+// decodes its length and distance codes.
+int length_symbol(int length) {
+    return length + 257;
+}
+
+const int distance_symbol = 3;
+
+str text = "";
+int round = 0;
+while (round < 40) {
+    text = text + "abcabcabcabd";
+    round = round + 1;
+}
+bytes data = text.to_bytes();
+match (zlib.decompress(zlib.compress(data))) {
+    case Ok(bytes back): {
+        print(back.size().to_str() + " " + (back == data).to_str());
+    }
+    case Err(zlib.Error e): {
+        print("error: " + e.to_str());
+    }
+}
+print(length_symbol(3).to_str() + " " + distance_symbol.to_str());
