@@ -40,7 +40,9 @@
  *   - `LANG_FUEL_SIZE` (default 4) and `LANG_GLOBAL_QUEUE_CAP` (default 64,
  *     clamped up to `LANG_FUEL_SIZE` with a warning if set lower) are read
  *     once, from the environment, when a scheduler is created -- fail-soft
- *     to the default on anything unparseable, never a crash.
+ *     to the default on anything unparseable, never a crash. The queue
+ *     capacity is a limit, not an allocation: the ring starts small and
+ *     doubles up to it only when a push finds it full.
  *
  * rt_scheduler_t and rt_green_t are opaque, the same convention rt.h uses
  * for Chan: everything needed from outside this file is a function below. */

@@ -176,7 +176,8 @@ typedef struct {
     pthread_mutex_t      lock;
     pthread_cond_t        not_full;
     rt_green_t           **buf;
-    uint32_t              cap;
+    uint32_t              cap;      /* the limit a push blocks at */
+    uint32_t              buf_cap;  /* slots allocated, <= cap; grows */
     uint32_t              head;
     uint32_t              len;
     /* Green-thread pushers parked here instead of on `not_full` -- see
@@ -186,8 +187,19 @@ typedef struct {
     rt_squeue_waiter_t   *full_tail;
 } rt_squeue_t;
 
+/* The ring starts at RT_SQUEUE_INITIAL_SLOTS (or `cap`, if smaller) and
+ * doubles, up to `cap`, only when a push finds it full. So the memory it
+ * holds follows the deepest the queue has actually been, not its limit.
+ * A ring allocated at full size up front (1 Mi slots in every compiled
+ * program, rt.c) let its 8 MiB become resident page by page as head and
+ * tail walked around it the first time, about one slot per wake-up: a
+ * server looked like it leaked 8 MiB over its first million requests,
+ * which is why servers and memory tests had to set LANG_GLOBAL_QUEUE_CAP. */
+#define RT_SQUEUE_INITIAL_SLOTS 256u
+
 static void squeue_init(rt_squeue_t *q, uint32_t cap) {
-    q->buf = malloc(sizeof(rt_green_t *) * cap);
+    q->buf_cap = cap < RT_SQUEUE_INITIAL_SLOTS ? cap : RT_SQUEUE_INITIAL_SLOTS;
+    q->buf = malloc(sizeof(rt_green_t *) * q->buf_cap);
     if (q->buf == NULL) rt_trap("out of memory: scheduler global queue");
     q->cap = cap;
     q->head = 0;
@@ -203,6 +215,21 @@ static void squeue_destroy(rt_squeue_t *q) {
     free(q->buf);
     rt_squeue_waiter_t *n = q->full_head;
     while (n != NULL) { rt_squeue_waiter_t *next = n->next; free(n); n = next; }
+}
+
+/* Called with q->lock held, when len == buf_cap < cap: double the ring
+ * (capped at cap) and unwrap it so the items sit at 0..len in order. */
+static void squeue_grow(rt_squeue_t *q) {
+    uint32_t n = q->buf_cap > q->cap / 2 ? q->cap : q->buf_cap * 2;
+    rt_green_t **buf = malloc(sizeof(rt_green_t *) * n);
+    if (buf == NULL) rt_trap("out of memory: scheduler global queue");
+    for (uint32_t i = 0; i < q->len; i++) {
+        buf[i] = q->buf[(q->head + i) % q->buf_cap];
+    }
+    free(q->buf);
+    q->buf = buf;
+    q->buf_cap = n;
+    q->head = 0;
 }
 
 /* Blocks while full -- real backpressure, matching the design doc's stated
@@ -246,7 +273,8 @@ static void squeue_push(rt_squeue_t *q, rt_green_t *g) {
             pthread_cond_wait(&q->not_full, &q->lock);
         }
     }
-    q->buf[(q->head + q->len) % q->cap] = g;
+    if (q->len == q->buf_cap) squeue_grow(q);
+    q->buf[(q->head + q->len) % q->buf_cap] = g;
     q->len++;
     pthread_mutex_unlock(&q->lock);
 }
@@ -259,9 +287,9 @@ static uint32_t squeue_draw(rt_scheduler_t *s, rt_squeue_t *q,
     pthread_mutex_lock(&q->lock);
     uint32_t n = q->len < max_n ? q->len : max_n;
     for (uint32_t i = 0; i < n; i++) {
-        out[i] = q->buf[(q->head + i) % q->cap];
+        out[i] = q->buf[(q->head + i) % q->buf_cap];
     }
-    q->head = (q->head + n) % q->cap;
+    q->head = (q->head + n) % q->buf_cap;
     q->len -= n;
     rt_squeue_waiter_t *woken = NULL;
     if (n > 0) {

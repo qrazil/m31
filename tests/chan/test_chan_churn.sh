@@ -8,11 +8,10 @@
 # end. Measured 2026-12-06 on x86-64 Linux: 5892 KiB before and after; with
 # the immortal channels this replaced, 12 836 KiB grew to 242 852 KiB.
 #
-# The scheduler's global run queue is a ring of LANG_GLOBAL_QUEUE_CAP
-# pointers (1 Mi by default, 8 MiB) whose pages become resident as the ring
-# turns the first time, which looks like growth for the first million
-# wake-ups whatever channels do. The test runs with a 4096-slot ring so that
-# what is measured is the channels alone.
+# It runs with the default scheduler queue (no LANG_GLOBAL_QUEUE_CAP): the
+# run queue's ring grows only as deep as the queue gets, so it must not show
+# up as growth either. A ring allocated at its full 1 Mi slots (8 MiB) used
+# to become resident as it turned the first time: 5804 KiB grew to 7980 KiB.
 #
 # Then the same program under AddressSanitizer and UndefinedBehaviorSanitizer
 # when clang can link one, so a channel freed while a waiter or a queued
@@ -28,7 +27,7 @@ cd "$(dirname "$0")/../.."
 LANGC=./target/debug/m31c
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-export LANG_GLOBAL_QUEUE_CAP=4096
+unset LANG_GLOBAL_QUEUE_CAP
 # Allowed growth between the two readings. Freed channels give 0; a kept
 # one costs about 230 bytes, so a leak of even 1% of them is over this.
 LIMIT_KIB=1024

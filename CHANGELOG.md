@@ -5,6 +5,19 @@ change landed on master.
 
 ## Unreleased (local branch feat/neo-reader-libs)
 
+### Fixed (neo_reader R6: run queue memory)
+
+- **Servers keep flat memory without `LANG_GLOBAL_QUEUE_CAP`.** The
+  scheduler's global run queue was a ring allocated at its full capacity,
+  1 Mi slots (8 MiB) in every compiled program, which became resident as it
+  turned the first time: about 8 MiB of apparent growth over a server's
+  first million wake-ups. The ring now starts at 256 slots and doubles, up
+  to the capacity, only when a push finds it full. The capacity and its
+  backpressure are unchanged. `tests/chan/test_chan_churn.sh` now runs
+  without the variable (5804 KiB grew to 7980 KiB before; flat now) and
+  `runtime/tests/scheduler_test.c` checks that 1000 queued spawns run once
+  each, in order, across three growths.
+
 ### Fixed (feat/m31-fixes)
 
 - **Channels are freed.** A channel used to be immortal, so a reply channel

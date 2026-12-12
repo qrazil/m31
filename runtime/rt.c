@@ -2300,48 +2300,17 @@ static rt_scheduler_t *g_sched = NULL;
 static pthread_once_t  g_sched_once = PTHREAD_ONCE_INIT;
 
 static void init_global_scheduler(void) {
-    /* KNOWN, HONEST LIMITATION -- read before touching this.
-     *
-     * rt_sched_spawn's backpressure (scheduler.c's squeue_push, when the
-     * shared queue is full) is a real pthread_cond_wait on the CALLING OS
-     * thread -- correct and harmless when the caller is an ordinary OS
-     * thread, which is the only kind of caller every existing Phase 2/3
-     * test ever used. It stops being harmless the moment the caller is
-     * itself a green thread running on a carrier, which is exactly what
-     * EVERY `spawn` now is (this task's own change). With only ONE carrier,
-     * that carrier's OS thread can get stuck inside its own green thread's
-     * `squeue_push` wait -- and the only thing that could ever free room in
-     * that queue is a carrier drawing from it, which here means THIS SAME
-     * now-blocked carrier. Genuine deadlock: found directly, while testing
-     * this task's own "hundreds of green threads" requirement with
-     * LANG_NUM_CARRIERS=1 and the default queue capacity (64) -- spawning
-     * 300 workers in a tight loop from the top level hung forever. With two
-     * or more carriers this does not happen in practice: whichever carrier
-     * is NOT the one stuck spawning keeps draining the queue independently,
-     * which is what every existing scheduler test exercised without ever
-     * needing to know this path could block at all.
-     *
-     * The real fix is teaching rt_sched_spawn's own backpressure wait to
-     * park the calling green thread instead of blocking its carrier
-     * outright -- the exact same treatment this task already gave `Chan` --
-     * which is scoped, real work inside scheduler.c itself and is
-     * deliberately NOT done here: this task's brief is to reuse
-     * scheduler.c's existing contract unchanged, not to extend it, and
-     * scheduler.c's own standalone tests (every caller of rt_sched_spawn
-     * before tonight) never needed it to be green-thread-safe.
-     *
-     * What IS done here, as an honest mitigation rather than a fix: the
-     * queue capacity is raised, for this process-wide scheduler only, to
-     * comfortably absorb a tight burst of spawns far past the scale this
-     * task tests ("hundreds") on any carrier count including one -- UNLESS
-     * an operator has already set LANG_GLOBAL_QUEUE_CAP, which is left
-     * alone (scheduler.h's own env-var contract is respected, not
-     * overridden). This narrows the deadlock window; it does not close it
-     * -- an unyielding burst of more than this many spawns, with no
-     * carrier ever free to drain concurrently, reproduces the exact same
-     * hang. Phase 2/3's own test harnesses are unaffected: they create
-     * their own schedulers directly with rt_sched_create, never through
-     * this function, so their default (64) is exactly as before. */
+    /* Every compiled program's queue limit is 1 Mi green threads unless an
+     * operator set LANG_GLOBAL_QUEUE_CAP (scheduler.h's env contract is
+     * respected). A green thread that spawns into a full queue parks
+     * instead of blocking its carrier (scheduler.c, squeue_push), but a
+     * carrier requeueing a woken or preempted green thread still blocks
+     * its OS thread on a full queue, so a high limit keeps that out of
+     * reach. It costs nothing up front: the ring starts at 256 slots and
+     * grows only as deep as the queue actually gets (squeue_grow), so
+     * servers do not need LANG_GLOBAL_QUEUE_CAP to keep memory flat.
+     * Standalone scheduler tests call rt_sched_create directly and keep
+     * its own default (64). */
     if (getenv("LANG_GLOBAL_QUEUE_CAP") == NULL) {
         setenv("LANG_GLOBAL_QUEUE_CAP", "1048576", 1);
     }

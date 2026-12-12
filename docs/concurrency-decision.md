@@ -319,6 +319,15 @@ above); the queue capacity default can be anything `>= fuel_size` since
 outcomes don't depend on it — pick something that reads sensibly for
 monitoring (64 is as good as any).
 
+The capacity is a limit, not an allocation (2026-12, neo_reader R6). The
+ring starts at 256 slots and doubles up to the capacity only when a push
+finds it full, so its memory follows the deepest the queue has been.
+Compiled programs set the capacity to 1 Mi (rt.c); a ring allocated at that
+size up front became resident page by page as it turned the first time,
+8 MiB over the first million wake-ups, so a server's memory looked like a
+leak until `LANG_GLOBAL_QUEUE_CAP=4096` was set. No program needs that
+variable now.
+
 **Resolved 2026-09-30: an idle carrier learns something landed in the
 shared queue via a reshuffled random permutation, not a fixed order.**
 The obvious candidate — notify the carrier that spawned a task, if it's

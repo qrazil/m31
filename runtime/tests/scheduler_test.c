@@ -674,6 +674,62 @@ static int run_yield_outside_submode(void) {
  * Driver
  * ====================================================================== */
 
+/* The global queue's ring starts at 256 slots and grows on demand up to its
+ * capacity (scheduler.c, squeue_grow). A gated single carrier lets 1000
+ * spawns pile up -- three doublings, the first with the ring wrapped (the
+ * gate worker's own draw moved its head) -- and they must still run once
+ * each, in the order they were spawned. */
+#define GROWTH_N 1000u
+typedef struct {
+    uint32_t          index;
+    uint32_t         *order;
+    _Atomic uint32_t *ran;
+} order_arg_t;
+static void order_worker(void *argp) {
+    order_arg_t *a = (order_arg_t *)argp;
+    uint32_t at = atomic_fetch_add_explicit(a->ran, 1, memory_order_relaxed);
+    if (at < GROWTH_N) a->order[at] = a->index;
+    free(a);
+}
+
+static void test_queue_grows_in_order(void) {
+    setenv("LANG_GLOBAL_QUEUE_CAP", "4096", 1);
+    rt_scheduler_t *s = rt_sched_create(1);
+    CHECK(rt_sched_queue_cap(s) == 4096, "[growth] effective cap matches LANG_GLOBAL_QUEUE_CAP");
+
+    gate_t gate;
+    gate_init(&gate);
+    rt_sched_spawn(s, gate_worker, &gate);
+    CHECK(wait_dispatched_at_least(s, 0, 1, 2000),
+          "[growth] the gate worker must start running before the backlog");
+
+    static uint32_t order[GROWTH_N];
+    _Atomic uint32_t ran = 0;
+    for (uint32_t i = 0; i < GROWTH_N; i++) {
+        order_arg_t *a = malloc(sizeof *a);
+        a->index = i;
+        a->order = order;
+        a->ran = &ran;
+        rt_sched_spawn(s, order_worker, a); /* must not block: 1000 < 4096 */
+    }
+    CHECK(rt_sched_queue_len(s) == GROWTH_N,
+          "[growth] the whole backlog sits in the queue past its first 256 slots");
+
+    gate_release(&gate);
+    CHECK(wait_completed_at_least(s, (uint64_t)GROWTH_N + 1, 30000),
+          "[growth] gate worker plus every spawn completes");
+    CHECK(atomic_load_explicit(&ran, memory_order_relaxed) == GROWTH_N,
+          "[growth] every spawn ran exactly once");
+    bool in_order = true;
+    for (uint32_t i = 0; i < GROWTH_N; i++) in_order = in_order && order[i] == i;
+    CHECK(in_order, "[growth] spawns ran in the order they were queued across every growth");
+
+    rt_sched_shutdown(s);
+    rt_sched_destroy(s);
+    gate_destroy(&gate);
+    unsetenv("LANG_GLOBAL_QUEUE_CAP");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "yield_outside") == 0) {
         return run_yield_outside_submode();
@@ -686,6 +742,7 @@ int main(int argc, char **argv) {
     test_fuel_size_changes_draw_size(4);
     test_fuel_size_changes_draw_size(8);
     test_queue_cap_and_backpressure();
+    test_queue_grows_in_order();
     test_invalid_env_fails_soft();
     test_num_carriers_config();
     test_state_table_transitions();
