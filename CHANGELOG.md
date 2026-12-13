@@ -117,6 +117,24 @@ change landed on master.
   doubling. Building a 12-field record costs about 12% less.
   `Map.keys()` and `Map.values()` size their list once.
 
+### Compatibility and corrections (neo_reader R6 review)
+
+- **Small maps take more memory and iterate in a new order.** With the
+  quadrupling above, a map of 6 to 11 entries now has 32 slots instead of
+  16: about twice the table memory, and building a 6- or 7-field record is
+  about 5% slower. Its iteration order (`keys()`, `values()`, `for`)
+  changes with the slot count; map order was never insertion order, so
+  code must not rely on it.
+- **Shadowing rule pinned (H2):** corpus/modules/1504 (a library's locals do
+  not see its importer's names) and corpus/modules/1505 (a module's own
+  function blocks a local of the same name in that module) pin the
+  per-module shadowing rule that `compress.zlib`'s decoder relies on.
+- **Correction to affd767's commit message:** it says clean builds of
+  35176bf pass the deflate tests. They do not: 35176bf fails
+  `tests/compress/test_deflate.sh` on runs.bin (383 octets against 107)
+  and zeros.bin (916 against 221). 8b1103a fixed it by keeping runs at
+  distance 1 in the long-match shortcut.
+
 ## 0.14.2 (2026-11-05)
 
 ### Fixed
