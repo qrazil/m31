@@ -1,0 +1,64 @@
+print 1
+put a put b
+print 2
+put ünïcode, then print: print 3
+Ok(3)
+Ok(3)
+printed before the flush
+w1 w2
+Ok(true)
+w3 then print 4
+put c
+Ok(true)
+Ok(true)
+Ok(true)
+print 5
+dir made
+Ok(3)
+Ok(5)
+[]
+Ok(1)
+[abcdefgh]
+Ok(10)
+[abcdefghi0123456789]
+Ok(4)
+Ok(true)
+[abcdefghi0123456789tail]
+Ok(1)
+Ok(true)
+[abcdefghi0123456789tail!]
+lines buffered: []
+after drop: [line 0
+line 1
+line 2
+]
+0
+ab
+Ok(3)
+6162636465
+Ok(true)
+616263646500ff0a
+Ok(true)
+8
+112
+7000
+63
+7
+Ok(100)
+2
+5
+100
+2
+Ok(3)
+Err(permission denied)
+Err(permission denied)
+Err(permission denied)
+Err(permission denied)
+Err(permission denied)
+Ok(true)
+0
+Err(permission denied)
+Err(permission denied)
+0
+cleaned up
+false
