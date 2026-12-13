@@ -1109,6 +1109,103 @@ static void test_timeout_fairness(void) {
  * Driver
  * ====================================================================== */
 
+/* ========================================================================
+ * Wake policy (scheduler.c, "Wake policy"; docs/concurrency.md section 9).
+ *
+ * test_handoff_stays_on_carrier: two green threads pass a turn back and
+ * forth with park/unpark, the shape of a request handing work to another
+ * green thread and waiting for the reply. Each unpark is made from a
+ * running green thread with nothing else queued, so the carrier keeps the
+ * wake and runs the other side itself as soon as the unparker parks: the
+ * hops should stay on one carrier although three more are idle. A lost
+ * wake-up would cost the 100 ms idle fallback per hop, so the time bound
+ * also catches one.
+ *
+ * test_wait_quiescent: rt_sched_wait_quiescent returns once every spawned
+ * green thread has finished, woken by the last completion.
+ * ====================================================================== */
+
+#define PP_ROUNDS 500
+
+typedef struct {
+    rt_scheduler_t   *s;
+    _Atomic uint32_t  id[2];
+    _Atomic int       ready;
+    _Atomic int       turn;
+    _Atomic uint32_t  last_carrier;
+    _Atomic uint32_t  same;
+    _Atomic uint32_t  hops;
+} pp_t;
+
+typedef struct {
+    pp_t *pp;
+    int   side;
+} pp_arg_t;
+
+static void pp_worker(void *argp) {
+    pp_arg_t *a = (pp_arg_t *)argp;
+    pp_t *pp = a->pp;
+    int me = a->side;
+    atomic_store(&pp->id[me], rt_sched_current_green_id());
+    atomic_fetch_add(&pp->ready, 1);
+    while (atomic_load(&pp->ready) < 2) rt_sched_yield();
+    for (int i = 0; i < PP_ROUNDS; i++) {
+        while (atomic_load(&pp->turn) != me) rt_sched_park(RT_GT_PARKED_IO);
+        uint32_t c = rt_sched_current_carrier();
+        if (atomic_exchange(&pp->last_carrier, c) == c) atomic_fetch_add(&pp->same, 1);
+        atomic_fetch_add(&pp->hops, 1);
+        atomic_store(&pp->turn, 1 - me);
+        rt_sched_unpark(pp->s, atomic_load(&pp->id[1 - me]));
+    }
+}
+
+static uint64_t p3_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static void test_handoff_stays_on_carrier(void) {
+    rt_scheduler_t *s = rt_sched_create(4);
+    pp_t pp = { .s = s };
+    atomic_init(&pp.last_carrier, UINT32_MAX);
+    pp_arg_t a0 = { &pp, 0 }, a1 = { &pp, 1 };
+    uint64_t t0 = p3_now_ms();
+    rt_sched_spawn(s, pp_worker, &a0);
+    rt_sched_spawn(s, pp_worker, &a1);
+    bool ok;
+    WAIT_UNTIL(rt_sched_completed(s) == 2, 20000, &ok);
+    uint64_t ms = p3_now_ms() - t0;
+    CHECK(ok, "[wake-policy] both ping-pong sides finish");
+    uint32_t hops = atomic_load(&pp.hops), same = atomic_load(&pp.same);
+    printf("    [wake-policy] %u hops in %llu ms, %u on the previous hop's carrier\n",
+           hops, (unsigned long long)ms, same);
+    CHECK(hops == 2 * PP_ROUNDS, "[wake-policy] every hop ran");
+    CHECK(same * 10 >= hops * 9,
+          "[wake-policy] at least 90% of hand-offs stay on the carrier that made them");
+    CHECK(ms < 10000, "[wake-policy] no hop waited for the idle fallback timeout");
+    rt_sched_shutdown(s);
+    rt_sched_destroy(s);
+}
+
+static void quiet_worker(void *argp) {
+    (void)argp;
+    sleep_ms(2);
+}
+
+static void test_wait_quiescent(void) {
+    rt_scheduler_t *s = rt_sched_create(4);
+    for (int i = 0; i < 50; i++) rt_sched_spawn(s, quiet_worker, NULL);
+    rt_sched_wait_quiescent(s);
+    CHECK(rt_sched_completed(s) == 50,
+          "[wait-quiescent] returns only after every spawned green thread finished");
+    rt_sched_wait_quiescent(s); /* already quiet: returns at once */
+    CHECK(rt_sched_completed(s) == rt_sched_spawned(s),
+          "[wait-quiescent] a second call on a quiet scheduler returns");
+    rt_sched_shutdown(s);
+    rt_sched_destroy(s);
+}
+
 int main(void) {
     test_park_unpark_race();
     test_reactor_real_pipe_wakeup();
@@ -1119,6 +1216,8 @@ int main(void) {
     test_timeout_many();
     test_timeout_stall();
     test_timeout_fairness();
+    test_handoff_stays_on_carrier();
+    test_wait_quiescent();
 
     printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

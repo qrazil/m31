@@ -471,3 +471,119 @@ which stackful does for free.
   socket operations at all.
 - **Anything above ~10⁵ green threads.** Say so in the docs rather than
   letting a user discover `vm.max_map_count`.
+
+## 9. Wake policy
+
+How the scheduler (runtime/scheduler.c) decides which carrier runs work
+that has just been pushed onto the shared queue. The code comment at
+`notify_new_work` is the precise statement; this section is the why and
+the measurements.
+
+### The cause it fixes
+
+neo_reader's book list (`GET /api/books`, 154 KB of JSON) had a bimodal
+latency: per 200-request round, p50 flipped between about 2.5 and 5 ms
+while the Rust server stayed near 3.0 ms. neo_reader 1979e79
+(docs/verification.md, "JSON J4") traced it to the scheduler, not to
+malloc: one request is a short chain of hand-offs (the reactor wakes the
+connection's green thread, which sends to the catalog thread and waits on
+the reply), and every hand-off woke an idle carrier picked from a random
+permutation, on another core. At 12 carriers all 12 ran in every round,
+with about 20 context switches per request; `LANG_NUM_CARRIERS=2` or
+`taskset` to 1-2 cores made it stable (max/min about 1.05) and roughly
+halved CPU per request. Capping the carriers is a workaround, not a fix:
+it would also cap PDF rendering and many-client throughput.
+
+Two more sources of context switches showed up in the per-thread counts
+of the same runs: every idle carrier woke every 5 ms on its fallback
+timeout (eleven idle carriers, about 5 switches per request), and the
+main OS thread polled for program end every 1 ms (about 2 per request).
+
+### The policy
+
+- **A hand-off stays on the running carrier.** When a green thread
+  unparks another one (a channel send, a reply), or a carrier requeues
+  the green thread it has just switched out of, the carrier keeps the
+  wake for itself instead of waking an idle carrier: it will draw the
+  work as soon as the current green thread switches out, usually
+  microseconds later. It keeps the wake only when the hand-off is the
+  only item in the shared queue; with other work waiting it wakes a
+  carrier as before. One wake is kept at a time; a second hand-off
+  before the switch wakes a carrier normally. After its draw, a carrier
+  wakes one more if it left work in the queue. A green thread that keeps
+  running after a hand-off is covered by the monitor thread, which wakes
+  a carrier for any wake kept longer than 1 ms.
+- **A wake from outside a carrier prefers the warm carrier.** The
+  reactor, a timer or an ordinary OS thread unparking a green thread
+  wakes that green thread's last carrier if it is idle, then falls back
+  to the random permutation.
+- **Spawns still spread.** A spawn is new parallel work: it wakes an idle
+  carrier from the random permutation at once, as before, so the
+  fairness properties of the permutation (and the wake-variance test)
+  are unchanged.
+- **No lost wake-ups, so the fallback timeout is long.** A carrier going
+  to sleep sets its idle flag, increments an idle count (seq_cst) and
+  then re-reads the queue; a notifier pushes, fences (seq_cst) and reads
+  the count. One of the two always sees the other, so a push is never
+  left with every carrier asleep. That replaced an experimental one-way
+  `maybe_idle` hint whose clearing store could race a carrier going idle,
+  and it let the idle fallback go from 5 ms to 100 ms.
+- **Program end is signalled, not polled.** `rt_run_program` waits in
+  `rt_sched_wait_quiescent`, woken by the completion that catches up with
+  the spawn count.
+
+### Before and after
+
+neo_reader 1979e79 built against m31 145cf9b, and against 145cf9b plus
+this policy, default carriers (12 on the i7-8750H), `tests/perf/rounds.py`
+book-list rounds against the Rust oracle (200 timed GETs per side and
+round, idle-gated; JSON in `.scratch/json/results/`):
+
+| server | rounds | m31 p50 median | p50 max/min | voluntary ctxsw/req | CPU ms/req | Rust p50 median | m31 p50 < Rust |
+|---|---|---|---|---|---|---|---|
+| 145cf9b (g6-b145) | 10 | 5.05 | 1.88 | 20.78 | 4.62 | 3.07 | 1/10 |
+| this policy (g6-j14a) | 20 | 2.29 | 1.14 | 3.72 | 2.10 | 3.03 | 20/20 |
+| this policy, repeat (g6-j14b) | 20 | 2.33 | 1.18 | 3.72 | 2.10 | 3.04 | 20/20 |
+
+In g6-j14a, m31's p95 is also under Rust's in 20/20 rounds, and its
+median p50 is 0.76x Rust's. That matches the 2-carrier workaround from
+1979e79 (2.13-2.20 ms) with all 12 carriers available. Of the 3.7
+voluntary switches per request that remain, about 2 are the reactor
+thread's own epoll wake-ups and 0.4 the monitor's 5 ms poll.
+
+The same binaries under concurrency and with no green threads at all, 7
+runs each, alternating order:
+
+- neo_reader `tests/perf/bench.sh bench`, 16 clients for 15 s over CBZ and
+  PDF pages, fresh page cache each run: median 3193 req/s against 3005
+  (+6%), 0 errors on both; first PDF page (a cold render) 38.5 ms
+  against 48.2 ms. The client's own p50/p95 are bimodal from run to run
+  on both sides (its 16 Python threads, not the server: by Little's law
+  the mean is about 5 ms either way) and are not compared.
+- `bench/trees` and the `bench/valenum` programs, linked against each
+  runtime from one emitted C file: every median within -4% to +0.1%.
+
+A first version kept the wake for every hand-off, even with other work
+queued. The book list was the same, but under 16 clients the kept wakes
+let one carrier draw several connections at once and run them one after
+another while other carriers slept (p95 3.1 ms against 2.5 ms in a
+3-run check). Keeping the wake only when the hand-off is alone in the
+queue removed that. Not keeping it at all left 7.5 voluntary switches per
+request on the book list instead of 3.7.
+
+### malloc tuning, measured next to it
+
+Page faults run at 70-84 per request against Rust's 0, so glibc's malloc
+knobs were measured on top of the policy (10 rounds each, environment
+variables only, no code):
+
+| configuration | m31 p50 median | max/min | minflt/req |
+|---|---|---|---|
+| policy only (g6-j14a) | 2.29 | 1.14 | 75.9 |
+| `MALLOC_TOP_PAD_=8 MiB` + `MALLOC_TRIM_THRESHOLD_=16 MiB` | 2.09 | 1.11 | 0.3 |
+| `MALLOC_MMAP_THRESHOLD_=1 MiB` | 2.27 | 1.09 | 84.6 |
+
+Top-pad plus trim removes the faults and takes about 9% more off p50; the
+mmap threshold does nothing. Neither is needed for stability (that was the
+wake policy), and neither is set by the runtime: a `mallopt` call at
+start-up, or a size-class pool, is separate work with its own A/B.
