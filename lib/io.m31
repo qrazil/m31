@@ -164,6 +164,8 @@ pub str Error.to_str() {
  * so the same way through the interface as directly: by trapping. Oro
  * draws it the same way (its reference §5.13): one protocol, and a write to
  * a reader is an error at the call, not a type that lacks the method.
+ * `io.Writer` is not the write half of `Stream` either: it is a buffer in
+ * front of any `Stream`, and `Stream` stays one interface.
  *
  * `read_all` and `read_until` are in here rather than written once over
  * `read` because each type has a better way: a `File` asks the file system
@@ -225,8 +227,10 @@ pub enum Mode {
  *
  * Reads are buffered, 64 KiB at a time. Writes are not: `write` has handed
  * everything to the kernel when it returns, so there is no `flush` to
- * forget -- Oro's rule. A write to standard output or standard error first
- * flushes what `print` has buffered, so the two land in program order.
+ * forget -- Oro's rule. Buffering writes is an opt-in: `io.writer(f)` puts
+ * an `io.Writer` in front of the file, and that has the `flush`. A write to
+ * standard output or standard error first flushes what `print` has
+ * buffered, so the two land in program order.
  *
  * **A `File` closes itself when its last reference goes** -- at the end of
  * a scope, on a `return` or a `?` that leaves it, when it is reassigned --
