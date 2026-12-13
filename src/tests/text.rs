@@ -11,6 +11,7 @@ fn the_float_module_cannot_format_a_float_itself() {
         "str f(float x) { return x.to_str(); }",
         "void f(float x) { print(x); }",
         "bool f(str s) { return s.parse_float().is_some(); }",
+        "str f(float x) { return x.to_fixed(2); }",
     ] {
         let toks = Lexer::new(body).tokenize().expect("lexes");
         let prog = crate::front::parser::Parser::new(toks)
@@ -30,6 +31,92 @@ fn the_float_module_cannot_format_a_float_itself() {
 #[test]
 fn a_float_conversion_without_the_module_is_a_named_compiler_bug() {
     assert!(err("print(1.5);").contains("was not loaded for a float conversion"));
+}
+
+// ---- to_fixed and index_of(from:) -----------------------------------------
+
+/// `x.to_fixed(n)` is a call to `fixed` in the float module with both
+/// arguments; without the module loaded it names that function.
+#[test]
+fn to_fixed_lowers_into_the_float_module() {
+    let e = err("float x = 2.675;\nprint(x.to_fixed(2));");
+    assert!(e.contains("`__floatfmt#fixed` was not loaded"), "{e}");
+}
+
+#[test]
+fn to_fixed_takes_one_int() {
+    for (src, want) in [
+        ("print(1.5.to_fixed());", "`to_fixed` takes one argument"),
+        (
+            "print(1.5.to_fixed(1, 2));",
+            "`to_fixed` takes one argument",
+        ),
+        (
+            "print(1.5.to_fixed(places: 1));",
+            "`to_fixed` takes one argument",
+        ),
+        ("print(1.5.to_fixed(2.0));", "expected int"),
+        ("print(1.5.to_fixed(\"2\"));", "expected int"),
+    ] {
+        let e = err(src);
+        assert!(e.contains(want), "{src}: {e}");
+    }
+}
+
+/// On a float only: an int converts first, as the message says.
+#[test]
+fn to_fixed_is_not_an_int_method() {
+    let e = err("int n = 3;\nprint(n.to_fixed(2));");
+    assert!(e.contains("`int` has no method `to_fixed`"), "{e}");
+    assert!(e.contains("float(n).to_fixed(places)"), "{e}");
+    let e = err("print(true.to_fixed(2));");
+    assert!(e.contains("has no method `to_fixed`"), "{e}");
+}
+
+/// `from:` selects the in-place search; without it the call is the one it
+/// always was.
+#[test]
+fn index_of_from_lowers_to_the_offset_search() {
+    let with = ir("str s = \"abcabc\";\nprint(s.index_of(\"c\", from: 3).is_some());");
+    assert!(with.contains("rt_str_find_from"), "{with}");
+    let without = ir("str s = \"abcabc\";\nprint(s.index_of(\"c\").is_some());");
+    assert!(
+        without.contains("rt_str_find") && !without.contains("rt_str_find_from"),
+        "{without}"
+    );
+}
+
+#[test]
+fn index_of_from_is_checked() {
+    for (src, want) in [
+        (
+            "print(\"ab\".index_of(\"b\", start: 1).is_some());",
+            "has no argument named `start`; it has `from`",
+        ),
+        (
+            "print(\"ab\".index_of(\"b\", from: \"1\").is_some());",
+            "expected int",
+        ),
+        (
+            "print(\"ab\".index_of(\"b\", from: 1.0).is_some());",
+            "expected int",
+        ),
+        (
+            "print(\"ab\".index_of(from: 1).is_some());",
+            "`index_of` takes 1 argument(s), found 0",
+        ),
+        (
+            "print(\"ab\".contains(\"b\", from: 1));",
+            "`contains` takes no named arguments",
+        ),
+        (
+            "print(\"ab\".split(\"b\", from: 1).size());",
+            "`split` takes no named arguments",
+        ),
+    ] {
+        let e = err(src);
+        assert!(e.contains(want), "{src}: {e}");
+    }
 }
 
 // ---- code points ----------------------------------------------------------

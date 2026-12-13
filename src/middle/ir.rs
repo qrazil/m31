@@ -563,6 +563,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_str_eq",
         "rt_str_byte_at",
         "rt_str_find",
+        "rt_str_find_from",
         "rt_str_starts_with",
         "rt_str_ends_with",
         "rt_str_parse_int",

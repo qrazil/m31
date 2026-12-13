@@ -706,6 +706,7 @@ Obj    *rt_seq_slice(Obj *o, int64_t from, int64_t to);  /* the same, of a range
 Obj    *rt_str_clone(Obj *o);         /* a str copy with its own refcount */
 Obj    *rt_str_substr(Obj *o, int64_t from, int64_t to);
 int64_t rt_str_find(Obj *o, Obj *needle);
+int64_t rt_str_find_from(Obj *o, Obj *needle, int64_t from);
 bool    rt_str_starts_with(Obj *o, Obj *p);
 bool    rt_str_ends_with(Obj *o, Obj *p);
 Obj    *rt_str_trim(Obj *o);

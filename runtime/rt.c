@@ -577,6 +577,45 @@ int64_t rt_str_find(Obj *o, Obj *needle) {
     return -1;
 }
 
+/* `s.index_of(sub, from: i)`: the first match starting at or after byte
+ * offset `from`, or -1. The search starts in place -- no copy of the tail --
+ * so a loop that resumes at `hit + sub.size()` stays linear in the text.
+ * `from` is an offset the program computed, so it obeys rt_str_substr's
+ * rules: out of range or inside a character traps. An empty needle is found
+ * at `from` itself, as CPython's `"hello".find("", 5) == 5`. */
+int64_t rt_str_find_from(Obj *o, Obj *needle, int64_t from) {
+    const Str *h = (const Str *)o;
+    const Str *n = (const Str *)needle;
+    if (from < 0 || from > h->len) {
+        char msg[128];
+        snprintf(msg, sizeof msg,
+                 "index_of(): from offset %" PRId64 " is out of bounds for a str of %" PRId64
+                 " bytes",
+                 from, h->len);
+        rt_trap(msg);
+    }
+    if (!on_boundary(h, from)) {
+        char msg[96];
+        snprintf(msg, sizeof msg,
+                 "index_of(): from offset %" PRId64 " is inside a character, not on a UTF-8 boundary",
+                 from);
+        rt_trap(msg);
+    }
+    if (n->len == 0) return from;
+    if (n->len > h->len - from) return -1;
+    const unsigned char first = (unsigned char)n->data[0];
+    const char *base = h->data;
+    int64_t last = h->len - n->len;
+    for (int64_t i = from; i <= last;) {
+        const char *hit = memchr(base + i, first, (size_t)(last - i + 1));
+        if (!hit) return -1;
+        i = hit - base;
+        if (memcmp(base + i, n->data, (size_t)n->len) == 0) return i;
+        i++;
+    }
+    return -1;
+}
+
 bool rt_str_starts_with(Obj *o, Obj *p) {
     const Str *s = (const Str *)o;
     const Str *q = (const Str *)p;

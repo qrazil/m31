@@ -1,0 +1,8 @@
+// `x.to_fixed(places)` with `places < 0` traps (reference §6.5a): a count of
+// decimal places below zero is a bug at the call site, like a `substr` range
+// out of bounds, and no rounding to tens would be the answer it meant.
+
+float price = 1234.5;
+print(price.to_fixed(2));
+int places = 2 - 3;
+print(price.to_fixed(places));

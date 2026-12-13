@@ -1,0 +1,8 @@
+// `from:` past the end traps. CPython's find answers -1 there, but an offset
+// beyond the text is a bug everywhere else in the language (`substr`,
+// `byte_at`), and this is no different. The end itself is allowed: an empty
+// needle is found there.
+
+str s = "abc";
+print(s.index_of("", from: 3).is_some());
+print(s.index_of("c", from: 4).is_some());

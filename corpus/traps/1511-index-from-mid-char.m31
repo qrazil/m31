@@ -1,0 +1,7 @@
+// `s.index_of(sub, from: i)` checks `i` as `substr` checks its offsets
+// (reference §6.5): an offset inside a character is arithmetic on a guess.
+// "é" is two bytes, so offset 2 of "héllo" is its second byte.
+
+str s = "héllo";
+print(s.index_of("l", from: 3).is_some());
+print(s.index_of("l", from: 2).is_some());
