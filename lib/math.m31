@@ -7,14 +7,15 @@
  * here asks the platform; and the standard library is evidence that the
  * language can do real numerical work, not a thin coat over somebody else's.
  *
- * Accuracy, measured against glibc's libm on ~3,500 values per function
- * across the whole range, subnormals included: `sqrt`, `floor`, `ceil`,
- * `round` and `trunc` are exact -- the correctly rounded answer, bit for bit
- * what C gives. `exp` and `log` are within 1 ulp and exact for over 90% of
- * inputs; `pow` is within 1 ulp for a whole exponent and within 3 otherwise.
- * glibc is correctly rounded in practice for those three; closing that gap
- * needs double-double `exp` and `log`, and is worth doing when something
- * needs it.
+ * Accuracy, measured by tests/math/test_ulp.sh against mpmath rounded once
+ * to double, on ~3,300 values per function across the whole range,
+ * subnormals included: `sqrt`, `floor`, `ceil`, `round` and `trunc` are
+ * exact -- the correctly rounded answer, bit for bit what C gives. `exp` and
+ * `log` are within 1 ulp of it and exact for over 99% of inputs: both work
+ * in double-double (a float plus the rounding error it missed) and round
+ * once at the end. `pow` is within 1 ulp for a whole exponent and within 3
+ * otherwise. tests/math/bounds.txt holds these claims and the harness fails
+ * when the code stops meeting one.
  *
  * The answers are the same bits on every target and at every optimisation
  * level, provided the C compiler does not fuse `a * b + c` into one rounding
@@ -198,32 +199,67 @@ float ln2_lo() {
     return 1.9082149292705877e-10;
 }
 
-/** e raised to `x`. Within 1 ulp.
- *
- * Reduce x = k*ln2 + r with |r| <= ln2/2, sum the Taylor series for e^r --
- * 20 terms is past double precision for |r| < 0.35 -- and scale by 2^k. */
+/** e raised to `x`. Within 1 ulp. */
 pub float exp(float x) {
-    if (is_nan(x)) {
-        return x;
+    return exp_wide(x, 0.0);
+}
+
+/* A float and the rounding error it missed: the pair carries about 106 bits,
+ * which is what lets `log` and `pow` round only once, at the end. */
+type Wide {
+    float high;
+    float low;
+}
+
+/* e raised to `high + low`, where low is far below an ulp of high.
+ *
+ * Reduce to r = high + low - k*ln2 with |r| <= ln2/2 -- k*ln2_hi is exact
+ * and so is high minus it, the two being within a factor of two -- then
+ * e^r = 1 + r + r^2/2 + r^3/6 * (1 + r/4 (1 + r/5 (...))), with the first
+ * three terms summed in double-double and the cubic tail, under 0.007, in
+ * plain floats: its few rounding errors are a few hundredths of an ulp of the
+ * answer. 20 terms is past double precision for |r| < 0.35. Scale by 2^k. */
+float exp_wide(float high, float low) {
+    if (is_nan(high)) {
+        return high;
     }
-    if (x > 709.8) {
+    if (high > 709.8) {
         return inf();
     }
-    if (x < -745.2) {
+    if (high < -745.2) {
         return 0.0;
     }
-    float multiple = round(x / 0.6931471805599453);
-    float reduced = x - multiple * ln2_hi() - multiple * ln2_lo();
-    /* Horner form, innermost term first: 1 + r(1 + r/2(1 + r/3(...))).
-     * Summing the smallest terms first means the one rounding that matters
-     * is the final `1 + r * t`, instead of twenty of them accumulating. */
+    float multiple = round(high / 0.6931471805599453);
+    float reduced = high - multiple * ln2_hi();
+    float small = low - multiple * ln2_lo();
+    float rest = reduced + small;
+    float rest_lo = two_sum_error(reduced, small, rest);
+    float square = rest * rest;
+    float square_lo = two_prod_error(rest, rest, square);
+    /* Horner form, innermost term first, for the same reason as `log`'s
+     * series: the small terms are summed before they meet the large ones. */
     float series = 1.0;
     int term = 20;
-    while (term >= 1) {
-        series = 1.0 + reduced * series / float(term);
+    while (term >= 4) {
+        series = 1.0 + rest * series / float(term);
         term = term - 1;
     }
-    return scale2(series, int(multiple));
+    float cubic = rest * square * series / 6.0;
+    float linear = 1.0 + rest;
+    float half_square = square / 2.0;
+    float quadratic = linear + half_square;
+    /* e^(r + r_lo) = e^r * (1 + r_lo), and r_lo * e^r is all of the second
+     * factor that reaches the answer. */
+    float carries = two_sum_error(1.0, rest, linear) + two_sum_error(linear, half_square, quadratic);
+    float tail = carries + (square_lo / 2.0 + cubic + rest_lo * quadratic);
+    return scale2(quadratic + tail, int(multiple));
+}
+
+/* The rounding error of s = a + b, exactly: a + b - s. Knuth's two-sum,
+ * which needs no ordering of |a| and |b|. */
+float two_sum_error(float left, float right, float sum) {
+    float right_part = sum - left;
+    return (left - (sum - right_part)) + (right - right_part);
 }
 
 /* x * 2^k, one exact doubling at a time. Going through the subnormal range
@@ -252,11 +288,7 @@ float scale2(float x, int exponent) {
 }
 
 /** The natural logarithm. Within 1 ulp. log(0) is -inf and a negative
- * argument is NaN, as in C.
- *
- * Write x = m * 2^k with m in [sqrt(1/2), sqrt(2)), then
- * log(m) = 2 * atanh(s) with s = (m-1)/(m+1), |s| < 0.172, whose odd series
- * has converged by the 23rd power. */
+ * argument is NaN, as in C. */
 pub float log(float x) {
     if (is_nan(x) || x < 0.0) {
         return nan();
@@ -267,6 +299,20 @@ pub float log(float x) {
     if (!is_finite(x)) {
         return x;
     }
+    return log_wide(x).high;
+}
+
+/* log(x) in double-double, for finite x > 0.
+ *
+ * Write x = m * 2^k with m in [sqrt(1/2), sqrt(2)), then
+ * log(m) = 2 * atanh(s) with s = (m-1)/(m+1), |s| < 0.172, whose odd series
+ * s + s^3/3 + s^5/5 + ... has converged by the 23rd power. m - 1 is exact
+ * (Sterbenz), m + 1 and the division are carried with their rounding errors,
+ * and so is the sum with k*ln2: everything past 2s is under 1% of the answer,
+ * so its plain-float roundings stay far below an ulp. The pair is accurate to
+ * about 2^-60 relative, which `pow` needs: it multiplies the error by
+ * log(x) * y. */
+Wide log_wide(float x) {
     float mantissa = x;
     int exponent = 0;
     while (mantissa >= 1.4142135623730951) {
@@ -277,9 +323,19 @@ pub float log(float x) {
         mantissa = mantissa * 2.0;
         exponent = exponent - 1;
     }
-    float ratio = (mantissa - 1.0) / (mantissa + 1.0);
-    /* The odd series s + s^3/3 + s^5/5 + ..., summed innermost first for the
-     * same reason as in `exp`. */
+    float numerator = mantissa - 1.0;
+    float denominator = mantissa + 1.0;
+    float denominator_lo = two_sum_error(mantissa, 1.0, denominator);
+    float ratio = numerator / denominator;
+    /* The division's remainder, numerator - ratio * (denominator + its low):
+     * the product's own rounding error is taken out exactly, and
+     * numerator - product is exact because the two are within a factor of
+     * two. */
+    float product = ratio * denominator;
+    float remainder = numerator - product - two_prod_error(ratio, denominator, product) - ratio * denominator_lo;
+    float ratio_lo = remainder / denominator;
+    /* The odd series past s, summed innermost first: the smallest terms meet
+     * each other before they meet the large ones. */
     float ratio_squared = ratio * ratio;
     float series = 0.0;
     int term = 23;
@@ -288,7 +344,14 @@ pub float log(float x) {
         term = term - 2;
     }
     float float_exponent = float(exponent);
-    return float_exponent * ln2_hi() + (2.0 * ratio + (2.0 * ratio * series + float_exponent * ln2_lo()));
+    float whole_part = float_exponent * ln2_hi();
+    float leading = 2.0 * ratio;
+    float high = whole_part + leading;
+    /* 2 * s^2 * ratio_lo is the s^3/3 term's share of ratio_lo. */
+    float small_terms = 2.0 * ratio * series + (2.0 * ratio_squared * ratio_lo + float_exponent * ln2_lo());
+    float low = two_sum_error(whole_part, leading, high) + (2.0 * ratio_lo + small_terms);
+    float sum = high + low;
+    return Wide(sum, low - (sum - high));
 }
 
 /** `x` raised to `y`.
@@ -339,8 +402,17 @@ pub float pow(float x, float y) {
         }
         return inf();
     }
+    /* x^y = x^whole * e^(frac * log x). frac * log x is formed in
+     * double-double, because log x can be as large as 745 and a plain float
+     * of it is off by up to 2^-44 -- an error the exponential turns into a
+     * relative one, hundreds of ulps. With |frac| < 1 the whole part's
+     * factor lies between 1 and the answer, so it cannot overflow or
+     * underflow where the answer does not. */
     float frac = y - whole;
-    return pow_whole(x, whole) * exp(frac * log(x));
+    Wide logarithm = log_wide(x);
+    float exponent = frac * logarithm.high;
+    float exponent_lo = two_prod_error(frac, logarithm.high, exponent) + frac * logarithm.low;
+    return pow_whole(x, whole) * exp_wide(exponent, exponent_lo);
 }
 
 /* |x| to an infinite power, C's rules: a base above 1 runs away to infinity
@@ -454,8 +526,8 @@ int exponent_of(float x) {
 }
 
 /* The rounding error of p = a * b, exactly: a*b - p. Dekker's algorithm, on
- * Veltkamp halves of each factor. Only called with factors in [1, 4), where
- * the split cannot overflow. */
+ * Veltkamp halves of each factor. Only called with factors below 1000 in
+ * magnitude, where the split cannot overflow. */
 float two_prod_error(float left, float right, float product) {
     float left_high = split_hi(left);
     float left_low = left - left_high;
