@@ -42,7 +42,9 @@ trap 'rm -rf "$tmp"' EXIT
 
 "$LANGC" -emit-c @@IDENT@@.m31 --out "$tmp/out.c"
 # RT_REACTOR_C and RT_CTX_ASM (from runtime/arch.sh) are relative to M31_ROOT.
-"$CC" -O2 -pthread -I "$M31_ROOT/runtime" -o "$out" "$tmp/out.c" \
+# -ffp-contract=off keeps `a * b + c` as two roundings (no fused multiply-add),
+# so float results match on every target and std.math stays exact.
+"$CC" -O2 -ffp-contract=off -pthread -I "$M31_ROOT/runtime" -o "$out" "$tmp/out.c" \
     "$M31_ROOT/runtime/rt.c" "$M31_ROOT/runtime/scheduler.c" \
     "$M31_ROOT/$RT_REACTOR_C" "$M31_ROOT/$RT_CTX_ASM"
 echo "$out"

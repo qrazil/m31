@@ -34,6 +34,10 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # ($RT_CTX_ASM, picked per-architecture by runtime/arch.sh above).
 # Heap watch is compiled in only with --heapwatch, into the program and the
 # runtime both: without it a build has none of its code (rt.h, RT_HEAPWATCH).
-"$CC" -O2 -pthread $hw -I runtime -o "$out" "$tmp/out.c" \
+# -ffp-contract=off: a C compiler may otherwise fuse `a * b + c` into one
+# fused multiply-add, which rounds once instead of twice, so float results
+# would differ between targets with and without FMA and lib/math.m31's
+# exact-arithmetic steps would break. Same flag as scripts/run.sh.
+"$CC" -O2 -ffp-contract=off -pthread $hw -I runtime -o "$out" "$tmp/out.c" \
     runtime/rt.c runtime/scheduler.c "$RT_REACTOR_C" "$RT_CTX_ASM"
 echo "$out"
