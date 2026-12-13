@@ -1,0 +1,153 @@
+import encoding.json;
+import io;
+import os;
+
+/* The differential driver: what `json` makes of a file, in a form a script
+ * can compare byte for byte between two builds (tests/json/diff.py).
+ *
+ *     jsondrv [--indent N]... [--list FILE] [PATH]...
+ *
+ * For every path, in command-line order -- one per argument, and one per
+ * line of each `--list` file -- and every indent (just 0 when none is given), the file is
+ * read as bytes, decoded as UTF-8, parsed and written back with
+ * `json.stringify(value, indent: N)`. Each answer is one record on standard
+ * output:
+ *
+ *     == <indent> <kind> <size> <path>\n<size bytes of payload>\n
+ *
+ * `kind` is `ok` with the stringified text as payload, or the reason there
+ * is none: `syntax`, `notfinite` or `toodeep` (the `json.Error` variant),
+ * `utf8` (the file is not UTF-8) or `io` (it could not be read). Only `ok`
+ * has a payload. The size is in bytes, so a payload may hold any byte,
+ * newlines included. The exit status is 0 unless the command line is wrong. */
+
+void emit(io.File out, int indent, str kind, str payload, str path) {
+    bytes body = payload.to_bytes();
+    str head = "== " + indent.to_str() + " " + kind + " " + body.size().to_str() + " " + path + "\n";
+    put(out, head.to_bytes());
+    put(out, body);
+    put(out, "\n".to_bytes());
+}
+
+void put(io.File out, bytes data) {
+    match (out.write(data)) {
+        case Ok(int wrote): {
+        }
+        case Err(io.Error error): {
+            io.eprint("jsondrv: stdout: " + error.to_str());
+            os.exit(2);
+        }
+    }
+}
+
+str kind_of(json.Error error) {
+    match (error) {
+        case Syntax: {
+            return "syntax";
+        }
+        case NotFinite: {
+            return "notfinite";
+        }
+        case TooDeep: {
+            return "toodeep";
+        }
+    }
+}
+
+void run(io.File out, str path, List<int> indents) {
+    str text = "";
+    match (io.read_bytes(path)) {
+        case Ok(bytes data): {
+            match (data.utf8()) {
+                case Some(str decoded): {
+                    text = decoded;
+                }
+                case None: {
+                    for (int indent in indents) {
+                        emit(out, indent, "utf8", "", path);
+                    }
+                    return;
+                }
+            }
+        }
+        case Err(io.Error error): {
+            for (int indent in indents) {
+                emit(out, indent, "io", "", path);
+            }
+            return;
+        }
+    }
+    match (json.parse(text)) {
+        case Ok(json.Value value): {
+            for (int indent in indents) {
+                match (json.stringify(value, indent: indent)) {
+                    case Ok(str written): {
+                        emit(out, indent, "ok", written, path);
+                    }
+                    case Err(json.Error error): {
+                        emit(out, indent, kind_of(error), "", path);
+                    }
+                }
+            }
+        }
+        case Err(json.Error error): {
+            for (int indent in indents) {
+                emit(out, indent, kind_of(error), "", path);
+            }
+        }
+    }
+}
+
+void usage(str why) {
+    io.eprint("jsondrv: " + why);
+    io.eprint("usage: jsondrv [--indent N]... [--list FILE] [PATH]...");
+    os.exit(2);
+}
+
+List<str> argv = os.arguments();
+List<int> indents = [];
+List<str> paths = [];
+int next = 1;
+while (next < argv.size()) {
+    str arg = argv[next];
+    if (arg == "--indent" || arg == "--list") {
+        if (next + 1 >= argv.size()) {
+            usage(arg + " needs a value");
+        }
+        str given = argv[next + 1];
+        if (arg == "--indent") {
+            match (given.parse_int()) {
+                case Some(int number): {
+                    indents.push(number);
+                }
+                case None: {
+                    usage("--indent " + given + ": not a number");
+                }
+            }
+        } else {
+            match (io.read(given)) {
+                case Ok(str listing): {
+                    for (str line in listing.split("\n")) {
+                        if (line != "") {
+                            paths.push(line);
+                        }
+                    }
+                }
+                case Err(io.Error error): {
+                    usage("--list " + given + ": " + error.to_str());
+                }
+            }
+        }
+        next = next + 2;
+    } else {
+        paths.push(arg);
+        next = next + 1;
+    }
+}
+if (indents.size() == 0) {
+    indents.push(0);
+}
+io.File out = io.stdout();
+for (str path in paths) {
+    run(out, path, indents);
+}

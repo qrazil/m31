@@ -1,0 +1,52 @@
+objects 10000: ok
+error: invalid JSON
+arrays 9999: ok
+error: invalid JSON
+[9223372036854775807,-9223372036854775808,0,0]
+error: invalid JSON
+error: invalid JSON
+error: invalid JSON
+error: invalid JSON
+[5e-324,5e-324,2.225073858507201e-308,2.2250738585072014e-308]
+[0.0,5e-324]
+[1.7976931348623157e+308,-1.7976931348623157e+308]
+[9007199254740992.0,9007199254740996.0,9007199254740992.0]
+[1.2345678901234567,0.1]
+[1.2345678901234568e+29,1e+22,1e+23]
+[-0.0,-0.0,0.0,-0.0,0.0]
+stringify error: nan and infinity are not JSON serializable
+stringify error: nan and infinity are not JSON serializable
+[5.0,2.5,1.0]
+"\" \\ / \b \f \n \r \t"
+"\" \\ / / A é é 日"
+"\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f"
+"\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f  "
+del: ok
+escape offsets 0..130 wrong: 0
+["😀","𝄞","􏿿","߿ࠀ￿"]
+error: invalid JSON
+error: invalid JSON
+error: invalid JSON
+["é","日本","😀","􏿿"]
+{"a":3,"b":{"c":{}}}
+{"":0,"\u0000":1,"Z":4,"a":6,"aa":5,"z":3,"é":2}
+{
+  "a": [],
+  "b": {},
+  "c": [
+    {}
+  ],
+  "d": [
+    []
+  ]
+}
+[
+    1,
+    {
+        "a": true
+    }
+]
+wide array: ok
+wide object: ok
+[{"id":1,"n":"a"},{"id":2,"n":"b"},{"x":null},{"id":3,"n":"c"},{"id":4}]
+[{"a":2,"b":1},{"a":4,"b":3,"c":5},{"b":6},{"a":7,"b":8}]
