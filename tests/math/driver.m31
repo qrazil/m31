@@ -1,0 +1,98 @@
+/* Bit-exact driver for the math ulp harness (tests/math/test_ulp.sh).
+ *
+ * Reads one case per line from stdin, `NAME A [B]`, where A and B are the
+ * IEEE-754 bit patterns of the arguments as signed decimal ints (what
+ * `to_bits()` gives), and prints the bit pattern of the result the same
+ * way, one line per case. Nothing is judged here: ulp_oracle.py compares
+ * every answer with an mpmath reference rounded once to double, so this
+ * program is never checked against itself.
+ *
+ * Bits rather than decimal text on both sides, so the float parser and
+ * printer are not part of what is measured. A NAME the driver does not know
+ * traps, so a harness that asks for a function nobody wired up fails loud.
+ *
+ * Every NaN is printed as the one quiet NaN 0x7FF8000000000000. IEEE leaves
+ * a NaN's sign and payload unspecified, and they do differ: `0.0 / 0.0`
+ * gives 0xFFF8... at run time on x86 (gcc) and 0x7FF8... when clang folds
+ * it. The oracle accepts any NaN for a NaN, so only the gcc/clang bit
+ * comparison would see the difference, and it is not one worth failing. */
+import io;
+import math;
+
+str read_input() {
+    match (io.stdin().read_all()) {
+        case Ok(bytes data): {
+            match (data.utf8()) {
+                case Some(str text): {
+                    return text;
+                }
+                case None: {
+                    trap("input is not text");
+                }
+            }
+        }
+        case Err(_): {
+            trap("cannot read stdin");
+        }
+    }
+}
+
+float arg(List<str> fields, int index) {
+    match (fields[index].parse_int()) {
+        case Some(int bits): {
+            return float.from_bits(bits);
+        }
+        case None: {
+            trap("bad bit pattern: " + fields[index]);
+        }
+    }
+}
+
+float unary(str name, float x) {
+    if (name == "sqrt") {
+        return math.sqrt(x);
+    }
+    if (name == "floor") {
+        return math.floor(x);
+    }
+    if (name == "ceil") {
+        return math.ceil(x);
+    }
+    if (name == "round") {
+        return math.round(x);
+    }
+    if (name == "trunc") {
+        return math.trunc(x);
+    }
+    if (name == "exp") {
+        return math.exp(x);
+    }
+    if (name == "log") {
+        return math.log(x);
+    }
+    trap("driver.m31 has no unary function " + name);
+}
+
+float binary(str name, float x, float y) {
+    if (name == "pow") {
+        return math.pow(x, y);
+    }
+    trap("driver.m31 has no binary function " + name);
+}
+
+for (str line in read_input().split("\n")) {
+    if (line.size() > 0) {
+        List<str> fields = line.split(" ");
+        float result = 0.0;
+        if (fields.size() == 2) {
+            result = unary(fields[0], arg(fields, 1));
+        } else {
+            result = binary(fields[0], arg(fields, 1), arg(fields, 2));
+        }
+        if (math.is_nan(result)) {
+            print(9221120237041090560);
+        } else {
+            print(result.to_bits());
+        }
+    }
+}

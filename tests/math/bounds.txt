@@ -1,0 +1,16 @@
+# Max ulp error per lib/math.m31 function, checked by tests/math/test_ulp.sh
+# against mpmath rounded once to double. 0 means bit-exact (correctly
+# rounded). A NaN must answer a NaN and a zero must carry the right sign, at
+# any bound. `pow:whole` is the subset of pow cases with a whole exponent.
+#
+# These are the claims of the lib/math.m31 header comment; tightening one
+# below what the code achieves makes test_ulp.sh fail and name it.
+sqrt       0
+floor      0
+ceil       0
+round      0
+trunc      0
+exp        1
+log        1
+pow        3
+pow:whole  1
