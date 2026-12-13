@@ -10,6 +10,7 @@ so every run, on every host, asks the same questions in the same order.
 Sections, every unary function gets all of them (>= 3000 points each):
   specials      +-0, +-inf, nan, +-1, the subnormal and normal limits, max
                 double, 1e22, 1e300, 2^1023, near-multiples of pi/2
+                (trig adds the doubles closest to a multiple of pi/2)
   subnormal     random bit patterns with a zero exponent field, both signs
   near-overflow random bit patterns in the top two binades, both signs
   huge          |x| in [2^20, 2^1023], both signs (trig-ready reduction range)
@@ -49,6 +50,8 @@ except ImportError:
 SEED = 0x6D3331
 PER_SECTION = {"subnormal": 300, "near-overflow": 300, "huge": 400, "wide": 1200, "domain": 1000}
 UNARY = ["sqrt", "floor", "ceil", "round", "trunc", "exp", "log"]
+# Drawn after pow, so adding them left every earlier case as it was.
+TRIG = ["sin", "cos", "tan"]
 BINARY = ["pow"]
 MASK64 = (1 << 64) - 1
 INF = float("inf")
@@ -107,6 +110,19 @@ def domain(rng, name, count):
                 out.append(rand_double(rng, 0, 2046, sign=0))
         elif name == "sqrt":
             out.append(rand_double(rng, 0, 2046, sign=0))
+        elif name in TRIG:
+            r = rng.random()
+            if r < 0.4:
+                out.append(rng.uniform(-8.0, 8.0))
+            elif r < 0.6:  # a few ulps from a multiple of pi/2, where y cancels
+                v = rng.randint(1, 2**20) * (math.pi / 2)
+                for _ in range(rng.randint(0, 3)):
+                    v = math.nextafter(v, rng.choice((INF, -INF)))
+                out.append(v)
+            elif r < 0.8:  # the Cody-Waite range and either side of its 2^20 edge
+                out.append(rng.uniform(-1.1 * 2.0**20, 1.1 * 2.0**20))
+            else:
+                out.append(rand_double(rng, 1023 - 30, 1023 + 30))
         else:  # floor, ceil, round, trunc: halves, near-integers, around 2^52
             r = rng.random()
             n = rng.randint(-(2**53), 2**53)
@@ -127,6 +143,12 @@ def unary_inputs(rng, name):
     xs += [rand_double(rng, 1023 + 20, 2046) for _ in range(PER_SECTION["huge"])]
     xs += [rand_double(rng, 0, 2046) for _ in range(PER_SECTION["wide"])]
     xs += domain(rng, name, PER_SECTION["domain"])
+    if name in TRIG:
+        # The double closest to a multiple of pi/2 (2^-61 away), and the
+        # closest of those below 2^20, where Cody-Waite reduces instead: 29
+        # times pi/2, 2^-60.5 away (a search of every n below 2^20).
+        xs += [6381956970095103 * 2.0**797, -(6381956970095103 * 2.0**797),
+               45.553093477052, -45.553093477052]
     return [(x,) for x in xs]
 
 
@@ -162,6 +184,8 @@ def all_cases():
         cases += [(name, args) for args in unary_inputs(rng, name)]
     for name in BINARY:
         cases += [(name, args) for args in pow_inputs(rng)]
+    for name in TRIG:
+        cases += [(name, args) for args in unary_inputs(rng, name)]
     return cases
 
 
@@ -285,6 +309,14 @@ def reference(name, args):
             return INF
         with mpmath.workprec(precision_for(x)):
             return round_once(mpmath.log(mpmath.mpf(x)))
+    if name in TRIG:
+        if math.isinf(x):
+            return NAN
+        if x == 0:
+            return 1.0 if name == "cos" else x  # sin and tan keep the sign
+        with mpmath.workprec(precision_for(x)):
+            fn = {"sin": mpmath.sin, "cos": mpmath.cos, "tan": mpmath.tan}[name]
+            return round_once(fn(mpmath.mpf(x)))
     raise SystemExit(f"ulp_oracle.py: no reference for {name}")
 
 

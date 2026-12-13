@@ -70,6 +70,15 @@ float unary(str name, float x) {
     if (name == "log") {
         return math.log(x);
     }
+    if (name == "sin") {
+        return math.sin(x);
+    }
+    if (name == "cos") {
+        return math.cos(x);
+    }
+    if (name == "tan") {
+        return math.tan(x);
+    }
     trap("driver.m31 has no unary function " + name);
 }
 

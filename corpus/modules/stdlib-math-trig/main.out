@@ -1,0 +1,15 @@
+-0
+0
+1
+-0
+nan
+nan
+nan
+0.8414709848078965
+0.5403023058681398
+1.5574077246549023
+0.479425538604203
+-0.4161468365471424
+sin ok: 160 arguments within 1 ulp
+cos ok: 160 arguments within 1 ulp
+tan ok: 160 arguments within 1 ulp
