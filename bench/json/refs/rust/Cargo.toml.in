@@ -1,0 +1,24 @@
+# Template, copied to <refs>/rust/Cargo.toml by build.sh: no Cargo.toml lives
+# in the m31 tree, so cargo never sees a second package or workspace here.
+[package]
+name = "rustjson"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "rustjson"
+path = "@SRC@/main.rs"
+
+[dependencies]
+# float_roundtrip: correctly rounded floats, as every other driver parses them
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
+sonic-rs = "=0.5.12"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
+
+[workspace]

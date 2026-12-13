@@ -1,0 +1,626 @@
+/* JSON benchmark driver for m31's `encoding.json`. `run.py` drives it.
+ *
+ *     bench --bench FILE ITERS     per-iteration medians of each phase
+ *     bench --emit FILE            stringify(parse(FILE)) to stdout
+ *     bench --split FILE ITERS     the parse cost split into stages
+ *     bench --booklist FILE ITERS  the G6 book-list stages, in microseconds
+ *
+ * --bench prints `CHECK nodes ints floatbits strbytes` (the traversal
+ * checksum every reference driver prints too) and one
+ * `RESULT op median_ns min_ns` line per op: utf8 (bytes.utf8 alone),
+ * parse_str (json.parse of a str), parse (from bytes: utf8 + parse),
+ * traverse (the checksum walk), parse_traverse, stringify.
+ *
+ * --split replays the work json.parse does as separate stages over spans
+ * found by an untimed pre-pass, so each is measured alone:
+ *   byte_loop     one byte_at and the string-run test per input byte
+ *   string_build  substr + join per string, escapes decoded as parse does
+ *   number_parse  substr + parse_int / parse_float per number
+ *   value_alloc   a Value per node and a List per container, no keys
+ *   map_insert    a Map per object and one set per member
+ * `floor` is value_alloc + map_insert: what building a Value tree costs
+ * however fast the scanning gets. */
+import os;
+import io;
+import timer;
+import encoding.json;
+
+// --- timing helpers ----------------------------------------------------------
+int median(List<int> samples) {
+    List<int> sorted = samples.slice(0, samples.size());
+    sorted.sort();
+    return sorted[sorted.size() / 2];
+}
+
+int minimum(List<int> samples) {
+    int best = samples[0];
+    for (int sample in samples) {
+        if (sample < best) {
+            best = sample;
+        }
+    }
+    return best;
+}
+
+void result(str op_name, List<int> samples) {
+    print("RESULT " + op_name + " " + median(samples).to_str() + " " + minimum(samples).to_str());
+}
+
+bytes load(str path) {
+    match (io.read_bytes(path)) {
+        case Ok(bytes data): {
+            return data;
+        }
+        case Err(io.Error error): {
+            trap("cannot read " + path + ": " + error.to_str());
+        }
+    }
+}
+
+str decode(bytes data) {
+    match (data.utf8()) {
+        case Some(str text): {
+            return text;
+        }
+        case None: {
+            trap("not UTF-8");
+        }
+    }
+}
+
+json.Value parsed(str text) {
+    match (json.parse(text)) {
+        case Ok(json.Value document): {
+            return document;
+        }
+        case Err(json.Error error): {
+            trap("parse failed: " + error.to_str());
+        }
+    }
+}
+
+str written(json.Value document) {
+    match (json.stringify(document)) {
+        case Ok(str out): {
+            return out;
+        }
+        case Err(json.Error error): {
+            trap("stringify failed: " + error.to_str());
+        }
+    }
+}
+
+// --- the traversal checksum --------------------------------------------------
+/* Every value counts as a node (keys do not); ints and float bit patterns are
+ * summed modulo 2^64; strbytes is the UTF-8 length of every string value and
+ * every key. */
+type Checksum {
+    int nodes = 0;
+    int ints = 0;
+    int floatbits = 0;
+    int strbytes = 0;
+}
+
+Checksum walk(json.Value root) {
+    Checksum sum = Checksum();
+    List<json.Value> stack = [root];
+    while (stack.size() > 0) {
+        json.Value node = stack.pop();
+        sum.nodes = sum.nodes + 1;
+        match (node) {
+            case Null: {
+            }
+            case Bool(bool flag): {
+            }
+            case Int(int number): {
+                sum.ints = sum.ints.wrapping_add(number);
+            }
+            case Float(float number): {
+                sum.floatbits = sum.floatbits.wrapping_add(number.to_bits());
+            }
+            case Str(str text): {
+                sum.strbytes = sum.strbytes + text.size();
+            }
+            case Array(List<json.Value> items): {
+                for (json.Value item in items) {
+                    stack.push(item);
+                }
+            }
+            case Object(Map<str, json.Value> members): {
+                for (str key in members.keys()) {
+                    sum.strbytes = sum.strbytes + key.size();
+                }
+                for (json.Value item in members.values()) {
+                    stack.push(item);
+                }
+            }
+        }
+    }
+    return sum;
+}
+
+// --- --bench -------------------------------------------------------------------
+void bench(str path, int iters) {
+    bytes data = load(path);
+    Checksum check = walk(parsed(decode(data)));
+    print("CHECK " + check.nodes.to_str() + " " + check.ints.to_str() + " " + check.floatbits.to_str() + " " + check.strbytes.to_str());
+    List<int> utf8 = [];
+    List<int> parse_str = [];
+    List<int> parse = [];
+    List<int> traverse = [];
+    List<int> parse_traverse = [];
+    List<int> stringify = [];
+    int sink = 0;
+    for (int i in 0 .. iters) {
+        int time0 = timer.monotonic_ns();
+        str text = decode(data);
+        int time1 = timer.monotonic_ns();
+        json.Value document = parsed(text);
+        int time2 = timer.monotonic_ns();
+        Checksum sum = walk(document);
+        int time3 = timer.monotonic_ns();
+        str out = written(document);
+        int time4 = timer.monotonic_ns();
+        sink = sink + sum.nodes + out.size();
+        utf8.push(time1 - time0);
+        parse_str.push(time2 - time1);
+        parse.push(time2 - time0);
+        traverse.push(time3 - time2);
+        parse_traverse.push(time3 - time0);
+        stringify.push(time4 - time3);
+    }
+    result("utf8", utf8);
+    result("parse_str", parse_str);
+    result("parse", parse);
+    result("traverse", traverse);
+    result("parse_traverse", parse_traverse);
+    result("stringify", stringify);
+    print("SINK " + sink.to_str());
+}
+
+// --- --split -------------------------------------------------------------------
+/* What the pre-pass finds, in document order. A string span is the bytes
+ * between its quotes; an event is one of the EV_ codes below, and a key, a
+ * string, an int or a float event takes the next entry of its payload list. */
+type Spans {
+    List<int> str_from = [];
+    List<int> str_to = [];
+    List<bool> str_escaped = [];
+    List<int> number_from = [];
+    List<int> number_to = [];
+    List<bool> number_float = [];
+    List<int> events = [];
+}
+
+int ev_object() {
+    return 0;
+}
+
+int ev_array() {
+    return 1;
+}
+
+int ev_close() {
+    return 2;
+}
+
+int ev_key() {
+    return 3;
+}
+
+int ev_str() {
+    return 4;
+}
+
+int ev_int() {
+    return 5;
+}
+
+int ev_float() {
+    return 6;
+}
+
+int ev_true() {
+    return 7;
+}
+
+int ev_false() {
+    return 8;
+}
+
+int ev_null() {
+    return 9;
+}
+
+bool is_number_byte(int octet) {
+    return octet >= '0' && octet <= '9' || octet == '-' || octet == '+' || octet == '.' || octet == 'e' || octet == 'E';
+}
+
+// The spans of a document already known to be valid JSON.
+Spans scan(str text) {
+    Spans spans = Spans();
+    int text_length = text.size();
+    int position = 0;
+    while (position < text_length) {
+        int octet = text.byte_at(position);
+        if (octet == '"') {
+            int cursor = position + 1;
+            bool is_escaped = false;
+            while (text.byte_at(cursor) != '"') {
+                if (text.byte_at(cursor) == '\\') {
+                    is_escaped = true;
+                    cursor = cursor + 2;
+                } else {
+                    cursor = cursor + 1;
+                }
+            }
+            spans.str_from.push(position + 1);
+            spans.str_to.push(cursor);
+            spans.str_escaped.push(is_escaped);
+            int after = cursor + 1;
+            while (after < text_length && (text.byte_at(after) == ' ' || text.byte_at(after) == '\t' || text.byte_at(after) == '\n' || text.byte_at(after) == '\r')) {
+                after = after + 1;
+            }
+            if (after < text_length && text.byte_at(after) == ':') {
+                spans.events.push(ev_key());
+            } else {
+                spans.events.push(ev_str());
+            }
+            position = cursor + 1;
+        } else if (octet == '{') {
+            spans.events.push(ev_object());
+            position = position + 1;
+        } else if (octet == '[') {
+            spans.events.push(ev_array());
+            position = position + 1;
+        } else if (octet == '}' || octet == ']') {
+            spans.events.push(ev_close());
+            position = position + 1;
+        } else if (octet == '-' || octet >= '0' && octet <= '9') {
+            int cursor = position;
+            bool is_float = false;
+            while (cursor < text_length && is_number_byte(text.byte_at(cursor))) {
+                int inner = text.byte_at(cursor);
+                if (inner == '.' || inner == 'e' || inner == 'E') {
+                    is_float = true;
+                }
+                cursor = cursor + 1;
+            }
+            spans.number_from.push(position);
+            spans.number_to.push(cursor);
+            spans.number_float.push(is_float);
+            if (is_float) {
+                spans.events.push(ev_float());
+            } else {
+                spans.events.push(ev_int());
+            }
+            position = cursor;
+        } else if (octet == 't') {
+            spans.events.push(ev_true());
+            position = position + 4;
+        } else if (octet == 'f') {
+            spans.events.push(ev_false());
+            position = position + 5;
+        } else if (octet == 'n') {
+            spans.events.push(ev_null());
+            position = position + 4;
+        } else {
+            position = position + 1;
+        }
+    }
+    return spans;
+}
+
+/* A string literal with escapes, decoded the way json.parse's `string` does
+ * it (runs as substr, each escape as its own piece, one join). `from` is the
+ * first byte after the opening quote; the text is valid. */
+str decode_escaped(str text, int from) {
+    List<str> parts = [];
+    int position = from;
+    while (true) {
+        int run = position;
+        while (text.byte_at(position) != '"' && text.byte_at(position) != '\\') {
+            position = position + 1;
+        }
+        if (position > run) {
+            parts.push(text.substr(run, position));
+        }
+        if (text.byte_at(position) == '"') {
+            return parts.join("");
+        }
+        int escape_char = text.byte_at(position + 1);
+        if (escape_char == 'u') {
+            int code_point = hex4(text, position + 2);
+            position = position + 6;
+            if (code_point >= 55296 && code_point <= 56319) {
+                int low = hex4(text, position + 2);
+                position = position + 6;
+                code_point = 65536 + (code_point - 55296 << 10 | low - 56320);
+            }
+            parts.push(str.from_chars([code_point]));
+        } else {
+            position = position + 2;
+            if (escape_char == 'n') {
+                parts.push("\n");
+            } else if (escape_char == 'r') {
+                parts.push("\r");
+            } else if (escape_char == 't') {
+                parts.push("\t");
+            } else if (escape_char == 'b') {
+                parts.push("\x08");
+            } else if (escape_char == 'f') {
+                parts.push("\x0c");
+            } else if (escape_char == '/') {
+                parts.push("/");
+            } else if (escape_char == '"') {
+                parts.push("\"");
+            } else {
+                parts.push("\\");
+            }
+        }
+    }
+}
+
+int hex4(str text, int offset) {
+    int code_point = 0;
+    for (int i in offset .. offset + 4) {
+        int octet = text.byte_at(i);
+        int digit = 0;
+        if (octet >= '0' && octet <= '9') {
+            digit = octet - '0';
+        } else if (octet >= 'a' && octet <= 'f') {
+            digit = octet - 'a' + 10;
+        } else {
+            digit = octet - 'A' + 10;
+        }
+        code_point = code_point * 16 + digit;
+    }
+    return code_point;
+}
+
+str build_string(str text, Spans spans, int index) {
+    if (spans.str_escaped[index]) {
+        return decode_escaped(text, spans.str_from[index]);
+    }
+    List<str> parts = [];
+    parts.push(text.substr(spans.str_from[index], spans.str_to[index]));
+    return parts.join("");
+}
+
+int stage_byte_loop(str text) {
+    int text_length = text.size();
+    int stops = 0;
+    for (int i in 0 .. text_length) {
+        int octet = text.byte_at(i);
+        if (octet == '"' || octet == '\\' || octet < ' ') {
+            stops = stops + 1;
+        }
+    }
+    return stops;
+}
+
+int stage_strings(str text, Spans spans) {
+    int total = 0;
+    for (int i in 0 .. spans.str_from.size()) {
+        total = total + build_string(text, spans, i).size();
+    }
+    return total;
+}
+
+int stage_numbers(str text, Spans spans) {
+    int total = 0;
+    for (int i in 0 .. spans.number_from.size()) {
+        str literal = text.substr(spans.number_from[i], spans.number_to[i]);
+        if (spans.number_float[i]) {
+            total = total.wrapping_add(literal.parse_float().or(0.0).to_bits());
+        } else {
+            total = total.wrapping_add(literal.parse_int().or(0));
+        }
+    }
+    return total;
+}
+
+/* The tree of Values the events spell, with objects built as arrays of their
+ * values: the allocation of every node and container, without the keys. */
+json.Value stage_values(Spans spans, List<str> strings, List<int> ints, List<float> floats) {
+    List<List<json.Value>> stack = [[]];
+    int next_str = 0;
+    int next_int = 0;
+    int next_float = 0;
+    for (int event in spans.events) {
+        if (event == ev_object() || event == ev_array()) {
+            stack.push([]);
+        } else if (event == ev_close()) {
+            List<json.Value> done = stack.pop();
+            stack[stack.size() - 1].push(json.Value.Array(done));
+        } else if (event == ev_key()) {
+            next_str = next_str + 1;
+        } else if (event == ev_str()) {
+            stack[stack.size() - 1].push(json.Value.Str(strings[next_str]));
+            next_str = next_str + 1;
+        } else if (event == ev_int()) {
+            stack[stack.size() - 1].push(json.Value.Int(ints[next_int]));
+            next_int = next_int + 1;
+        } else if (event == ev_float()) {
+            stack[stack.size() - 1].push(json.Value.Float(floats[next_float]));
+            next_float = next_float + 1;
+        } else if (event == ev_true()) {
+            stack[stack.size() - 1].push(json.Value.Bool(true));
+        } else if (event == ev_false()) {
+            stack[stack.size() - 1].push(json.Value.Bool(false));
+        } else {
+            stack[stack.size() - 1].push(json.Value.Null);
+        }
+    }
+    return stack[0][0];
+}
+
+// A Map per object and one set per member, every member's value Null.
+int stage_maps(List<List<str>> objects) {
+    int total = 0;
+    json.Value nothing = json.Value.Null;
+    for (List<str> keys in objects) {
+        Map<str, json.Value> members = {};
+        for (str key in keys) {
+            members.set(key, nothing);
+        }
+        total = total + members.size();
+    }
+    return total;
+}
+
+// Each object's keys, in document order of the objects' openings.
+List<List<str>> object_keys(Spans spans, List<str> strings) {
+    List<List<str>> objects = [];
+    List<int> open = [];
+    int next_str = 0;
+    for (int event in spans.events) {
+        if (event == ev_object()) {
+            open.push(objects.size());
+            objects.push([]);
+        } else if (event == ev_array()) {
+            open.push(-1);
+        } else if (event == ev_close()) {
+            open.pop();
+        } else if (event == ev_key()) {
+            objects[open[open.size() - 1]].push(strings[next_str]);
+            next_str = next_str + 1;
+        } else if (event == ev_str()) {
+            next_str = next_str + 1;
+        }
+    }
+    return objects;
+}
+
+void stage(str file, str name, List<int> samples, int size) {
+    int nanos = median(samples);
+    int mbps = 0;
+    if (nanos > 0) {
+        mbps = size * 1000 / nanos;
+    }
+    print("SPLIT " + file + " " + name + " " + (nanos / 1000).to_str() + " us  (" + mbps.to_str() + " MB/s)");
+}
+
+void split(str path, int iters) {
+    bytes data = load(path);
+    str text = decode(data);
+    int size = data.size();
+    Spans spans = scan(text);
+    List<str> strings = [];
+    for (int i in 0 .. spans.str_from.size()) {
+        strings.push(build_string(text, spans, i));
+    }
+    List<int> ints = [];
+    List<float> floats = [];
+    for (int i in 0 .. spans.number_from.size()) {
+        str literal = text.substr(spans.number_from[i], spans.number_to[i]);
+        if (spans.number_float[i]) {
+            floats.push(literal.parse_float().or(0.0));
+        } else {
+            ints.push(literal.parse_int().or(0));
+        }
+    }
+    List<List<str>> objects = object_keys(spans, strings);
+    List<int> t_utf8 = [];
+    List<int> t_parse = [];
+    List<int> t_bytes = [];
+    List<int> t_strings = [];
+    List<int> t_numbers = [];
+    List<int> t_values = [];
+    List<int> t_maps = [];
+    List<int> t_floor = [];
+    List<int> t_sum = [];
+    int sink = 0;
+    for (int iteration in 0 .. iters) {
+        int time0 = timer.monotonic_ns();
+        str again = decode(data);
+        int time1 = timer.monotonic_ns();
+        json.Value document = parsed(text);
+        int time2 = timer.monotonic_ns();
+        sink = sink + stage_byte_loop(text);
+        int time3 = timer.monotonic_ns();
+        sink = sink + stage_strings(text, spans);
+        int time4 = timer.monotonic_ns();
+        sink = sink.wrapping_add(stage_numbers(text, spans));
+        int time5 = timer.monotonic_ns();
+        json.Value tree = stage_values(spans, strings, ints, floats);
+        int time6 = timer.monotonic_ns();
+        sink = sink + stage_maps(objects);
+        int time7 = timer.monotonic_ns();
+        sink = sink + again.size();
+        t_utf8.push(time1 - time0);
+        t_parse.push(time2 - time1);
+        t_bytes.push(time3 - time2);
+        t_strings.push(time4 - time3);
+        t_numbers.push(time5 - time4);
+        t_values.push(time6 - time5);
+        t_maps.push(time7 - time6);
+        t_floor.push(time7 - time5);
+        t_sum.push(time7 - time2);
+    }
+    str file = path;
+    List<str> parts = path.split("/");
+    if (parts.size() > 0) {
+        file = parts[parts.size() - 1];
+    }
+    print("SPLITINFO " + file + " bytes " + size.to_str() + " strings " + spans.str_from.size().to_str() + " numbers " + spans.number_from.size().to_str() + " objects " + objects.size().to_str() + " events " + spans.events.size().to_str());
+    stage(file, "utf8", t_utf8, size);
+    stage(file, "parse_total", t_parse, size);
+    stage(file, "byte_loop", t_bytes, size);
+    stage(file, "string_build", t_strings, size);
+    stage(file, "number_parse", t_numbers, size);
+    stage(file, "value_alloc", t_values, size);
+    stage(file, "map_insert", t_maps, size);
+    stage(file, "stages_sum", t_sum, size);
+    stage(file, "floor", t_floor, size);
+    print("SINK " + sink.to_str());
+}
+
+// --- --booklist ----------------------------------------------------------------
+// The book-list response's stages as neo_reader runs them, median microseconds.
+void booklist(str path, int iters) {
+    bytes data = load(path);
+    List<int> t_utf8 = [];
+    List<int> t_parse = [];
+    List<int> t_stringify = [];
+    int sink = 0;
+    for (int i in 0 .. iters) {
+        int time0 = timer.monotonic_ns();
+        str text = decode(data);
+        int time1 = timer.monotonic_ns();
+        json.Value document = parsed(text);
+        int time2 = timer.monotonic_ns();
+        str out = written(document);
+        int time3 = timer.monotonic_ns();
+        sink = sink + out.size();
+        t_utf8.push(time1 - time0);
+        t_parse.push(time2 - time1);
+        t_stringify.push(time3 - time2);
+    }
+    print("STAGE utf8 " + (median(t_utf8) / 1000).to_str() + " us");
+    print("STAGE parse " + (median(t_parse) / 1000).to_str() + " us");
+    print("STAGE stringify " + (median(t_stringify) / 1000).to_str() + " us");
+    print("SINK " + sink.to_str());
+}
+
+List<str> arguments = os.arguments();
+if (arguments.size() < 3) {
+    trap("usage: bench --bench|--emit|--split|--booklist FILE [ITERS]");
+}
+str mode = arguments[1];
+str file_path = arguments[2];
+int iterations = 1;
+if (arguments.size() > 3) {
+    iterations = arguments[3].parse_int().or(1);
+}
+if (mode == "--bench") {
+    bench(file_path, iterations);
+} else if (mode == "--emit") {
+    print(written(parsed(decode(load(file_path)))));
+} else if (mode == "--split") {
+    split(file_path, iterations);
+} else if (mode == "--booklist") {
+    booklist(file_path, iterations);
+} else {
+    trap("unknown mode " + mode);
+}
