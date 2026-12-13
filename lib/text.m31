@@ -11,6 +11,7 @@
  *   text.pad_left(s, width, fill:)     -> str    fill on the LEFT, counted in code points
  *   text.pad_right(s, width, fill:)    -> str    fill on the right
  *   text.parse_int(s)                  -> Result<int, ParseError>   a parse that says why
+ *   text.group_digits(number, sep:)    -> str    "1234567" -> "1,234,567"
  *
  * **Every function here is one `str` cannot answer.** `str` has fifteen
  * methods and a program reaches for them first; this module is the short list
@@ -27,15 +28,14 @@
  *       function with a bound reads the same and covers `count: 2`, which a
  *       second name never would. CPython's `str.replace(old, new, count=-1)`.
  *
- *   `index_of_from(s, needle, at)` -- the one that hurts to leave out, and the
- *       one that would hurt more to add. Written here it can only be
+ *   `index_of_from(s, needle, at)` -- is the built-in `s.index_of(sub,
+ *       from: i)` since 0.15.0 (reference §6.5), which is where this paragraph
+ *       always said it belonged. Written here it could only be
  *       `s.substr(at, s.size()).index_of(needle)`, which copies the rest of the
  *       string on every call: a loop over every occurrence, the only reason to
  *       want it, would be QUADRATIC. A library function whose obvious use is
  *       quadratic is worse than no function. The search belongs to the runtime,
- *       so the honest form is a built-in `s.index_of(sub, from: i)` -- and
- *       until there is one, `s.split(needle)` finds every occurrence in one
- *       linear pass, which is what `replace` below does.
+ *       and the built-in searches in place, so a find-all loop is linear.
  *
  *   `count(s, needle)`             is `s.split(needle).size() - 1`, one line,
  *       and the one line says what it costs. `split` already traps on an empty
@@ -55,9 +55,11 @@
  *   `center(s, width)`, `wrap(s, width)`  need a width in TERMINAL CELLS, not
  *       code points: a CJK ideograph is two cells wide, a combining mark is
  *       zero, and an emoji sequence is one grapheme of two. That is East Asian
- *       Width and UAX #29, which the `unicode` module owns. `pad_left` and
- *       `pad_right` below count code points and say so; nothing here pretends
- *       to know how wide a character looks.
+ *       Width and UAX #29, which the `unicode` module owns -- so since 0.15.0
+ *       they are there: `unicode.pad(s, columns, unicode.Align.Center)` and
+ *       `unicode.wrap(s, columns)`. `pad_left` and `pad_right` below count code
+ *       points and say so; nothing here pretends to know how wide a character
+ *       looks.
  *
  *   `parse_int(s, base:)`, `parse_float` with a reason. A radix has no caller:
  *       `json`'s `\u` escape reads exactly four hex digits and wants the
@@ -332,9 +334,12 @@ pub str strip_suffix(str text, str suffix) {
  * CJK ideograph occupies two cells, a combining mark none, and `"👍🏽"` is two
  * code points a reader sees as one. A table that must line up in a terminal
  * needs East Asian Width and grapheme clusters, which are the `unicode`
- * module's (docs/text-decision.md §8) -- and when it exists, this function
- * does not change: it will still be the code point answer, next to a
- * `unicode` one that counts cells.
+ * module's (docs/text-decision.md §8). That one is `unicode.pad` (since
+ * 0.15.0), and this function did not change for it: it is still the code
+ * point answer, next to a `unicode` one that counts cells. Mind the names:
+ * `pad_left` says where the FILL goes, `unicode.Align.Left` where the TEXT
+ * goes, so `pad_left(s, n)` and `unicode.pad(s, n, unicode.Align.Right)` pad
+ * the same side.
  *
  * **Never truncates.** An `text` already `width` wide or wider comes back
  * untouched; a column that has to hold `"--jobs"` is not improved by being
@@ -409,6 +414,58 @@ pub Result<int, ParseError> parse_int(str text) {
             return Result<int, ParseError>.Err(ParseError.Range);
         }
     }
+}
+
+// --- digit grouping ------------------------------------------------------------
+/** `number` with `sep` between every three digits of its whole part, counted
+ * from the right.
+ *
+ *     text.group_digits("1234567")                  == "1,234,567"
+ *     text.group_digits("-1234.50")                 == "-1,234.50"
+ *     text.group_digits(1234.5.to_fixed(2))         == "1,234.50"
+ *     text.group_digits(n.to_str(), sep: "_")       == "1_234_567"
+ *
+ * For a report: a column of money or byte counts is read by its digit groups.
+ * CPython spells this `f'{n:,}'` and `f'{x:,.2f}'`; Go leaves it to
+ * `x/text/message`.
+ *
+ * **It takes text, not a number**, so one function serves `n.to_str()` and
+ * `x.to_fixed(places)` alike and there is no `int` and `float` pair to keep in
+ * step. What is grouped is the leading run of ASCII digits after an optional
+ * `+` or `-`; everything from the first other byte on -- `.50`, `e+17` -- is
+ * copied unchanged, so the decimals are never grouped, as in CPython.
+ *
+ * **Total.** Text with no leading digits -- `"nan"`, `"-inf"`, `""` -- comes
+ * back unchanged, and so does every number of three digits or fewer. `sep` may
+ * be any text: `"."` or `" "` for a European report, `"_"` for a source
+ * literal; an empty `sep` gives `number` back. */
+pub str group_digits(str number, str sep = ",") {
+    int byte_count = number.size();
+    int start = 0;
+    if (byte_count > 0 && (number.byte_at(0) == '+' || number.byte_at(0) == '-')) {
+        start = 1;
+    }
+    int end = start;
+    while (end < byte_count && number.byte_at(end) >= '0' && number.byte_at(end) <= '9') {
+        end = end + 1;
+    }
+    int digit_count = end - start;
+    if (digit_count <= 3 || sep == "") {
+        return number;
+    }
+    /* The first group is whatever is left over after the threes: one, two or
+     * three digits. Collected, then joined once, so the result is sized once. */
+    List<str> groups = [];
+    int cut = start + digit_count % 3;
+    if (cut == start) {
+        cut = start + 3;
+    }
+    groups.push(number.substr(start, cut));
+    while (cut < end) {
+        groups.push(number.substr(cut, cut + 3));
+        cut = cut + 3;
+    }
+    return number.substr(0, start) + groups.join(sep) + number.substr(end, byte_count);
 }
 
 // --- shared --------------------------------------------------------------------

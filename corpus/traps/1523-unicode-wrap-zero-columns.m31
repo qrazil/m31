@@ -1,0 +1,5 @@
+import text.unicode;
+
+// No line is zero columns wide, so there is no wrapping to do. CPython's
+// `textwrap.wrap` raises `ValueError` here; this traps.
+print(unicode.wrap("a few words", 0).size());

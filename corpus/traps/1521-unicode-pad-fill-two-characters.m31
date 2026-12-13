@@ -1,0 +1,5 @@
+import text.unicode;
+
+// A fill of two characters cannot reach every width, as for
+// `text.pad_left` (corpus/traps/030): the program's own value is wrong.
+print(unicode.pad("x", 4, unicode.Align.Right, fill: "ab"));

@@ -1,0 +1,90 @@
+// `text.group_digits`: a separator between every three digits of the whole
+// part, for a report.
+//
+// The expected output is CPython's `f'{n:,}'` for every int and
+// `f'{x:,.{p}f}'` for every float, computed by oracle.py in this directory.
+// Other separators are CPython's `,` replaced, because CPython's format spec
+// only knows `,` and `_`. The few lines CPython has no spelling for -- text
+// with no leading digits, a digit run that stops early -- are marked OURS in
+// both files, with the answer the module's docstring promises.
+
+import text;
+
+void int_row(int n) {
+    print("int " + n.to_str() + " -> " + text.group_digits(n.to_str()));
+}
+
+void float_row(float x, int places) {
+    str fixed = x.to_fixed(places);
+    print("float " + fixed + " -> " + text.group_digits(fixed));
+}
+
+// Every length from 1 to 19 digits, both signs: the three residues of the
+// length mod 3 are where an off-by-one in the first group would show.
+int power = 1;
+for (int k in 0 .. 19) {
+    int_row(power);
+    int_row(power - 1);
+    int_row(-power);
+    int_row(power + power / 7);
+    if (k < 18) {
+        power = power * 10;
+    }
+}
+int_row(0);
+int_row(9223372036854775807);
+int_row(-9223372036854775807 - 1);
+int_row(1000);
+int_row(999);
+int_row(-1000);
+int_row(-999);
+// Mixed digits from a small linear congruential generator, which oracle.py
+// runs too, so no list is copied between the files.
+int seed = 12345;
+for (int i in 0 .. 200) {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    int value = seed * (seed % 4096 + 1);
+    if (i % 2 == 1) {
+        value = -value;
+    }
+    int_row(value);
+}
+// Floats through `to_fixed`: the decimals are never grouped.
+float_row(1234.5, 2);
+float_row(-1234.567, 3);
+float_row(0.001, 2);
+float_row(999.995, 2);
+float_row(999999.5, 0);
+float_row(1000000000000000.0, 1);
+float_row(123456789.125, 2);
+float_row(-0.0, 2);
+float_row(10000000000000000000000.0, 0);
+float_row(float.from_bits(9221120237041090560), 2);
+float_row(float.from_bits(9218868437227405312), 2);
+float_row(float.from_bits(-4503599627370496), 2);
+seed = 777;
+for (int i in 0 .. 100) {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    float x = float(seed) * float(seed % 1000 + 1) / 64.0;
+    if (i % 3 == 0) {
+        x = -x;
+    }
+    float_row(x, i % 5);
+}
+// Other separators.
+print("sep _ " + text.group_digits("1234567", sep: "_"));
+print("sep space " + text.group_digits("-1234567.891", sep: " "));
+print("sep . " + text.group_digits("1234567", sep: "."));
+print("sep long " + text.group_digits("1234567", sep: "<>"));
+print("sep empty " + text.group_digits("1234567", sep: ""));
+// OURS: what CPython cannot be asked, because these are not numbers to it.
+print("OURS empty [" + text.group_digits("") + "]");
+print("OURS sign only " + text.group_digits("-"));
+print("OURS plus " + text.group_digits("+1234567"));
+print("OURS nan " + text.group_digits("nan"));
+print("OURS -inf " + text.group_digits("-inf"));
+print("OURS exponent " + text.group_digits("1234567e+17"));
+print("OURS stops early " + text.group_digits("12345abc6789"));
+print("OURS no leading digits " + text.group_digits("abc1234567"));
+print("OURS leading zeros " + text.group_digits("0001234"));
+print("OURS non-ASCII digits are not digits " + text.group_digits("\u{ff11}\u{ff12}\u{ff13}\u{ff14}"));
