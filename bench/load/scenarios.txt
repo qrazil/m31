@@ -70,7 +70,7 @@ mixed        quick,full  http g=hot:64:/hot?n=8 g=cpu:12:/cpu?us=20000 secs=3 cm
 
 # 11 long CPU tasks: a hand-off then 50 ms of computation; queued work must
 #    start on another carrier within the kept-wake bound (1 ms + monitor tick)
-starvation   quick,full  probe starvation hogs=4 rounds=20 hog_ms=50 shorts=200 cmp=wake.p50_ms-@0.25,short.p50_ms-@0.25 check=wake.max_ms<=10,short.max_ms<=10
+starvation   quick,full  probe starvation hogs=4 rounds=60 hog_ms=50 shorts=200 cmp=wake.p50_ms-@0.25,short.p50_ms-@0.25 check=stall_max_ms<=10
 
 # 12 fan-out / fan-in over channels
 fanout       full        probe fanout c=64 k=16 workers=32 work_us=20 secs=2 cmp=ops_per_s+@0.10,gather.p99_ms-@0.25
@@ -83,7 +83,7 @@ hotspot      full        probe hotspot g=1000 secs=2 cmp=ops_per_s+@0.10,rtt.p99
 hotspot-http full        http g=hot:256:/hot secs=2 cmp=hot.rps+@0.10,hot.p99_ms-@0.25
 
 # 15 blocking file IO (read + write + fsync) mixed with plain requests
-file-io      full        http g=file:32:/file?kb=64&sync=1 g=net:32:/ secs=3 cmp=net.rps+@0.10,net.p99_ms-@0.25,file.rps+@0.15
+file-io      full        http g=file:32:/file?kb=64&sync=1 g=net:32:/ secs=3 cmp=net.rps+@0.40,net.p99_ms-@0.50,file.rps+@0.40
 
 # 16 retry storm: 512 clients retrying 503s at once on a 32-slot server, then 16
 retry-storm  full        http srv=--limit,32 g=storm:512:/limited?ms=5:retry phases=2x512,2x16 cmp=ph0.rps+@0.15,ph1.p99_ms-@0.25 check=ph0.rps>=3000

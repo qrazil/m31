@@ -507,7 +507,13 @@ str starvation(int hogs, int rounds, int hog_ms, int shorts) {
         short_hist.record(micros);
         sgot = sgot + 1;
     }
-    return hist_two.lines("wake") + short_hist.lines("short") + LOAD_kit.pair_line("lost", (hogs * rounds - got + shorts - sgot).to_str());
+    /* The worst wait of either kind: one number for the bound, so a stall
+     * that happens now to a woken thread and now to a new one is one row. */
+    int stall_us = hist_two.max_us;
+    if (short_hist.max_us > stall_us) {
+        stall_us = short_hist.max_us;
+    }
+    return hist_two.lines("wake") + short_hist.lines("short") + LOAD_kit.pair_line("stall_max_ms", LOAD_kit.as_ms(stall_us)) + LOAD_kit.pair_line("lost", (hogs * rounds - got + shorts - sgot).to_str());
 }
 
 // --- alloc-storm --------------------------------------------------------------

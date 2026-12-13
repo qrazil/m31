@@ -126,6 +126,7 @@ between two identical sides, over the self runs:
 | `herd-accept` spread | 12% | 25% |
 | `herd-cache` p99 | 7% | 25% |
 | `herd-timer` late p99 | 2.4% (after the 1 s deadline fix) | 25% |
+| `file-io` net req/s, net p99, file req/s (fsync on a shared disk) | 2.4x spread between rounds of one side | 40%, 50%, 40% |
 
 So the owner's 5% bar is below this host's noise for every latency metric
 and for some throughput ones: a 5% rule fails identical builds. Throughput
@@ -154,7 +155,7 @@ The numbers are the owner's list (2026-12-13); every scenario line in
 | 8 | `slowloris` | full | 200 silent half-requests, 200 dribbling one byte per 200 ms, 20 slow readers of 16 MiB, 16 active clients; server read/write timeout 1 s | timeouts that never fire (`silent.err`: still open; `slowread.err`: never cut), slow clients starving the active set |
 | 9 | `large` | full | 1 MiB responses down, 1 MiB request bodies up | buffer growth and copy costs, write readiness handling |
 | 10 | `mixed` | quick | 64 clients doing 8 hand-offs each to one actor, 12 clients running 20 ms of CPU each | the hand-off policy overloading the carrier it keeps work on, or idle carriers staying idle while work waits: `hot.p99_ms`, `cpu.rps`, `srv.busy_threads` |
-| 11 | `starvation` | quick | 4 green threads that hand off and then compute for 50 ms, 20 times; 200 short tasks spawned meanwhile | a woken green thread kept behind a long computation: `wake.max_ms` <= 10 (RT_KEPT_WAKE_MAX_NS of 1 ms plus the 5 ms monitor tick, plus slack); `short.p99_ms` is how long new work can sit behind a hog |
+| 11 | `starvation` | quick | 4 green threads that hand off and then compute for 50 ms, 60 times; 200 short tasks spawned meanwhile | a woken or new green thread kept behind a long computation: `stall_max_ms` (the worst wait of either) <= 10, which is RT_KEPT_WAKE_MAX_NS (1 ms) plus the 5 ms monitor tick plus slack; `wake.p50_ms` is the typical cost of a hand-off from a thread that keeps computing |
 | 12 | `fanout` | full | 64 gatherers each fan out to 16 tasks on 32 workers and gather | scatter-gather throughput and tail |
 | 13 | `backpressure` | full | 16 producers of 1 KiB items, one consumer at 50 us an item, channel capacity 64 | unbounded queue growth: `rss_growth_mb` <= 32, nothing lost |
 | 14 | `hotspot`, `hotspot-http` | full | 1000 green threads (or 256 HTTP clients) round-tripping with one actor | contention on one shared server thread, like neo_reader's catalog thread |
