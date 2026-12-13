@@ -7,22 +7,37 @@
 #   ./build.sh examples/tour.m31 --heapwatch [-o mybin]
 #                                           -> a heap watch build
 #                                              (docs/heap-watch-design.md)
+#   ./build.sh examples/tour.m31 --simd=scalar [-o mybin]
+#                                           -> vector ops on the portable
+#                                              scalar lowering (cc gets
+#                                              -DM31_SIMD_SCALAR); --simd=simd
+#                                              is the default
 set -euo pipefail
 cd "$(dirname "$0")"
 . ./config.sh
 . ./runtime/arch.sh
 
-src=${1:?usage: ./build.sh <source> [--heapwatch] [-o out]}
-shift
-out=$(basename "$src" ".$LANG_EXT")
+usage="usage: ./build.sh <source> [--heapwatch] [--simd=simd|scalar] [-o out]"
+src=""
+out=""
 hw=""
+simd=""
 while [ $# -gt 0 ]; do
     case $1 in
         -o) out=${2:?-o needs a name}; shift 2 ;;
         --heapwatch) hw=-DRT_HEAPWATCH; shift ;;
-        *) echo "usage: ./build.sh <source> [--heapwatch] [-o out]" >&2; exit 2 ;;
+        --simd=simd) simd=""; shift ;;
+        --simd=scalar) simd=-DM31_SIMD_SCALAR; shift ;;
+        -*) echo "$usage" >&2; exit 2 ;;
+        *)
+            [ -z "$src" ] || { echo "$usage" >&2; exit 2; }
+            src=$1
+            shift
+            ;;
     esac
 done
+[ -n "$src" ] || { echo "$usage" >&2; exit 2; }
+[ -n "$out" ] || out=$(basename "$src" ".$LANG_EXT")
 
 CC=${CC:-cc}
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -34,6 +49,8 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # ($RT_CTX_ASM, picked per-architecture by runtime/arch.sh above).
 # Heap watch is compiled in only with --heapwatch, into the program and the
 # runtime both: without it a build has none of its code (rt.h, RT_HEAPWATCH).
-"$CC" -O2 -pthread $hw -I runtime -o "$out" "$tmp/out.c" \
+# --simd=scalar forces the portable scalar lowering of the vector helpers
+# m31c emits into out.c (docs/simd-decision.md).
+"$CC" -O2 -pthread $hw $simd -I runtime -o "$out" "$tmp/out.c" \
     runtime/rt.c runtime/scheduler.c "$RT_REACTOR_C" "$RT_CTX_ASM"
 echo "$out"

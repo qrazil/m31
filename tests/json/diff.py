@@ -3,7 +3,9 @@
 
 Build a driver (tests/json/jsondrv.m31) with a given compiler and runtime:
 
-    python3 -I diff.py --build OUT --m31c ROOT/target/release/m31c --root ROOT
+    python3 -I diff.py --build OUT --m31c ROOT/target/release/m31c --root ROOT [--simd=scalar]
+
+  --simd=scalar builds it on the scalar vector lowering (-DM31_SIMD_SCALAR).
 
 Compare two drivers byte for byte -- stringify(parse(x)) at indent 0/2/4 and
 the error kind -- on generated documents and on files:
@@ -24,6 +26,10 @@ Check one driver against CPython's json as a value oracle:
   levels and an unpaired surrogate escape are syntax errors, and an infinity
   (a float literal past the double range) parses but is `notfinite` on
   stringify. Prints '<N> value mismatches, <M> verdict mismatches'.
+
+--doc runs the --new driver as `jsondrv --doc` (json.Doc instead of
+json.Value); --old is still read as Value. A driver without json.Doc makes
+it print 'json.Doc not available' and exit 2.
 
 --files takes files and directories; a directory is walked for *.json,
 skipping hidden directories and any named 'parsers' (JSONTestSuite keeps
@@ -59,7 +65,7 @@ CHUNK_TIMEOUT = 600
 
 # --- building ------------------------------------------------------------------
 
-def build(out, m31c, root):
+def build(out, m31c, root, simd="simd"):
     """jsondrv.m31 -> C with `m31c`, linked against ROOT's runtime: the bench recipe."""
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     source = out + ".c"
@@ -67,7 +73,8 @@ def build(out, m31c, root):
     arch = subprocess.run(["bash", "-c", '. runtime/arch.sh && printf "%s\\n%s" "$RT_REACTOR_C" "$RT_CTX_ASM"'],
                           cwd=root, check=True, capture_output=True, text=True).stdout.split("\n")
     runtime = os.path.join(root, "runtime")
-    subprocess.run(["cc", "-O2", "-w", "-I", runtime, "-pthread", "-o", out, source,
+    flags = ["-DM31_SIMD_SCALAR"] if simd == "scalar" else []
+    subprocess.run(["cc", "-O2", "-w"] + flags + ["-I", runtime, "-pthread", "-o", out, source,
                     os.path.join(runtime, "rt.c"), os.path.join(runtime, "scheduler.c"),
                     os.path.join(root, arch[0]), os.path.join(root, arch[1])], check=True)
     os.remove(source)
@@ -151,7 +158,7 @@ def run_chunk(driver, chunk, indents, work, label):
     listing = os.path.join(work, label + ".list")
     with open(listing, "w") as handle:
         handle.write("\n".join(chunk) + "\n")
-    command = [driver]
+    command = list(driver)
     for indent in indents:
         command += ["--indent", str(indent)]
     try:
@@ -405,26 +412,39 @@ def main():
     parser.add_argument("--work", help="work directory (default: fresh under $TMPDIR)")
     parser.add_argument("--keep", action="store_true", help="keep the work directory")
     parser.add_argument("--show", type=int, default=20, help="diffs to print")
+    parser.add_argument("--simd", choices=["simd", "scalar"], default="simd",
+                        help="vector lowering for --build")
+    parser.add_argument("--doc", action="store_true", help="drive --new through json.Doc")
     args = parser.parse_args()
 
     if args.build:
         if not args.m31c or not args.root:
             parser.error("--build needs --m31c and --root")
-        build(args.build, args.m31c, args.root)
+        build(args.build, args.m31c, args.root, args.simd)
         return 0
+    if args.simd != "simd":
+        parser.error("--simd applies to --build only")
     if not args.new or (not args.old and not args.oracle):
         parser.error("give --old and --new, or --oracle python and --new")
+    new_driver = [os.path.abspath(args.new)]
+    if args.doc:
+        new_driver.append("--doc")
+        probe = subprocess.run(new_driver, capture_output=True, text=True)
+        if probe.returncode != 0:
+            print("json.Doc not available" if "json.Doc not available" in probe.stderr
+                  else "jsondrv --doc failed: " + probe.stderr.strip())
+            return 2
 
     work = args.work or tempfile.mkdtemp(prefix="jsondiff-")
     os.makedirs(work, exist_ok=True)
     try:
         files = collect(args.files) + generated(work, args.seed, args.n)
         print("%d documents (%d generated, seed %d)" % (len(files), args.n, args.seed))
-        new, deep = drive(os.path.abspath(args.new), files, work, "new")
+        new, deep = drive(new_driver, files, work, "new")
         print("%d records, %d deep documents at indent 0 only" % (len(new), deep))
         failed = 0
         if args.old:
-            old, _ = drive(os.path.abspath(args.old), files, work, "old")
+            old, _ = drive([os.path.abspath(args.old)], files, work, "old")
             byte_diffs, error_diffs = compare(old, new, args.show)
             digest = hashlib.sha256(b"".join(new[key][1] for key in sorted(new))).hexdigest()[:16]
             print("new output sha256 %s" % digest)

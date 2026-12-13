@@ -4,6 +4,9 @@
  *     bench --emit FILE            stringify(parse(FILE)) to stdout
  *     bench --split FILE ITERS     the parse cost split into stages
  *     bench --booklist FILE ITERS  the G6 book-list stages, in microseconds
+ *     bench --doc FILE ITERS       the json.Doc path (open + traversal); until
+ *                                  lib/encoding/json.m31 has parse_doc it
+ *                                  prints `json.Doc not available`, exits 2
  *
  * --bench prints `CHECK nodes ints floatbits strbytes` (the traversal
  * checksum every reference driver prints too) and one
@@ -605,7 +608,7 @@ void booklist(str path, int iters) {
 
 List<str> arguments = os.arguments();
 if (arguments.size() < 3) {
-    trap("usage: bench --bench|--emit|--split|--booklist FILE [ITERS]");
+    trap("usage: bench --bench|--emit|--split|--booklist|--doc FILE [ITERS]");
 }
 str mode = arguments[1];
 str file_path = arguments[2];
@@ -621,6 +624,9 @@ if (mode == "--bench") {
     split(file_path, iterations);
 } else if (mode == "--booklist") {
     booklist(file_path, iterations);
+} else if (mode == "--doc") {
+    io.eprint("json.Doc not available");
+    os.exit(2);
 } else {
     trap("unknown mode " + mode);
 }

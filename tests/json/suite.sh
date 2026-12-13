@@ -6,6 +6,13 @@
 #
 #   bash tests/json/suite.sh          check every case
 #   bash tests/json/suite.sh --pin    rewrite expected_i.txt from this run
+#   bash tests/json/suite.sh --simd=scalar
+#                                     the same, with the driver built on the
+#                                     scalar vector lowering (-DM31_SIMD_SCALAR)
+#   bash tests/json/suite.sh --doc    the same cases through json.Doc
+#                                     (tests/json/jsondrv.m31 --doc); exits 2
+#                                     with 'json.Doc not available' until
+#                                     lib/encoding/json.m31 has parse_doc
 #
 # Every y_ case must be accepted and every n_ case rejected. An i_ case
 # (implementation-defined) may go either way, but its verdict must match the
@@ -18,8 +25,23 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 . ./runtime/arch.sh
 
-pin=0
-[ "${1:-}" = "--pin" ] && pin=1
+pin=0 doc=0 simd=""
+for arg in "$@"; do
+    case $arg in
+        --pin) pin=1 ;;
+        --doc) doc=1 ;;
+        --simd=simd) simd="" ;;
+        --simd=scalar) simd=-DM31_SIMD_SCALAR ;;
+        *)
+            echo "usage: bash tests/json/suite.sh [--pin] [--doc] [--simd=simd|scalar]" >&2
+            exit 2
+            ;;
+    esac
+done
+if [ $doc -eq 1 ] && ! grep -q 'parse_doc' lib/encoding/json.m31; then
+    echo "json.Doc not available"
+    exit 2
+fi
 
 if [ -z "${LANGC:-}" ]; then
     LANGC=./target/debug/m31c
@@ -30,17 +52,35 @@ EXPECTED=tests/json/expected_i.txt
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-"$LANGC" -fmt --check tests/json/suite.m31 || { echo "FAILED: fmt"; exit 1; }
-"$LANGC" -emit-c tests/json/suite.m31 --out "$WORK/suite.c" || { echo "FAILED: emit-c"; exit 1; }
-cc -O2 -I runtime -pthread -o "$WORK/suite" "$WORK/suite.c" \
+# The plain run drives tests/json/suite.m31. --doc drives jsondrv --doc and
+# reads the verdict from its record kind: `ok` and `notfinite` (parsed, but
+# not writable) accept, any other kind rejects.
+DRIVER=tests/json/suite.m31
+[ $doc -eq 1 ] && DRIVER=tests/json/jsondrv.m31
+"$LANGC" -fmt --check "$DRIVER" || { echo "FAILED: fmt"; exit 1; }
+"$LANGC" -emit-c "$DRIVER" --out "$WORK/suite.c" || { echo "FAILED: emit-c"; exit 1; }
+cc -O2 $simd -I runtime -pthread -o "$WORK/suite" "$WORK/suite.c" \
     runtime/rt.c runtime/scheduler.c "$RT_REACTOR_C" "$RT_CTX_ASM" || { echo "FAILED: cc"; exit 1; }
 
 y_total=0 y_ok=0 n_total=0 n_ok=0 i_total=0 i_ok=0 crashes=0 timeouts=0 bad=0
 : >"$WORK/verdicts"
 for path in "$CASES"/*.json; do
     name=$(basename "$path")
-    out=$(WITH_TIMEOUT_NO_DIAG=1 bash runtime/tools/with_timeout.sh 2 "$WORK/suite" "$path" 2>"$WORK/err")
-    rc=$?
+    if [ $doc -eq 1 ]; then
+        WITH_TIMEOUT_NO_DIAG=1 bash runtime/tools/with_timeout.sh 2 "$WORK/suite" --doc "$path" >"$WORK/out" 2>"$WORK/err"
+        rc=$?
+        out=$(head -1 "$WORK/out" | cut -c1-200)
+        if [ $rc -eq 0 ]; then
+            case $(echo "$out" | cut -d' ' -f3) in
+                ok | notfinite) rc=0 ;;
+                syntax | toodeep | utf8) rc=1 ;;
+                *) rc=2 ;;
+            esac
+        fi
+    else
+        out=$(WITH_TIMEOUT_NO_DIAG=1 bash runtime/tools/with_timeout.sh 2 "$WORK/suite" "$path" 2>"$WORK/err")
+        rc=$?
+    fi
     case $rc in
         0) verdict=accept ;;
         1) verdict=reject ;;

@@ -5,7 +5,7 @@ import os;
 /* The differential driver: what `json` makes of a file, in a form a script
  * can compare byte for byte between two builds (tests/json/diff.py).
  *
- *     jsondrv [--indent N]... [--list FILE] [PATH]...
+ *     jsondrv [--doc] [--indent N]... [--list FILE] [PATH]...
  *
  * For every path, in command-line order -- one per argument, and one per
  * line of each `--list` file -- and every indent (just 0 when none is given), the file is
@@ -19,7 +19,11 @@ import os;
  * is none: `syntax`, `notfinite` or `toodeep` (the `json.Error` variant),
  * `utf8` (the file is not UTF-8) or `io` (it could not be read). Only `ok`
  * has a payload. The size is in bytes, so a payload may hold any byte,
- * newlines included. The exit status is 0 unless the command line is wrong. */
+ * newlines included. The exit status is 0 unless the command line is wrong.
+ *
+ * `--doc` reads each file through json.Doc instead of json.Value. Until
+ * lib/encoding/json.m31 has `parse_doc` it prints `json.Doc not available`
+ * and exits 2, which tests/json/diff.py and suite.sh pass on as a skip. */
 
 void emit(io.File out, int indent, str kind, str payload, str path) {
     bytes body = payload.to_bytes();
@@ -100,7 +104,7 @@ void run(io.File out, str path, List<int> indents) {
 
 void usage(str why) {
     io.eprint("jsondrv: " + why);
-    io.eprint("usage: jsondrv [--indent N]... [--list FILE] [PATH]...");
+    io.eprint("usage: jsondrv [--doc] [--indent N]... [--list FILE] [PATH]...");
     os.exit(2);
 }
 
@@ -110,6 +114,10 @@ List<str> paths = [];
 int next = 1;
 while (next < argv.size()) {
     str arg = argv[next];
+    if (arg == "--doc") {
+        io.eprint("json.Doc not available");
+        os.exit(2);
+    }
     if (arg == "--indent" || arg == "--list") {
         if (next + 1 >= argv.size()) {
             usage(arg + " needs a value");

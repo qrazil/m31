@@ -5,6 +5,7 @@
     python3 -I bench/json/run.py --scratch S --verify         # outputs agree by value
     python3 -I bench/json/run.py --scratch S --out S/results/x.json [--libs all]
             [--files twitter,...] [--reps 7] [--pin 2] [--m31-root ROOT]
+            [--variant simd|scalar] [--m31-env K=V]...
 
 S is the scratch directory: corpus/ holds the documents, refs/bin/ the
 reference drivers (bench/json/refs/build.sh S/refs), base/ the m31 tree at
@@ -12,6 +13,11 @@ the pre-change commit and base/jsondrv its differential driver
 (tests/json/diff.py). --m31-root picks the m31 tree whose
 target/release/m31c and runtime/ build bench/json/bench.m31 (default
 S/base). Every driver speaks the protocol in refs/common.h.
+
+--variant picks how bench.m31 is built: simd (the default build) or scalar
+(cc gets -DM31_SIMD_SCALAR, as build.sh --simd=scalar). --m31-env K=V sets an
+environment variable for every m31 process (for example M31_SIMD=off). Both
+are recorded in meta, and table.py labels the m31 column with the variant.
 
 A timed run refuses to start, and pauses between measurements, unless the
 host is idle (see idle_reasons); --wait-idle bounds how long it waits. Each
@@ -27,6 +33,7 @@ REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 FILES = ["twitter", "canada", "citm_catalog", "catalog", "booklist"]
 LIBS = ["m31", "simdjson", "simdjson-od", "yyjson", "rapidjson", "serde_json", "sonic-rs"]
 OPS = ["utf8", "parse_str", "parse", "traverse", "parse_traverse", "stringify"]
+VARIANTS = {"simd": [], "scalar": ["-DM31_SIMD_SCALAR"]}
 RENDERERS = ["gen_views", "comfy_gen"]
 G6_PORTS = range(5097, 5100)
 
@@ -94,7 +101,7 @@ def idle_gate(a):
 
 # ---- drivers ------------------------------------------------------------------
 
-def build_m31(root, work):
+def build_m31(root, work, variant):
     m31c = os.path.join(root, "target", "release", "m31c")
     rt = os.path.join(root, "runtime")
     c_file = os.path.join(work, "bench.c")
@@ -104,7 +111,7 @@ def build_m31(root, work):
     if r.returncode:
         sys.exit("m31c failed:\n" + r.stdout + r.stderr)
     ctx = "ctx_switch_aarch64.S" if platform.machine() in ("aarch64", "arm64") else "ctx_switch_x86_64.S"
-    r = subprocess.run([os.environ.get("CC", "cc"), "-O2", "-pthread", "-I", rt, "-o", out, c_file,
+    r = subprocess.run([os.environ.get("CC", "cc"), "-O2", "-pthread"] + VARIANTS[variant] + ["-I", rt, "-o", out, c_file,
                         os.path.join(rt, "rt.c"), os.path.join(rt, "scheduler.c"),
                         os.path.join(rt, "reactor_epoll.c"), os.path.join(rt, ctx)],
                        capture_output=True, text=True)
@@ -128,6 +135,16 @@ def commands(lib, bins):
     }[lib]
 
 
+M31_ENV = {}  # --m31-env: extra environment for every m31 process
+
+
+def env_for(argv):
+    """The environment for a driver process: --m31-env applies to m31 only."""
+    if M31_ENV and os.path.basename(argv[0]) == "bench_m31":
+        return dict(os.environ, **M31_ENV)
+    return None
+
+
 def prefix(pin):
     p = []
     if pin is not None and shutil.which("taskset"):
@@ -137,7 +154,7 @@ def prefix(pin):
 
 def run_bench(argv, path, iters, pin):
     cmd = prefix(pin) + argv + [path, str(iters)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env_for(argv))
     if r.returncode:
         sys.exit("driver failed: %s\n%s%s" % (" ".join(cmd), r.stdout[-400:], r.stderr[-800:]))
     check, res = None, {}
@@ -194,7 +211,7 @@ def do_verify(a, libs, files, bins):
             emit = commands(lib, bins)[1]
             if emit is None:
                 continue
-            r = subprocess.run(emit + [path], capture_output=True)
+            r = subprocess.run(emit + [path], capture_output=True, env=env_for(emit))
             ok = r.returncode == 0 and canonical(r.stdout.decode()) == want
             bad += not ok
             print("%-14s %-12s %s" % (name, lib, "same value" if ok else "DIFFERS"))
@@ -248,7 +265,7 @@ def do_bench(a, libs, files, bins, versions):
         if bl:
             booklist = m31_booklist(bins["m31"], bl, a.split_iters, a.pin)
     loads.append(os.getloadavg()[0])
-    meta = {"tag": a.tag, "date": time.strftime("%Y-%m-%d %H:%M:%S"), "cpu": cpu_model(),
+    meta = {"tag": a.tag, "variant": a.variant, "m31_env": M31_ENV, "date": time.strftime("%Y-%m-%d %H:%M:%S"), "cpu": cpu_model(),
             "governor": governor(a.pin), "taskset_core": a.pin, "os": platform.platform(),
             "reps": a.reps, "budget_s": a.budget, "load1": loads, "versions": versions,
             "idle_gate": {"max_load": a.max_load, "min_mem_gib": a.min_mem, "renders": RENDERERS,
@@ -258,7 +275,8 @@ def do_bench(a, libs, files, bins, versions):
 
 
 def m31_split(binary, path, iters, pin):
-    r = subprocess.run(prefix(pin) + [binary, "--split", path, str(iters)], capture_output=True, text=True)
+    r = subprocess.run(prefix(pin) + [binary, "--split", path, str(iters)], capture_output=True, text=True,
+                       env=env_for([binary]))
     if r.returncode:
         sys.exit("split failed for %s:\n%s" % (path, r.stderr[-800:]))
     out = {}
@@ -273,7 +291,7 @@ def m31_split(binary, path, iters, pin):
 
 def m31_booklist(binary, path, iters, pin):
     r = subprocess.run(prefix(pin) + [binary, "--booklist", path, str(max(iters, 50))],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=env_for([binary]))
     if r.returncode:
         sys.exit("booklist failed:\n" + r.stderr[-800:])
     return {f[1]: int(f[2]) for f in (l.split() for l in r.stdout.splitlines()) if f[0] == "STAGE"}
@@ -313,6 +331,10 @@ def main():
     ap.add_argument("--max-load", type=float, default=3.0)
     ap.add_argument("--min-mem", type=float, default=3.0, help="GiB MemAvailable")
     ap.add_argument("--wait-idle", type=int, default=600, help="seconds to wait for the idle gate")
+    ap.add_argument("--variant", choices=sorted(VARIANTS), default="simd",
+                    help="how bench.m31 is built (scalar: -DM31_SIMD_SCALAR)")
+    ap.add_argument("--m31-env", action="append", default=[], metavar="K=V",
+                    help="environment variable for every m31 process (repeatable)")
     ap.add_argument("--tag", default="run")
     ap.add_argument("--out", help="write the results JSON here")
     ap.add_argument("--check", action="store_true", help="only compare checksums across drivers")
@@ -320,6 +342,11 @@ def main():
     a = ap.parse_args()
     if not a.scratch:
         sys.exit("--scratch (or M31_JSON_SCRATCH) is required")
+    for kv in a.m31_env:
+        k, eq, v = kv.partition("=")
+        if not eq or not k:
+            sys.exit("--m31-env wants K=V, got %r" % kv)
+        M31_ENV[k] = v
     s = os.path.abspath(a.scratch)
     root = os.path.abspath(a.m31_root or os.path.join(s, "base"))
     a.oracle = a.oracle or os.path.join(s, "base", "jsondrv")
@@ -339,12 +366,14 @@ def main():
     try:
         versions = {}
         if "m31" in libs:
-            bins["m31"], ver = build_m31(root, work)
+            bins["m31"], ver = build_m31(root, work, a.variant)
             rev = a.m31_rev
             if not rev and os.path.exists(os.path.join(root, ".git")):
                 rev = subprocess.run(["git", "-C", root, "rev-parse", "--short", "HEAD"],
                                      capture_output=True, text=True).stdout.strip()
-            versions["m31"] = "%s (%s) %s" % (ver, rev or "unknown rev", root)
+            versions["m31"] = "%s (%s) %s, variant %s%s" % (
+                ver, rev or "unknown rev", root, a.variant,
+                "".join(" %s=%s" % kv for kv in sorted(M31_ENV.items())))
         try:
             versions["refs"] = open(os.path.join(s, "refs", "versions.txt")).read().strip().splitlines()
         except OSError:

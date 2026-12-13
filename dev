@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# One entry point for the repeatable jobs in this tree. `./dev help` lists them.
+#
+# Every verb runs as
+#     env TMPDIR=$DEV_TMPDIR flock $M31_BUILD_LOCK heavy --mem <cap> -- <command>
+# so that jobs writing this tree's shared outputs (target/, the corpus work
+# dirs) never overlap, only one heavy job runs on the host at a time under a
+# memory cap, and temporary files land on disk instead of a RAM /tmp.
+#
+#   M31_BUILD_LOCK   lock file (default: target/.build.lock in this tree)
+#   DEV_TMPDIR       TMPDIR for the job (default: target/tmp in this tree)
+#   HEAVY            the heavy runner (default: ~/mine/ai-kit/toolkit/bin/heavy;
+#                    when missing the job runs under the lock alone)
+#   M31_JSON_SCRATCH scratch dir for json-bench (corpus/, refs/, base/)
+#   M31_NEO_READER   neo_reader checkout for g6 (tests/perf/rounds.py)
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")" && pwd)
+cd "$ROOT"
+
+LOCK=${M31_BUILD_LOCK:-$ROOT/target/.build.lock}
+TMP=${DEV_TMPDIR:-$ROOT/target/tmp}
+HEAVY=${HEAVY:-$HOME/mine/ai-kit/toolkit/bin/heavy}
+
+help() {
+    cat <<'EOF'
+usage: ./dev <verb> [args...]
+
+  build                cargo build, debug and release (m31c)
+  gates                full gates.sh (RUST_TEST_THREADS=1)
+  gates-quick          gates.sh --quick (no corpus)
+  corpus               the differential corpus (scripts/run.sh)
+  json-suite [ARGS]    JSONTestSuite conformance: tests/json/suite.sh
+                       [--simd=scalar] [--doc] [--pin]
+  json-diff ARGS       byte differential / value oracle: tests/json/diff.py
+                       (--build OUT --m31c C --root R [--simd=scalar],
+                        --old A --new B [--doc], --oracle python --new B)
+  json-bench ARGS      JSON benchmark: bench/json/run.py --scratch $M31_JSON_SCRATCH
+                       [--check|--verify] [--variant simd|scalar] [--m31-env K=V]
+                       then: python3 -I bench/json/table.py [--bars] RESULTS
+  simd-equiv [ARGS]    vector-op equivalence across lowerings: tests/simd/equiv.sh
+  g6 ARGS              neo_reader book-list rounds: $M31_NEO_READER/tests/perf/rounds.py
+  help                 this list
+
+Each verb runs under flock $M31_BUILD_LOCK (default target/.build.lock) and
+heavy --mem 2G (builds, gates, json-bench) or 1G (tests), with
+TMPDIR=$DEV_TMPDIR (default target/tmp). See TOOLS.md.
+EOF
+}
+
+# heavy_run CAP COMMAND...: the lock, the heavy runner and TMPDIR around COMMAND.
+heavy_run() {
+    local cap=$1
+    shift
+    mkdir -p "$TMP" "$(dirname "$LOCK")"
+    if [ -x "$HEAVY" ]; then
+        exec env TMPDIR="$TMP" flock "$LOCK" "$HEAVY" --mem "$cap" -- "$@"
+    fi
+    echo "dev: no heavy runner at $HEAVY; running under the lock only" >&2
+    exec env TMPDIR="$TMP" flock "$LOCK" "$@"
+}
+
+verb=${1:-help}
+[ $# -gt 0 ] && shift
+case $verb in
+    help | -h | --help) help ;;
+    build) heavy_run 2G bash -c 'cargo build && cargo build --release' ;;
+    gates) heavy_run 2G env RUST_TEST_THREADS=1 bash gates.sh "$@" ;;
+    gates-quick) heavy_run 2G env RUST_TEST_THREADS=1 bash gates.sh --quick ;;
+    corpus) heavy_run 1G bash scripts/run.sh "$@" ;;
+    json-suite) heavy_run 1G bash tests/json/suite.sh "$@" ;;
+    json-diff) heavy_run 1G python3 -I tests/json/diff.py "$@" ;;
+    json-bench)
+        : "${M31_JSON_SCRATCH:?json-bench needs M31_JSON_SCRATCH (corpus/, refs/, base/)}"
+        heavy_run 2G python3 -I bench/json/run.py --scratch "$M31_JSON_SCRATCH" "$@"
+        ;;
+    simd-equiv)
+        if [ ! -f tests/simd/equiv.sh ]; then
+            echo "dev: tests/simd/equiv.sh does not exist yet" >&2
+            exit 2
+        fi
+        heavy_run 1G bash tests/simd/equiv.sh "$@"
+        ;;
+    g6)
+        : "${M31_NEO_READER:?g6 needs M31_NEO_READER (a neo_reader checkout)}"
+        heavy_run 1G python3 -I "$M31_NEO_READER/tests/perf/rounds.py" "$@"
+        ;;
+    *)
+        echo "dev: unknown verb '$verb'" >&2
+        help >&2
+        exit 2
+        ;;
+esac

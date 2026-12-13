@@ -11,7 +11,8 @@ sonic-rs on the same documents, with the same protocol in every driver.
 | `refs/rust/src/main.rs`, `refs/rust/Cargo.toml.in` | serde_json and sonic-rs in one binary (`rustjson serde|sonic ...`) |
 | `refs/build.sh REFS` | fetches the pinned sources into `REFS/src` and builds `REFS/bin/*` |
 | `run.py` | builds `bench.m31`, runs everything, writes the results JSON and prints the tables |
-| `table.py results.json` | the markdown tables from a results JSON |
+| `table.py results.json...` | the markdown tables; several files give one `m31-<variant>` column each |
+| `table.py --bars results.json` | PASS/FAIL per definition-of-done bar and file (see its docstring) |
 | `results/baseline.md` | the tables of the pre-change (145cf9b) baseline run |
 
 ## Protocol
@@ -52,6 +53,13 @@ pre-change commit with `target/release/m31c`, and `S/base/jsondrv` from
     ~/mine/ai-kit/toolkit/bin/heavy --mem 2G -- python3 -I bench/json/run.py --scratch S \
         --m31-rev 145cf9b --reps 7 --pin 2 --out S/results/baseline.json
     python3 -I bench/json/table.py S/results/baseline.json
+
+`./dev json-bench ARGS` runs run.py with the lock, the heavy runner and
+TMPDIR set (TOOLS.md). `--variant scalar` builds bench.m31 on the scalar
+vector lowering (`-DM31_SIMD_SCALAR`), `--m31-env K=V` sets an environment
+variable for the m31 processes; both are recorded in the results meta.
+`bench.m31 --doc` is a stub that exits 2 with `json.Doc not available` until
+json.Doc exists.
 
 `--m31-root ROOT` benchmarks another m31 tree (its `target/release/m31c` and
 `runtime/`). A timed run refuses to start, and waits between reps, unless the

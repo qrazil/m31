@@ -53,6 +53,20 @@ run() {
     fi
 }
 
+# A gate known to fail until a planned change lands. Prints XFAIL while it
+# fails (not counted, never the word the rule above greps for) and XPASS once
+# it passes: then turn it into a `run` line so it can never regress.
+xfail() {
+    local name=$1
+    shift
+    printf '%-28s' "$name"
+    if bash runtime/tools/with_timeout.sh "${GATE_LIMIT:-3600}" "$@" >/dev/null 2>&1; then
+        printf '\033[33mXPASS\033[0m (make it a hard gate)\n'
+    else
+        printf '\033[33mXFAIL\033[0m\n'
+    fi
+}
+
 run "cargo build"              cargo build
 run "cargo test"               cargo test
 run "cargo clippy -D warnings" cargo clippy --all-targets -- -D warnings
@@ -253,6 +267,11 @@ run "channels are freed" bash tests/chan/test_chan_churn.sh
 # every y_ accepted, every n_ rejected, i_ verdicts as pinned in
 # tests/json/expected_i.txt, nothing crashing or past 2 s.
 run "json conformance" bash tests/json/suite.sh
+# encoding.json is to be pure m31 (docs/simd-decision.md): no C helper for
+# it in the runtime, the library or the compiler. Expected to fail until the
+# R6 helpers are deleted; then this becomes a hard `run` gate.
+xfail "no C json helpers" bash -c '
+    ! grep -rnE "rt_json_|__json_join|__json_record" runtime lib src'
 
 # The formatter must not change what a program means, and must reach a fixed
 # point. Both are checked against every corpus program rather than asserted:
