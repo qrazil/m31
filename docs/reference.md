@@ -78,6 +78,8 @@ a compile error.
     in       int       interface match     pub       return    spawn
     static   str       this      true      type      void      while
 
+`simd8x16` is a keyword as well, in preview (§3.11).
+
 Keywords are reserved: none may be used as an identifier. `Array`, `Chan`,
 `List` and `Map` are not keywords — they are predeclared type names, and are
 reserved only in the sense that nothing may shadow a type name (§4.1).
@@ -369,6 +371,7 @@ wrapped identity was decided against.
 
 `int` is a 64-bit signed integer. `float` is an IEEE 754 double. `bool` is
 `true` or `false`. None is a reference; all are copied by assignment.
+`simd8x16` (§3.11) is a value type too, with rules of its own.
 
 **There is no implicit conversion, in either direction.** `1.5 + 2` is an
 error, not a widening — convert explicitly with `float(n)` or `int(x)`.
@@ -1192,6 +1195,60 @@ Text built from values at run time is built from code points with
 `str.from_chars(xs)` (§6.5), or from octets by pushing them into a `bytes`
 and decoding once with `utf8()`. A `\uXXXX` from a wire format is the first:
 one code point, `str.from_chars([cp])`.
+
+### 3.11 `simd8x16` (preview)
+
+**Preview: the names and rules below may change before 1.0.** The decision,
+the lowerings and the measurements are in `docs/simd-decision.md`.
+
+Sixteen lanes of one octet each, lane 0 first: the vector the compiler lowers
+to one SSE2 or NEON register, or to two 64-bit words where there is neither.
+It is a builtin like `bytes`: lowercase, a type keyword, no type argument.
+Unlike `bytes` it is a **value type**, copied by assignment like an `int`.
+
+```c
+// Bit i is set when byte at + i of text is a double quote.
+int quote_bits(str text, int at) {
+    const simd8x16 block = simd8x16.load(text, at);
+    return block.equal(simd8x16.splat('"')).mask();
+}
+```
+
+| | |
+|---|---|
+| `simd8x16.load(data, at)` | lanes `data[at] .. data[at + 15]` of a `str` (its UTF-8 octets) or a `bytes`; **traps** unless `0 <= at` and `at + 16 <= size` |
+| `simd8x16.load_padded(data, at, fill)` | lane `i` is `data[at + i]` while that exists, else `fill`; never reads past the end; **traps** unless `0 <= at <= size` and `fill` is 0..255 |
+| `simd8x16.splat(value)` | every lane `value`; **traps** outside 0..255 |
+| `v.lane(index)` | lane `index` as an `int` 0..255; **traps** outside 0..15 |
+| `a.equal(b)` | per lane: 255 where equal, else 0 |
+| `a.less_than(b)` | per lane: 255 where `a`'s lane is below `b`'s, compared **unsigned** (0..255), else 0 |
+| `a.and(b)`, `a.or(b)`, `a.xor(b)` | per lane, bitwise |
+| `a.and_not(b)` | per lane `a & ~b` |
+| `v.not()` | per lane `~v`, within the octet |
+| `v.mask()` | an `int` 0..65535: bit `i` is the top bit of lane `i`; bits 16..63 are 0 |
+
+**A lane is an `int` from 0 to 255**, the rule §3.10 gives a byte, and the
+same trap guards it: a lane value outside the range traps rather than
+truncating, and a constant outside it is a compile error. There is still no
+byte type (§9).
+
+**Methods, never operators.** `==`, `<`, `+`, `&` and the rest are refused on
+a `simd8x16`, naming the method. There is no literal and no conversion to or
+from any other type, in either direction. `print(v)` and `str(v)` are refused,
+naming `lane()` and `mask()`, for the reason §3.10 refuses them on `bytes`.
+
+**Locals, parameters and return values only.** A `simd8x16` may not be a
+field, an element of a collection, a type argument, a module constant, a
+lambda capture or a `spawn` argument; each is a compile error naming this
+rule. A `const` local of one is legal and changes nothing, since there is
+nothing to freeze.
+
+`int`'s `count_ones()`, `trailing_zeros()` and `leading_zeros()` (§6.5a)
+turn a `mask()` into positions.
+
+The lowering is chosen when the emitted C is compiled: SSE2 on x86-64, NEON
+on aarch64, 64-bit words on every other target and under `--simd=scalar`.
+Every lowering gives the same lanes and the same `mask()`.
 
 ---
 
@@ -2279,6 +2336,8 @@ the language (`lib/__text.m31`); the rest of this table is the runtime.
 | `a.wrapping_add(b)`, `a.wrapping_sub(b)`, `a.wrapping_mul(b)` | `int`: two's-complement, modulo 2^64; never trap |
 | `f.to_bits()` | `float` → `int`: the IEEE-754 bit pattern |
 | `float.from_bits(n)` | `int` → `float`: the inverse, every pattern accepted |
+| `n.count_ones()` | `int`: the number of set bits in the 64-bit pattern; `(-1).count_ones()` is 64 |
+| `n.trailing_zeros()`, `n.leading_zeros()` | `int`: zero bits below the lowest set bit, and above the highest; **64 for 0**; never trap |
 
 These are here because the language cannot write them itself — the operators
 trap by design, and no arithmetic reaches a float's bits. Everything else a
@@ -2292,6 +2351,13 @@ exist for hashes and PRNGs:
 int h = 0xcbf29ce484222325;                 // FNV-1a's offset basis (§1.5)
 h = (h ^ s.byte_at(i)).wrapping_mul(0x100000001b3);
 ```
+
+The bit-counting methods (preview, `docs/simd-decision.md`) read the same
+64-bit pattern the bit operators act on, so `INT_MIN.trailing_zeros()` is 63
+and `(1 << 62).leading_zeros()` is 1. They are here for the reason the wrapping
+methods are: a loop over 64 bits gives the same answer, but at the cost a
+`simd8x16` `mask()` (§3.11) exists to avoid. Each is one instruction on the
+targets that have one, and 0 is defined instead of undefined as in C.
 
 `to_bits` and `from_bits` are a reinterpretation, not a conversion:
 `1.0.to_bits()` is `4607182418800017408` (`0x3FF0000000000000`), `-0.0`
@@ -2730,7 +2796,9 @@ Stated so the absence is a decision and not an oversight:
   - shadowing — see §4.1
   - **null** — every declaration initialises, and absence is `Option<T>`
   - type aliases — see §3.6
-  - unsigned and sized integer types
+  - unsigned and sized integer types. A `simd8x16` lane (§3.11) is not one:
+    it is read and written as an `int` checked against 0..255, the way a
+    `bytes` element is
   - `switch`, ternary `?:`, three-clause `for`, labelled break. Counting is
     `for (int i in 0 .. n)` (§5.5); `for (int i = 0; ..)` is diagnosed by
     name rather than reported as a surprising `=`
