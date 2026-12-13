@@ -1,0 +1,46 @@
+/* One JSONTestSuite case through `json.parse`: the driver of
+ * tests/json/suite.sh.
+ *
+ *   ./suite FILE
+ *
+ * FILE is read as octets, decoded as UTF-8 with `bytes.utf8()` (strict, so
+ * invalid UTF-8 and encoded surrogates are refused there), and parsed. Prints
+ * `accept`, `reject utf8` or `reject syntax` and exits 0 on accept, 1 on
+ * either reject, and 2 when FILE cannot be read. Any other ending -- a trap,
+ * a signal, a timeout -- is a crash to the suite. */
+
+import encoding.json;
+import io;
+import os;
+
+List<str> argv = os.arguments();
+if (argv.size() != 2) {
+    io.eprint("usage: suite FILE\n");
+    os.exit(2);
+}
+match (io.read_bytes(argv[1])) {
+    case Ok(bytes data): {
+        match (data.utf8()) {
+            case Some(str text): {
+                match (json.parse(text)) {
+                    case Ok(json.Value document): {
+                        print("accept");
+                        os.exit(0);
+                    }
+                    case Err(json.Error failure): {
+                        print("reject syntax");
+                        os.exit(1);
+                    }
+                }
+            }
+            case None: {
+                print("reject utf8");
+                os.exit(1);
+            }
+        }
+    }
+    case Err(io.Error failure): {
+        io.eprint("cannot read " + argv[1] + ": " + failure.to_str() + "\n");
+        os.exit(2);
+    }
+}
