@@ -38,8 +38,9 @@
  *     last ran an unparked green thread, and a hand-off made by a green
  *     thread on a carrier (unparking another one) keeps the wake on that
  *     carrier, which draws the work as soon as the green thread switches
- *     out (scheduler.c, "Wake policy"; docs/concurrency.md, "Wake
- *     policy"). An idle carrier re-reads the queue after publishing its
+ *     out -- unless that green thread was seen to keep running after its
+ *     hand-offs, which then wake a carrier at once (scheduler.c, "Wake
+ *     policy"; docs/concurrency.md, "Wake policy"). An idle carrier re-reads the queue after publishing its
  *     idleness, so no push is left with every carrier asleep; the 100 ms
  *     timeout on the semaphore wait is a fallback only.
  *   - `LANG_FUEL_SIZE` (default 4) and `LANG_GLOBAL_QUEUE_CAP` (default 64,

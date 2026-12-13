@@ -512,7 +512,18 @@ main OS thread polled for program end every 1 ms (about 2 per request).
   before the switch wakes a carrier normally. After its draw, a carrier
   wakes one more if it left work in the queue. A green thread that keeps
   running after a hand-off is covered by the monitor thread, which wakes
-  a carrier for any wake kept longer than 1 ms.
+  a carrier for any wake kept longer than 1 ms (`RT_KEPT_WAKE_MAX_NS`):
+  kept work starts within 1 ms plus one monitor poll (5 ms in compiled
+  programs).
+- **Only green threads that park after a hand-off keep it.** Keeping pays
+  for request/reply, where the unparker waits on the answer at once. A
+  pipeline stage that sends and goes on computing would hold its consumer
+  back until it parks and turn two parallel stages into one. At every
+  switch-out the carrier measures how long the green thread ran after its
+  last hand-off; past 50 µs (`RT_HANDOFF_PARK_NS`) its hand-offs wake a
+  carrier at once, until a later dispatch shows it parking promptly after
+  a hand-off again. A green thread pays the kept-wake delay at most once
+  before it is reclassified.
 - **A wake from outside a carrier prefers the warm carrier.** The
   reactor, a timer or an ordinary OS thread unparking a green thread
   wakes that green thread's last carrier if it is idle, then falls back
@@ -525,7 +536,9 @@ main OS thread polled for program end every 1 ms (about 2 per request).
   to sleep sets its idle flag, increments an idle count (seq_cst) and
   then re-reads the queue; a notifier pushes, fences (seq_cst) and reads
   the count. One of the two always sees the other, so a push is never
-  left with every carrier asleep. That replaced an experimental one-way
+  left with every carrier asleep. A carrier leaves the idle set only when
+  a notifier claims it or it draws work: a fallback wake-up that finds
+  nothing leaves it counted as idle, as it was before this policy. That replaced an experimental one-way
   `maybe_idle` hint whose clearing store could race a carrier going idle,
   and it let the idle fallback go from 5 ms to 100 ms.
 - **Program end is signalled, not polled.** `rt_run_program` waits in
@@ -542,11 +555,13 @@ round, idle-gated; JSON in `.scratch/json/results/`):
 | server | rounds | m31 p50 median | p50 max/min | voluntary ctxsw/req | CPU ms/req | Rust p50 median | m31 p50 < Rust |
 |---|---|---|---|---|---|---|---|
 | 145cf9b (g6-b145) | 10 | 5.05 | 1.88 | 20.78 | 4.62 | 3.07 | 1/10 |
-| this policy (g6-j14a) | 20 | 2.29 | 1.14 | 3.72 | 2.10 | 3.03 | 20/20 |
-| this policy, repeat (g6-j14b) | 20 | 2.33 | 1.18 | 3.72 | 2.10 | 3.04 | 20/20 |
+| first version, kept for every green thread (g6-j14a) | 20 | 2.29 | 1.14 | 3.72 | 2.10 | 3.03 | 20/20 |
+| same, repeat (g6-j14b) | 20 | 2.33 | 1.18 | 3.72 | 2.10 | 3.04 | 20/20 |
+| this policy (g6-fix-a) | 20 | 2.18 | 1.11 | 3.68 | 2.0 | 2.98 | 20/20 |
+| this policy, repeat (g6-fix-b) | 20 | 2.22 | 1.14 | 3.69 | 2.0 | 2.98 | 20/20 |
 
-In g6-j14a, m31's p95 is also under Rust's in 20/20 rounds, and its
-median p50 is 0.76x Rust's. That matches the 2-carrier workaround from
+In g6-fix-a, m31's p95 is also under Rust's in 20/20 rounds (20/20 in
+g6-fix-b too), and its median p50 is 0.73x Rust's (0.74x in g6-fix-b). That matches the 2-carrier workaround from
 1979e79 (2.13-2.20 ms) with all 12 carriers available. Of the 3.7
 voluntary switches per request that remain, about 2 are the reactor
 thread's own epoll wake-ups and 0.4 the monitor's 5 ms poll.
@@ -555,13 +570,47 @@ The same binaries under concurrency and with no green threads at all, 7
 runs each, alternating order:
 
 - neo_reader `tests/perf/bench.sh bench`, 16 clients for 15 s over CBZ and
-  PDF pages, fresh page cache each run: median 3193 req/s against 3005
-  (+6%), 0 errors on both; first PDF page (a cold render) 38.5 ms
-  against 48.2 ms. The client's own p50/p95 are bimodal from run to run
+  PDF pages, fresh page cache each run: median 3256 req/s against 3077
+  (+6%), 0 errors on both; first PDF page (a cold render) 19.0 ms
+  against 30.2 ms. (The first version: 3193 against 3005, 38.5 ms
+  against 48.2 ms.) The client's own p50/p95 are bimodal from run to run
   on both sides (its 16 Python threads, not the server: by Little's law
-  the mean is about 5 ms either way) and are not compared.
+  the mean is about 5 ms either way) and are not compared. A client
+  with one process per connection (no shared interpreter lock; keep-alive
+  GETs over the same pages, cache warm, 10 s per run) does compare them,
+  medians against 145cf9b:
+
+  | clients | runs | req/s | p50 ms | p99 ms | errors |
+  |---|---|---|---|---|---|
+  | 1 | 3 | 2280 vs 2026 | 0.42 vs 0.47 | 0.78 vs 0.78 | 0 |
+  | 16 | 9 | 7428 vs 7381 | 1.99 vs 2.03 | 4.88 vs 4.79 | 0 |
+  | 64 | 3 | 7806 vs 7827 | 7.81 vs 7.79 | 15.76 vs 15.68 | 0 |
 - `bench/trees` and the `bench/valenum` programs, linked against each
   runtime from one emitted C file: every median within -4% to +0.1%.
+
+A version that kept the wake for every green thread, whether it parked
+after the hand-off or not, made a two-stage CPU pipeline slower: the
+producer sends and goes on computing, so the consumer waited for the
+producer's next park instead of running beside it. Small m31 programs
+(a producer and a consumer over a `Chan<int>`, each item `work(k, iters)`
+on both sides; a client and server doing 100 000 request/reply round
+trips over two `Chan<int>(1)`), each emitted once and linked against each
+runtime, 7 runs, median wall time relative to 145cf9b:
+
+| program | kept for every green thread | parkers only (this policy) |
+|---|---|---|
+| pipeline, `Chan(1)`, 2000 items x 100k iterations | 1.106 | 1.000 |
+| pipeline, `Chan(1)`, 8000 items x 20k iterations | 1.273 | 0.994 |
+| pipeline, `Chan(8)`, 2000 items x 100k iterations | 1.000 | 1.000 |
+| request/reply, 100 000 round trips | 0.746 | 0.745 |
+| `bench/trees`, `bench/valenum` (6 programs) | 0.968-1.002 | 0.961-1.023 |
+
+The pipeline stage pays the kept-wake delay once, on its first hand-off,
+and is then reclassified (phase3_test.c, `test_handoff_learns_runner`:
+20 ms for the first hand-off, then 0.01-0.09 ms). A green thread that
+hands off and then computes for 50 ms has the other side started on
+another carrier after about 4 ms (`test_kept_wake_bound`: 1 ms
+`RT_KEPT_WAKE_MAX_NS` plus the 5 ms monitor poll at most).
 
 A first version kept the wake for every hand-off, even with other work
 queued. The book list was the same, but under 16 clients the kept wakes

@@ -567,6 +567,13 @@ typedef struct rt_carrier {
      * the green thread switches out, or by the monitor when it has waited
      * too long. */
     _Atomic uint64_t kept_wake_ns;
+
+    /* When the green thread running here last unparked another one
+     * (CLOCK_MONOTONIC ns), kept or not; 0 if it has not this dispatch.
+     * Read and reset by carrier_dispatch at switch-out to learn whether
+     * that green thread parks right after its hand-offs (see "Wake policy"
+     * at notify_new_work). Only this carrier's own OS thread touches it. */
+    uint64_t handoff_ns;
 } rt_carrier_t;
 
 /* ========================================================================
@@ -766,15 +773,16 @@ struct rt_scheduler {
 
     /* How many carriers have their idle flag set: incremented by a carrier
      * as it goes to sleep, decremented by whoever claims it back (a
-     * notifier's CAS, or the carrier itself on waking). It changes only on
-     * sleep and wake, never per dispatch, so the RMW costs nothing next to
-     * the futex wait it sits beside. notify_new_work reads it after a
-     * seq_cst fence and returns at once when it is 0, which is most pushes
-     * under load. With carrier_main's re-check of the queue after the
-     * increment, it is exact enough that no push is ever left with every
-     * carrier asleep (see "Wake policy" at notify_new_work). It replaces
-     * a one-way `maybe_idle` hint whose clearing store could race a
-     * carrier going idle and leave work to the periodic timeout. */
+     * notifier's CAS, or the carrier itself when it draws work while still
+     * flagged). It changes only around sleeps, never per dispatch, so the
+     * RMW costs nothing next to the futex wait it sits beside.
+     * notify_new_work reads it after a seq_cst fence and returns at once
+     * when it is 0, which is most pushes under load. With carrier_main's
+     * re-check of the queue after the increment, it is exact enough that
+     * no push is ever left with every carrier asleep (see "Wake policy" at
+     * notify_new_work). It replaces a one-way `maybe_idle` hint whose
+     * clearing store could race a carrier going idle and leave work to the
+     * periodic timeout. */
     _Atomic uint32_t n_idle;
 
     /* rt_sched_wait_quiescent's wait: signalled when a completion makes
@@ -894,6 +902,15 @@ struct rt_green {
      * release CAS orders after this write. A wake prefers this carrier
      * (warm caches, one core per request chain). */
     uint32_t         last_carrier;
+
+    /* True once this green thread was seen to keep running for longer
+     * than RT_HANDOFF_PARK_NS after its last hand-off of a dispatch (a
+     * pipeline stage that sends and goes on computing). Its hand-offs then
+     * wake a carrier at once instead of keeping the wake, until a dispatch
+     * shows it parking right after a hand-off again. Written by the
+     * carrier that dispatched it, at switch-out; read by that carrier's
+     * thread while it runs; the queue lock orders both across carriers. */
+    bool             handoff_runs;
 };
 
 #define RT_NO_CARRIER UINT32_MAX
@@ -960,20 +977,33 @@ static bool rt_sched_in_green_thread(void) {
  *     behind (or if it could not draw because its local buffer was not
  *     empty). A green thread that keeps running instead is covered by the
  *     monitor (monitor_main), which wakes a carrier for any kept wake
- *     older than RT_KEPT_WAKE_MAX_NS, and by the idle fallback timeout.
+ *     older than RT_KEPT_WAKE_MAX_NS (so a kept wake waits at most that
+ *     plus the monitor's poll interval), and by the idle fallback timeout.
+ *
+ *     Keeping only pays when the unparker parks right after its hand-off
+ *     (request/reply). A pipeline stage that sends and goes on computing
+ *     would hold its consumer back until it parks, serialising the two
+ *     stages. So at every switch-out carrier_dispatch measures how long
+ *     the green thread ran after its last hand-off of that dispatch; past
+ *     RT_HANDOFF_PARK_NS it is marked handoff_runs and its hand-offs wake
+ *     a carrier at once (notify_new_work) until a later dispatch shows it
+ *     parking promptly after a hand-off again. A green thread pays the
+ *     kept-wake delay at most once before it is reclassified.
  *
  * Why no push is ever left with every carrier asleep: a carrier going to
  * sleep stores idle = true, increments n_idle (seq_cst) and then re-reads
  * the queue length; a notifier pushes (under the queue lock), issues a
  * seq_cst fence and then reads n_idle. Either the notifier sees the
  * increment and claims a carrier, or the carrier's re-read sees the push
- * and claims itself back. That is what lets the idle wait's fallback
+ * and goes back to draw it (a draw made while still flagged takes the
+ * carrier out of the idle set). That is what lets the idle wait's fallback
  * timeout be long (RT_IDLE_FALLBACK_NS): it no longer carries
  * correctness, and short timeouts on many idle carriers were a large share
  * of a quiet server's context switches. */
 
 #define RT_IDLE_FALLBACK_NS  (100ull * 1000 * 1000) /* 100 ms */
 #define RT_KEPT_WAKE_MAX_NS  (1ull * 1000 * 1000)   /* 1 ms */
+#define RT_HANDOFF_PARK_NS   (50ull * 1000)          /* 50 us */
 
 static uint64_t sched_now_ns(void) {
     struct timespec ts;
@@ -1037,14 +1067,15 @@ static void notify_new_work(rt_scheduler_t *s, uint32_t preferred) {
 }
 
 /* See "Wake policy" above. Called right after a push made on a carrier
- * thread of `s`, with the queue length that push returned; anywhere else,
- * or when the queue holds other work too, it is notify_new_work. */
+ * thread of `s`, with the queue length that push returned and the time of
+ * the hand-off (0: read the clock here); anywhere else, or when the queue
+ * holds other work too, it is notify_new_work. */
 static void notify_handoff(rt_scheduler_t *s, uint32_t preferred,
-                           uint32_t queued) {
+                           uint32_t queued, uint64_t now) {
     rt_carrier_t *c = tls_carrier;
     if (queued == 1 && c != NULL && c->sched == s &&
         atomic_load_explicit(&c->kept_wake_ns, memory_order_relaxed) == 0) {
-        atomic_store_explicit(&c->kept_wake_ns, sched_now_ns(),
+        atomic_store_explicit(&c->kept_wake_ns, now ? now : sched_now_ns(),
                                memory_order_relaxed);
         return;
     }
@@ -1300,8 +1331,16 @@ bool rt_sched_unpark(rt_scheduler_t *s, uint32_t green_id) {
      * keeps the wake on its own carrier; the reactor thread, a timer or an
      * ordinary OS thread wakes one now, preferring g's last carrier. See
      * "Wake policy" at notify_new_work. */
-    if (tls_current_green != NULL) {
-        notify_handoff(s, preferred, queued);
+    rt_green_t *me = tls_current_green;
+    rt_carrier_t *mc = tls_carrier;
+    if (me != NULL && mc != NULL && mc->sched == s) {
+        uint64_t now = sched_now_ns();
+        mc->handoff_ns = now;
+        if (me->handoff_runs) {
+            notify_new_work(s, preferred);
+        } else {
+            notify_handoff(s, preferred, queued, now);
+        }
     } else {
         notify_new_work(s, preferred);
     }
@@ -1394,6 +1433,13 @@ static void carrier_dispatch(rt_carrier_t *c, rt_green_t *g) {
     rt_hw_task_slot = NULL;
 #endif
 
+    /* Learn whether g parks right after its hand-offs (see "Wake policy"
+     * at notify_new_work): only when it made one this dispatch. */
+    if (c->handoff_ns != 0) {
+        g->handoff_runs = sched_now_ns() - c->handoff_ns > RT_HANDOFF_PARK_NS;
+        c->handoff_ns = 0;
+    }
+
     if (g->finished) {
         /* Remove from the registry BEFORE freeing -- rt_sched_unpark looks
          * a green thread up and touches it entirely under the registry
@@ -1434,7 +1480,7 @@ static void carrier_dispatch(rt_carrier_t *c, rt_green_t *g) {
              * returning in place. */
             rt_gtstate_set(g->id, RT_GT_RUNNABLE);
             notify_handoff(c->sched, c->index,
-                           squeue_push(&c->sched->global, g));
+                           squeue_push(&c->sched->global, g), 0);
         } else {
             /* Stage 2 of park/unpark -- see the park_word enum's own long
              * comment and rt_sched_park's "Stage 1" comment for why this
@@ -1465,7 +1511,7 @@ static void carrier_dispatch(rt_carrier_t *c, rt_green_t *g) {
                                        memory_order_release);
                 rt_gtstate_set(g->id, RT_GT_RUNNABLE);
                 notify_handoff(c->sched, c->index,
-                               squeue_push(&c->sched->global, g));
+                               squeue_push(&c->sched->global, g), 0);
             }
             /* Otherwise: genuinely, safely parked now. Already findable by
              * id through the registry (inserted at spawn, for its whole
@@ -1507,11 +1553,12 @@ static void *carrier_main(void *argp) {
      * site. Registered once, here, for this OS thread's whole life. */
     rt_blocking_register(&c->blocking_rec);
     tls_carrier = c;
-    /* Every carrier starts idle (rt_sched_create); this one is awake now.
-     * Taking itself out of the idle set keeps n_idle in step with the
-     * flags: it goes back in through the idle path below, like any other
-     * sleep. */
-    claim_idle(c->sched, c);
+    /* Every carrier starts idle (rt_sched_create) and stays in the idle set
+     * until it draws work or a notifier claims it: the flag says "will
+     * take work if woken", which an awake carrier with nothing to do also
+     * satisfies. Taking itself out here (and after every fallback
+     * timeout) used to make the flag flicker false on carriers with
+     * nothing to do. */
 
     for (;;) {
         /* Every touch of local/local_head/local_len in this loop -- the
@@ -1594,19 +1641,20 @@ static void *carrier_main(void *argp) {
              * that landed after this carrier's empty draw either sees
              * n_idle > 0 in notify_new_work and claims a carrier, or is
              * seen by this re-read -- see "Wake policy" at
-             * notify_new_work. The flag can already be true only if
-             * nobody claimed this carrier since it last slept (a timeout
-             * wake-up that found nothing, or the start-up state). */
+             * notify_new_work. The flag is already true if nobody
+             * claimed this carrier since it last slept (a timeout wake-up
+             * that found nothing, or the start-up state); it is then
+             * already counted. */
             if (!atomic_load_explicit(&c->idle, memory_order_relaxed)) {
                 atomic_store_explicit(&c->idle, true, memory_order_seq_cst);
                 atomic_fetch_add_explicit(&c->sched->n_idle, 1,
                                            memory_order_seq_cst);
             }
             if (squeue_len(&c->sched->global) > 0) {
-                /* Either way the carrier is awake again; if a notifier
-                 * claimed it first, its post is remembered by the wake
-                 * semaphore and only costs one spurious loop later. */
-                claim_idle(c->sched, c);
+                /* Draw it: the draw claims this carrier back out of the
+                 * idle set (below). If a notifier claimed it first, its
+                 * post is remembered by the wake semaphore and only costs
+                 * one spurious loop later. */
                 continue;
             }
 
@@ -1622,15 +1670,21 @@ static void *carrier_main(void *argp) {
             ts.tv_nsec = (long)(ns % 1000000000ull);
             rt_wake_sem_timedwait(&c->wake_sem, &ts);
             /* A post (a notifier already claimed this carrier) or the
-             * fallback firing (claim it back ourselves): awake either
-             * way. pthread_cond_timedwait never returns EINTR, and
-             * rt_wake_sem_timedwait's own `while (count == 0)` loop
-             * absorbs spurious condvar wake-ups. */
-            claim_idle(c->sched, c);
+             * fallback firing (still in the idle set; the next draw that
+             * finds work claims it back). pthread_cond_timedwait never
+             * returns EINTR, and rt_wake_sem_timedwait's own
+             * `while (count == 0)` loop absorbs spurious condvar wake-ups. */
             continue;
         }
 
         if (drew) {
+            /* Busy now: leave the idle set if nobody claimed this carrier
+             * already (a fallback wake-up, the start-up state, or a draw
+             * right after the re-read above). Plain load first, so the
+             * usual case (already claimed) costs no RMW. */
+            if (atomic_load_explicit(&c->idle, memory_order_relaxed)) {
+                claim_idle(c->sched, c);
+            }
             update_max_draw_seen(c->sched, drew_n);
         }
         carrier_dispatch(c, g);
@@ -1705,7 +1759,8 @@ rt_scheduler_t *rt_sched_create(uint32_t n_carriers) {
     atomic_init(&s->diag_notify_steps, (uint64_t)0);
     atomic_init(&s->diag_notify_full_laps, (uint64_t)0);
     /* Every carrier starts idle=true (below), so the count starts at all
-     * of them; each carrier claims itself back as its thread starts. */
+     * of them; a carrier leaves the set when it first draws work or is
+     * claimed by a notifier. */
     atomic_init(&s->n_idle, n_carriers);
     pthread_mutex_init(&s->quiet_lock, NULL);
     pthread_cond_init(&s->quiet_cond, NULL);
@@ -1743,6 +1798,7 @@ rt_scheduler_t *rt_sched_create(uint32_t n_carriers) {
         atomic_init(&c->idle, true);
         atomic_init(&c->dispatched, (uint64_t)0);
         atomic_init(&c->kept_wake_ns, (uint64_t)0);
+        c->handoff_ns = 0;
         c->local_cap = s->fuel_size;
         c->local = malloc(sizeof(rt_green_t *) * c->local_cap);
         if (c->local == NULL) rt_trap("out of memory: carrier local buffer");
@@ -1796,6 +1852,7 @@ uint32_t rt_sched_spawn(rt_scheduler_t *s, void (*entry)(void *), void *arg) {
     g->notified_before_park = false;
     atomic_init(&g->claimed_by_carrier, false);
     g->last_carrier = RT_NO_CARRIER;
+    g->handoff_runs = false;
     registry_insert(&s->registry, g->id, g);
 
     rt_gtstate_set(g->id, RT_GT_RUNNABLE);
