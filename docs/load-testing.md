@@ -9,7 +9,7 @@ the change made anything worse, against the revision they started from.
 ```
 ./dev load                              quick tier, this tree (<= 5 min)
 ./dev load --base <merge-base>          the same, interleaved against REV
-./dev load --full --base <merge-base>   every scenario (about 40 min with a base)
+./dev load --full --base <merge-base>   every scenario (about 21 min with a base and Go)
 ./dev load --scenario spike,churn       by name, any tier
 ./dev load --full --ref go              add Go net/http as a reference side
 ./dev load --full --soak 30             a 30-minute soak instead of 2
