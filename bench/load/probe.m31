@@ -368,6 +368,16 @@ void tiny(Chan<int> done) {
     send(done, 1);
 }
 
+// Receive `count` values from `done`, then report how many arrived.
+void drain(Chan<int> done, int count, Chan<int> out) {
+    int got = 0;
+    while (got < count) {
+        recv(done);
+        got = got + 1;
+    }
+    send(out, got);
+}
+
 void parked(Chan<int> ready, Chan<int> release, Chan<int> done) {
     send(ready, 1);
     send(done, recv(release));
@@ -377,20 +387,20 @@ str spawn_storm(int count, int burst) {
     str pid = self_pid();
     int rss0 = LOAD_kit.rss_kb(pid);
     Chan<int> done = Chan<int>(4096);
+    Chan<int> drained = Chan<int>(2);
     int started = timer.monotonic_ns();
+    /* A drainer receives while this thread spawns, so finished green
+     * threads do not pile up parked on a full channel. */
+    spawn drain(done, count, drained);
+    spawn watchdog(drained, 60000);
     int counter = 0;
-    int got = 0;
-    // Spawn and drain together so the channel never holds n values.
-    spawn watchdog(done, 60000);
     while (counter < count) {
         spawn tiny(done);
         counter = counter + 1;
     }
-    while (got < count) {
-        if (recv(done) < 0) {
-            break;
-        }
-        got = got + 1;
+    int got = recv(drained);
+    if (got < 0) {
+        got = 0;
     }
     int storm_us = (timer.monotonic_ns() - started) / 1000;
     int rss1 = LOAD_kit.rss_kb(pid);

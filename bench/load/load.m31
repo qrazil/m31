@@ -1636,7 +1636,15 @@ str run_cmd(List<str> argv) {
             json_scen = json_scen + ",\n";
         }
         json_scen = json_scen + json_text;
+        write_report(rows, json_scen, sides, tier, rounds, ungated, t_suite, outdir, false);
     }
+    return write_report(rows, json_scen, sides, tier, rounds, ungated, t_suite, outdir, true);
+}
+
+/* The table and results.json from the rows so far. Called after every
+ * scenario too (is_final false), so a run that dies part way, for example
+ * killed by the heavy runner's memory cap, keeps what it measured. */
+str write_report(List<Row> rows, str json_scen, List<Side> sides, str tier, int rounds, int ungated, int t_suite, str outdir, bool is_final) {
     // The table.
     List<str> side_names = [];
     for (Side sd3 in sides) {
@@ -1674,6 +1682,9 @@ str run_cmd(List<str> argv) {
     str overall = "PASS";
     if (fails > 0) {
         overall = "FAIL";
+    }
+    if (!is_final) {
+        overall = overall + " so far";
     }
     str summary = overall + ": " + fails.to_str() + " failing row(s), " + missed.to_str() + " target(s) missed, " + known.to_str() + " known (base fails too), " + rounds.to_str() + " round(s) per side, " + ungated.to_str() + " ungated run(s), " + LOAD_kit.fixed((timer.monotonic_ns() - t_suite) / 1000000, 1000, 0) + " s";
     table_two = table_two + "\n" + summary + "\n";
