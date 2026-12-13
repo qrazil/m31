@@ -471,3 +471,22 @@ which stackful does for free.
   socket operations at all.
 - **Anything above ~10⁵ green threads.** Say so in the docs rather than
   letting a user discover `vm.max_map_count`.
+
+## 10. Load testing: the rule
+
+**Any change to `runtime/scheduler*`, `runtime/greenthread*`,
+`runtime/reactor*`, or the channel/park code in `runtime/rt.c` must run
+`./dev load --base <merge-base>` and paste the table in the commit (or PR).**
+A FAIL row is a regression until shown otherwise; a TARGET-MISSED row (the Go
+reference, `--ref go`) is not.
+
+The suite is `bench/load/` (written in m31; docs/load-testing.md lists the
+twenty scenarios, what each protects against and how to read the table).
+`gates.sh` runs its quick tier against the merge base by itself when those
+files differ (`GATE_LOAD=auto`, the default; `1` always, `0` never).
+
+Earlier load work it builds on: httpserver's `bench/BENCHMARK.md` and
+`bench/SCALING.md` (github.com/qrazil/httpserver; the ramp to 20000
+connections, RSS and live green threads per level, the Go `net/http`
+reference server) and [`dip-investigation.md`](dip-investigation.md) (the
+post-c=500 throughput dip and its root cause).

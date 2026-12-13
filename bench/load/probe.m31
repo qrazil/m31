@@ -1,0 +1,593 @@
+/* In-process runtime scenarios of the load suite (docs/load-testing.md):
+ * patterns that need no socket, built with the compiler and runtime under
+ * test so `--base` compares runtimes, not generators.
+ *
+ *   probe <scenario> [key=value ...]
+ *
+ *   herd-chan    n waiters parked on one channel, all woken at once
+ *   herd-timer   n green threads whose timers expire at the same tick
+ *   fanout       scatter-gather: each op fans out to k workers and gathers
+ *   backpressure fast producers, one slow consumer, a bounded channel
+ *   hotspot      g green threads round-tripping with ONE actor
+ *   spawn-storm  n short green threads, plus a burst of parked ones
+ *   starvation   hogs hand off and then compute for 50 ms
+ *   alloc-storm  allocation-heavy green threads twice; RSS must come back
+ *   noop         nothing (cold start)
+ *
+ * Every scenario prints key=value lines and exits with os.exit, so a lost
+ * wake-up shows up as a count, not as a hang. */
+import os;
+import timer;
+import LOAD_kit;
+
+str arg(List<str> argv, str name, str fallback) {
+    for (str item in argv) {
+        if (item.starts_with(name + "=")) {
+            return item.substr(name.size() + 1, item.size());
+        }
+    }
+    return fallback;
+}
+
+int iarg(List<str> argv, str name, int fallback) {
+    return arg(argv, name, "").parse_int().or(fallback);
+}
+
+str self_pid() {
+    return LOAD_kit.read_text("/proc/self/stat").split(" ")[0];
+}
+
+int burn_us(int micros) {
+    int until = timer.monotonic_ns() + micros * 1000;
+    int hist = 7;
+    while (timer.monotonic_ns() < until) {
+        int slot = 0;
+        while (slot < 200) {
+            hist = (hist ^ slot).wrapping_mul(1099511628211);
+            slot = slot + 1;
+        }
+    }
+    return hist;
+}
+
+// Sends -1 after `ms`: the collector's way out when wake-ups are lost.
+void watchdog(Chan<int> out, int millis) {
+    timer.sleep_ms(millis);
+    send(out, -1);
+}
+
+// --- herd-chan ----------------------------------------------------------------
+
+void herd_waiter(Chan<int> ready, Chan<int> release, Chan<int> done) {
+    send(ready, 1);
+    int released = recv(release);
+    send(done, (timer.monotonic_ns() - released) / 1000);
+}
+
+str herd_chan(int count, int rounds) {
+    LOAD_kit.Hist hist_two = LOAD_kit.hist();
+    int lost = 0;
+    int worst_spread = 0;
+    int active_max = 0;
+    str pid = self_pid();
+    int round = 0;
+    while (round < rounds) {
+        Chan<int> ready = Chan<int>(count);
+        Chan<int> release = Chan<int>(count);
+        Chan<int> done = Chan<int>(count + 1);
+        int counter = 0;
+        while (counter < count) {
+            spawn herd_waiter(ready, release, done);
+            counter = counter + 1;
+        }
+        counter = 0;
+        while (counter < count) {
+            recv(ready);
+            counter = counter + 1;
+        }
+        timer.sleep_ms(50);  // let every waiter reach its recv and park
+        LOAD_kit.Snap before = LOAD_kit.snap(pid);
+        int released = timer.monotonic_ns();
+        counter = 0;
+        while (counter < count) {
+            send(release, released);
+            counter = counter + 1;
+        }
+        spawn watchdog(done, 10000);
+        int got = 0;
+        int lowest = -1;
+        int highest = 0;
+        while (got < count) {
+            int micros = recv(done);
+            if (micros < 0) {
+                break;
+            }
+            hist_two.record(micros);
+            if (lowest < 0 || micros < lowest) {
+                lowest = micros;
+            }
+            if (micros > highest) {
+                highest = micros;
+            }
+            got = got + 1;
+        }
+        LOAD_kit.Snap after = LOAD_kit.snap(pid);
+        int active = 0;
+        for (str tid in after.csw.keys()) {
+            if (after.csw.get(tid).or(0) != before.csw.get(tid).or(-1)) {
+                active = active + 1;
+            }
+        }
+        if (active > active_max) {
+            active_max = active;
+        }
+        lost = lost + count - got;
+        if (highest - lowest > worst_spread) {
+            worst_spread = highest - lowest;
+        }
+        round = round + 1;
+    }
+    return hist_two.lines("wake") + LOAD_kit.pair_line("spread_ms", LOAD_kit.as_ms(worst_spread)) + LOAD_kit.pair_line("lost", lost.to_str()) + LOAD_kit.pair_line("active_threads", active_max.to_str());
+}
+
+// --- herd-timer ---------------------------------------------------------------
+
+/* Reports lateness * 2 + 1 if the waiter only started after the deadline
+ * (its spawn was late, not its timer), else lateness * 2. */
+void timer_waiter(Chan<int> done, int deadline_ns) {
+    int wait_ns = deadline_ns - timer.monotonic_ns();
+    int wait_ms = (wait_ns + 999999) / 1000000;
+    int started_late = 1;
+    if (wait_ms > 0) {
+        started_late = 0;
+        timer.sleep_ms(wait_ms);
+    }
+    int late_us = (timer.monotonic_ns() - deadline_ns) / 1000;
+    if (late_us < 0) {
+        late_us = 0;
+    }
+    send(done, late_us * 2 + started_late);
+}
+
+str herd_timer(int count, int rounds) {
+    LOAD_kit.Hist late_hist = LOAD_kit.hist();
+    int lost = 0;
+    int late_starts = 0;
+    int worst_spread = 0;
+    int round = 0;
+    while (round < rounds) {
+        Chan<int> done = Chan<int>(count + 1);
+        int deadline = timer.monotonic_ns() + 1000 * 1000000;
+        int counter = 0;
+        while (counter < count) {
+            spawn timer_waiter(done, deadline);
+            counter = counter + 1;
+        }
+        spawn watchdog(done, 15000);
+        int got = 0;
+        int lowest = -1;
+        int highest = 0;
+        while (got < count) {
+            int coded = recv(done);
+            if (coded < 0) {
+                break;
+            }
+            late_starts = late_starts + coded % 2;
+            int micros = coded / 2;
+            late_hist.record(micros);
+            if (lowest < 0 || micros < lowest) {
+                lowest = micros;
+            }
+            if (micros > highest) {
+                highest = micros;
+            }
+            got = got + 1;
+        }
+        lost = lost + count - got;
+        if (highest - lowest > worst_spread) {
+            worst_spread = highest - lowest;
+        }
+        round = round + 1;
+    }
+    return late_hist.lines("late") + LOAD_kit.pair_line("spread_ms", LOAD_kit.as_ms(worst_spread)) + LOAD_kit.pair_line("late_starts", late_starts.to_str()) + LOAD_kit.pair_line("lost", lost.to_str());
+}
+
+// --- fanout -------------------------------------------------------------------
+
+type Task {
+    int work_us;
+    Chan<int> reply;
+}
+
+void fan_worker(Chan<Task> inbox) {
+    while (true) {
+        Task token = recv(inbox);
+        send(token.reply, burn_us(token.work_us) % 2);
+    }
+}
+
+void gatherer(Chan<Task> inbox, int slot, int work_us, int until_ns, Chan<LOAD_kit.Hist> out) {
+    LOAD_kit.Hist hist_two = LOAD_kit.hist();
+    Chan<int> reply = Chan<int>(slot);
+    while (timer.monotonic_ns() < until_ns) {
+        int started = timer.monotonic_ns();
+        int counter = 0;
+        while (counter < slot) {
+            send(inbox, Task(work_us, reply));
+            counter = counter + 1;
+        }
+        counter = 0;
+        while (counter < slot) {
+            recv(reply);
+            counter = counter + 1;
+        }
+        hist_two.record((timer.monotonic_ns() - started) / 1000);
+    }
+    send(out, hist_two);
+}
+
+str fanout(int connection, int slot, int workers, int work_us, int secs) {
+    Chan<Task> inbox = Chan<Task>(4096);
+    int counter = 0;
+    while (counter < workers) {
+        spawn fan_worker(inbox);
+        counter = counter + 1;
+    }
+    Chan<LOAD_kit.Hist> out = Chan<LOAD_kit.Hist>(connection);
+    int started = timer.monotonic_ns();
+    int until = started + secs * 1000000000;
+    counter = 0;
+    while (counter < connection) {
+        spawn gatherer(inbox, slot, work_us, until, out);
+        counter = counter + 1;
+    }
+    LOAD_kit.Hist all = LOAD_kit.hist();
+    counter = 0;
+    while (counter < connection) {
+        LOAD_kit.Hist one = recv(out);
+        all.merge(one);
+        counter = counter + 1;
+    }
+    int elapsed_us = (timer.monotonic_ns() - started) / 1000;
+    return all.lines("gather") + LOAD_kit.pair_line("ops_per_s", LOAD_kit.fixed(all.count * 1000000, elapsed_us, 1));
+}
+
+// --- backpressure -------------------------------------------------------------
+
+void producer(Chan<bytes> query, int until_ns, Chan<int> done) {
+    int sent = 0;
+    while (timer.monotonic_ns() < until_ns) {
+        bytes item = [7; 1024];
+        send(query, item);
+        sent = sent + 1;
+    }
+    send(done, sent);
+}
+
+void consumer(Chan<bytes> query, int work_us, Chan<int> done) {
+    int got = 0;
+    while (true) {
+        bytes item = recv(query);
+        if (item.size() == 0) {
+            break;
+        }
+        burn_us(work_us);
+        got = got + 1;
+    }
+    send(done, got);
+}
+
+str backpressure(int producers, int cap, int work_us, int secs) {
+    str pid = self_pid();
+    int rss0 = LOAD_kit.rss_kb(pid);
+    Chan<bytes> query = Chan<bytes>(cap);
+    Chan<int> done = Chan<int>(producers + 1);
+    Chan<int> cdone = Chan<int>(1);
+    int started = timer.monotonic_ns();
+    int until = started + secs * 1000000000;
+    spawn consumer(query, work_us, cdone);
+    int counter = 0;
+    while (counter < producers) {
+        spawn producer(query, until, done);
+        counter = counter + 1;
+    }
+    int peak = rss0;
+    while (timer.monotonic_ns() < until) {
+        timer.sleep_ms(100);
+        int now_rss = LOAD_kit.rss_kb(pid);
+        if (now_rss > peak) {
+            peak = now_rss;
+        }
+    }
+    int sent = 0;
+    counter = 0;
+    while (counter < producers) {
+        sent = sent + recv(done);
+        counter = counter + 1;
+    }
+    bytes stop = [];
+    send(query, stop);
+    int got = recv(cdone);
+    int elapsed_us = (timer.monotonic_ns() - started) / 1000;
+    return LOAD_kit.pair_line("sent", sent.to_str()) + LOAD_kit.pair_line("consumed", got.to_str()) + LOAD_kit.pair_line("lost", (sent - got).to_str()) + LOAD_kit.pair_line("consumed_per_s", LOAD_kit.fixed(got * 1000000, elapsed_us, 1)) + LOAD_kit.pair_line("rss_growth_mb", LOAD_kit.fixed(peak - rss0, 1024, 1));
+}
+
+// --- hotspot ------------------------------------------------------------------
+
+type Ask {
+    int value;
+    Chan<int> reply;
+}
+
+void actor(Chan<Ask> inbox) {
+    int total = 0;
+    while (true) {
+        Ask item = recv(inbox);
+        total = total + 1;
+        send(item.reply, item.value + total % 2);
+    }
+}
+
+void asker(Chan<Ask> inbox, int until_ns, Chan<LOAD_kit.Hist> out) {
+    LOAD_kit.Hist hist_two = LOAD_kit.hist();
+    Chan<int> reply = Chan<int>(1);
+    while (timer.monotonic_ns() < until_ns) {
+        int started = timer.monotonic_ns();
+        send(inbox, Ask(1, reply));
+        recv(reply);
+        hist_two.record((timer.monotonic_ns() - started) / 1000);
+    }
+    send(out, hist_two);
+}
+
+str hotspot(int group, int secs) {
+    Chan<Ask> inbox = Chan<Ask>(1024);
+    spawn actor(inbox);
+    Chan<LOAD_kit.Hist> out = Chan<LOAD_kit.Hist>(group);
+    int started = timer.monotonic_ns();
+    int until = started + secs * 1000000000;
+    int counter = 0;
+    while (counter < group) {
+        spawn asker(inbox, until, out);
+        counter = counter + 1;
+    }
+    LOAD_kit.Hist all = LOAD_kit.hist();
+    counter = 0;
+    while (counter < group) {
+        LOAD_kit.Hist one = recv(out);
+        all.merge(one);
+        counter = counter + 1;
+    }
+    int elapsed_us = (timer.monotonic_ns() - started) / 1000;
+    return all.lines("rtt") + LOAD_kit.pair_line("ops_per_s", LOAD_kit.fixed(all.count * 1000000, elapsed_us, 1));
+}
+
+// --- spawn-storm --------------------------------------------------------------
+
+void tiny(Chan<int> done) {
+    send(done, 1);
+}
+
+void parked(Chan<int> ready, Chan<int> release, Chan<int> done) {
+    send(ready, 1);
+    send(done, recv(release));
+}
+
+str spawn_storm(int count, int burst) {
+    str pid = self_pid();
+    int rss0 = LOAD_kit.rss_kb(pid);
+    Chan<int> done = Chan<int>(4096);
+    int started = timer.monotonic_ns();
+    int counter = 0;
+    int got = 0;
+    // Spawn and drain together so the channel never holds n values.
+    spawn watchdog(done, 60000);
+    while (counter < count) {
+        spawn tiny(done);
+        counter = counter + 1;
+    }
+    while (got < count) {
+        if (recv(done) < 0) {
+            break;
+        }
+        got = got + 1;
+    }
+    int storm_us = (timer.monotonic_ns() - started) / 1000;
+    int rss1 = LOAD_kit.rss_kb(pid);
+    // A burst of parked green threads: queue growth and stack memory.
+    Chan<int> ready = Chan<int>(burst);
+    Chan<int> release = Chan<int>(burst);
+    Chan<int> bdone = Chan<int>(burst + 1);
+    int burst_started = timer.monotonic_ns();
+    counter = 0;
+    while (counter < burst) {
+        spawn parked(ready, release, bdone);
+        counter = counter + 1;
+    }
+    counter = 0;
+    while (counter < burst) {
+        recv(ready);
+        counter = counter + 1;
+    }
+    int burst_us = (timer.monotonic_ns() - burst_started) / 1000;
+    int rss_parked = LOAD_kit.rss_kb(pid);
+    counter = 0;
+    while (counter < burst) {
+        send(release, 1);
+        counter = counter + 1;
+    }
+    spawn watchdog(bdone, 20000);
+    int bgot = 0;
+    while (bgot < burst) {
+        if (recv(bdone) < 0) {
+            break;
+        }
+        bgot = bgot + 1;
+    }
+    timer.sleep_ms(200);
+    int rss2 = LOAD_kit.rss_kb(pid);
+    return LOAD_kit.pair_line("spawns_per_s", LOAD_kit.fixed(count * 1000000, storm_us, 0)) + LOAD_kit.pair_line("storm_ms", LOAD_kit.as_ms(storm_us)) + LOAD_kit.pair_line("lost", (count - got + burst - bgot).to_str()) + LOAD_kit.pair_line("burst_ms", LOAD_kit.as_ms(burst_us)) + LOAD_kit.pair_line("rss_after_storm_mb", LOAD_kit.fixed(rss1 - rss0, 1024, 1)) + LOAD_kit.pair_line("parked_kb_each", LOAD_kit.fixed(rss_parked - rss1, burst, 2)) + LOAD_kit.pair_line("rss_after_burst_mb", LOAD_kit.fixed(rss2 - rss0, 1024, 1));
+}
+
+// --- starvation ---------------------------------------------------------------
+
+void partner(Chan<int> wake, Chan<int> report, int rounds) {
+    int round = 0;
+    while (round < rounds) {
+        int sent = recv(wake);
+        send(report, (timer.monotonic_ns() - sent) / 1000);
+        round = round + 1;
+    }
+}
+
+// Hand off, then compute for `hog_ms` without yielding, then park briefly.
+void hog(Chan<int> wake, int rounds, int hog_ms) {
+    int round = 0;
+    while (round < rounds) {
+        send(wake, timer.monotonic_ns());
+        burn_us(hog_ms * 1000);
+        timer.sleep_ms(2);
+        round = round + 1;
+    }
+}
+
+void short_task(int spawned_ns, Chan<int> report) {
+    send(report, (timer.monotonic_ns() - spawned_ns) / 1000);
+}
+
+void short_spawner(Chan<int> report, int count, int gap_ms) {
+    int counter = 0;
+    while (counter < count) {
+        spawn short_task(timer.monotonic_ns(), report);
+        timer.sleep_ms(gap_ms);
+        counter = counter + 1;
+    }
+}
+
+str starvation(int hogs, int rounds, int hog_ms, int shorts) {
+    Chan<int> report = Chan<int>(hogs * rounds + 1);
+    Chan<int> sreport = Chan<int>(shorts + 1);
+    int counter = 0;
+    while (counter < hogs) {
+        Chan<int> wake = Chan<int>(1);
+        spawn partner(wake, report, rounds);
+        spawn hog(wake, rounds, hog_ms);
+        counter = counter + 1;
+    }
+    spawn short_spawner(sreport, shorts, (rounds * (hog_ms + 2)) / (shorts + 1) + 1);
+    spawn watchdog(report, rounds * (hog_ms + 5) + 20000);
+    LOAD_kit.Hist hist_two = LOAD_kit.hist();
+    int got = 0;
+    while (got < hogs * rounds) {
+        int micros = recv(report);
+        if (micros < 0) {
+            break;
+        }
+        hist_two.record(micros);
+        got = got + 1;
+    }
+    spawn watchdog(sreport, 20000);
+    LOAD_kit.Hist short_hist = LOAD_kit.hist();
+    int sgot = 0;
+    while (sgot < shorts) {
+        int micros = recv(sreport);
+        if (micros < 0) {
+            break;
+        }
+        short_hist.record(micros);
+        sgot = sgot + 1;
+    }
+    return hist_two.lines("wake") + short_hist.lines("short") + LOAD_kit.pair_line("lost", (hogs * rounds - got + shorts - sgot).to_str());
+}
+
+// --- alloc-storm --------------------------------------------------------------
+
+void allocator(int until_ns, Chan<int> done) {
+    int made = 0;
+    while (timer.monotonic_ns() < until_ns) {
+        List<str> words = [];
+        int counter = 0;
+        while (counter < 200) {
+            words.push("word-" + counter.to_str());
+            counter = counter + 1;
+        }
+        Map<str, int> message = {};
+        for (str worker in words) {
+            message.set(worker, worker.size());
+        }
+        bytes blob = [1; 16384 + made % 4096];
+        made = made + words.size() + message.size() + blob.size() / 4096;
+    }
+    send(done, made);
+}
+
+int storm(int group, int millis) {
+    Chan<int> done = Chan<int>(group);
+    int until = timer.monotonic_ns() + millis * 1000000;
+    int counter = 0;
+    while (counter < group) {
+        spawn allocator(until, done);
+        counter = counter + 1;
+    }
+    int made = 0;
+    counter = 0;
+    while (counter < group) {
+        made = made + recv(done);
+        counter = counter + 1;
+    }
+    return made;
+}
+
+str alloc_storm(int group, int millis) {
+    str pid = self_pid();
+    int rss0 = LOAD_kit.rss_kb(pid);
+    int started = timer.monotonic_ns();
+    int made1 = storm(group, millis);
+    timer.sleep_ms(300);
+    int rss1 = LOAD_kit.rss_kb(pid);
+    int made2 = storm(group, millis);
+    timer.sleep_ms(300);
+    int rss2 = LOAD_kit.rss_kb(pid);
+    int made3 = storm(group, millis);
+    timer.sleep_ms(300);
+    int rss3 = LOAD_kit.rss_kb(pid);
+    int elapsed_us = (timer.monotonic_ns() - started) / 1000;
+    int growth = rss3 - rss1;
+    if (growth < 0) {
+        growth = 0;
+    }
+    return LOAD_kit.pair_line("allocs_per_s", LOAD_kit.fixed((made1 + made2 + made3) * 1000000, elapsed_us, 0)) + LOAD_kit.pair_line("rss_first_mb", LOAD_kit.fixed(rss1 - rss0, 1024, 1)) + LOAD_kit.pair_line("rss_second_mb", LOAD_kit.fixed(rss2 - rss0, 1024, 1)) + LOAD_kit.pair_line("rss_growth_mb", LOAD_kit.fixed(growth, 1024, 1));
+}
+
+// --- main -----------------------------------------------------------------------
+
+List<str> argv = os.arguments();
+str which = "noop";
+if (argv.size() > 1) {
+    which = argv[1];
+}
+str out = "";
+if (which == "herd-chan") {
+    out = herd_chan(iarg(argv, "n", 10000), iarg(argv, "rounds", 5));
+} else if (which == "herd-timer") {
+    out = herd_timer(iarg(argv, "n", 10000), iarg(argv, "rounds", 3));
+} else if (which == "fanout") {
+    out = fanout(iarg(argv, "c", 64), iarg(argv, "k", 16), iarg(argv, "workers", 32), iarg(argv, "work_us", 20), iarg(argv, "secs", 2));
+} else if (which == "backpressure") {
+    out = backpressure(iarg(argv, "producers", 16), iarg(argv, "cap", 64), iarg(argv, "work_us", 50), iarg(argv, "secs", 2));
+} else if (which == "hotspot") {
+    out = hotspot(iarg(argv, "g", 1000), iarg(argv, "secs", 2));
+} else if (which == "spawn-storm") {
+    out = spawn_storm(iarg(argv, "n", 1000000), iarg(argv, "burst", 100000));
+} else if (which == "starvation") {
+    out = starvation(iarg(argv, "hogs", 4), iarg(argv, "rounds", 20), iarg(argv, "hog_ms", 50), iarg(argv, "shorts", 200));
+} else if (which == "alloc-storm") {
+    out = alloc_storm(iarg(argv, "g", 64), iarg(argv, "ms", 1000));
+} else if (which == "noop") {
+    out = LOAD_kit.pair_line("ok", "1");
+} else {
+    print("probe: unknown scenario " + which);
+    os.exit(2);
+}
+print(out.trim());
+os.exit(0);

@@ -1,0 +1,343 @@
+/* The load suite's server (docs/load-testing.md). One green thread per
+ * accepted connection, `http.serve_connection` per connection, and a few
+ * routes that each put a different kind of pressure on the runtime:
+ *
+ *   /                 14-byte hello (the httpserver / goserver reply)
+ *   /cpu?us=N         N microseconds of pure computation, no yield
+ *   /hot?n=K          K round trips to ONE shared actor green thread
+ *                     (a hand-off per trip, like neo_reader's catalog thread)
+ *   /sleep?ms=N       park on a timer for N ms
+ *   /big?kb=N         an N KiB response body
+ *   /echo             answers the size of the request body (uploads)
+ *   /file?kb=N&sync=S read N KiB of a file; S=1 also writes and fsyncs one
+ *                     (blocking syscalls: the blocking-call monitor path)
+ *   /cache?key=K&ms=M every request for key K waits on ONE M ms computation
+ *                     (cache-miss herd); answers how many ran for K
+ *   /limited?ms=M     admission limit (--limit): 503 when full, else M ms
+ *
+ *   server --host 127.0.0.1 --port P [--io-timeout-ms T] [--limit L] [--dir D]
+ *
+ * Prints "listening <port>" once the socket is bound. Uses only public APIs
+ * (net, net.http, timer, io, fs), so it builds on any revision --base names. */
+import net.http;
+import net;
+import io;
+import os;
+import timer;
+import fs;
+
+// --- the shared actors -------------------------------------------------------
+
+type HotReq {
+    int seq;
+    Chan<int> reply;
+}
+
+// One green thread every /hot request talks to: the hot spot.
+void hot_actor(Chan<HotReq> inbox) {
+    int served = 0;
+    while (true) {
+        HotReq round = recv(inbox);
+        served = served + 1;
+        send(round.reply, round.seq + served % 2);
+    }
+}
+
+// kind 0: get(key, reply); kind 1: computed(key).
+type CacheMsg {
+    int kind;
+    int key;
+    int cost_ms;
+    Chan<int> reply;
+}
+
+void cache_compute(Chan<CacheMsg> inbox, int key, int millis) {
+    burn_us(millis * 1000);
+    send(inbox, CacheMsg(1, key, millis, Chan<int>(1)));
+}
+
+/* Single-flight cache: the first miss for a key starts one computation and
+ * every later request for it waits on that one. */
+void cache_actor(Chan<CacheMsg> inbox) {
+    Map<int, List<Chan<int>>> waiting = {};
+    Map<int, int> runs = {};
+    while (true) {
+        CacheMsg message = recv(inbox);
+        if (message.kind == 1) {
+            int count = runs.get(message.key).or(0) + 1;
+            runs.set(message.key, count);
+            match (waiting.get(message.key)) {
+                case Some(List<Chan<int>> waiters): {
+                    for (Chan<int> worker in waiters) {
+                        send(worker, count);
+                    }
+                }
+                case None: {
+                }
+            }
+            waiting.remove(message.key);
+        } else if (runs.contains(message.key)) {
+            send(message.reply, runs.get(message.key).or(0));
+        } else {
+            match (waiting.get(message.key)) {
+                case Some(List<Chan<int>> waiters): {
+                    waiters.push(message.reply);
+                }
+                case None: {
+                    List<Chan<int>> first = [message.reply];
+                    waiting.set(message.key, first);
+                    spawn cache_compute(inbox, message.key, message.cost_ms);
+                }
+            }
+        }
+    }
+}
+
+// kind 0: acquire (reply 1 admitted, 0 refused); kind 1: release.
+type AdmMsg {
+    int kind;
+    Chan<int> reply;
+}
+
+void admission_actor(Chan<AdmMsg> inbox, int limit) {
+    int inflight = 0;
+    while (true) {
+        AdmMsg message = recv(inbox);
+        if (message.kind == 1) {
+            inflight = inflight - 1;
+        } else if (inflight < limit) {
+            inflight = inflight + 1;
+            send(message.reply, 1);
+        } else {
+            send(message.reply, 0);
+        }
+    }
+}
+
+// --- helpers -----------------------------------------------------------------
+
+// Spin for `us` microseconds without parking or yielding.
+int burn_us(int micros) {
+    int until = timer.monotonic_ns() + micros * 1000;
+    int hist = 7;
+    while (timer.monotonic_ns() < until) {
+        int slot = 0;
+        while (slot < 200) {
+            hist = (hist ^ slot).wrapping_mul(1099511628211);
+            slot = slot + 1;
+        }
+    }
+    return hist;
+}
+
+int qint(str query, str name, int fallback) {
+    for (str part in query.split("&")) {
+        if (part.starts_with(name + "=")) {
+            return part.substr(name.size() + 1, part.size()).parse_int().or(fallback);
+        }
+    }
+    return fallback;
+}
+
+// --- the handler -------------------------------------------------------------
+
+type App {
+    Chan<HotReq> hot;
+    Chan<CacheMsg> cache;
+    Chan<AdmMsg> adm;
+    str directory;
+}
+
+http.Response App.handle(http.Request request) {
+    str path = request.path();
+    str query_two = request.query();
+    if (path == "/") {
+        return http.text_response("Hello, World!\n");
+    }
+    if (path == "/cpu") {
+        int hist = burn_us(qint(query_two, "us", 1000));
+        return http.text_response((hist % 10).to_str());
+    }
+    if (path == "/hot") {
+        int count = qint(query_two, "n", 1);
+        Chan<int> reply = Chan<int>(1);
+        int counter = 0;
+        int acc = 0;
+        while (counter < count) {
+            send(hot, HotReq(counter, reply));
+            acc = acc + recv(reply);
+            counter = counter + 1;
+        }
+        return http.text_response(acc.to_str());
+    }
+    if (path == "/sleep") {
+        timer.sleep_ms(qint(query_two, "ms", 10));
+        return http.text_response("slept");
+    }
+    if (path == "/big") {
+        bytes body = [120; qint(query_two, "kb", 64) * 1024];
+        http.Response round = http.response(200);
+        round.set("content-type", "application/octet-stream");
+        round.set_body(body);
+        return round;
+    }
+    if (path == "/echo") {
+        return http.text_response(request.body().size().to_str());
+    }
+    if (path == "/file") {
+        return file_route(query_two);
+    }
+    if (path == "/cache") {
+        Chan<int> reply = Chan<int>(1);
+        send(cache, CacheMsg(0, qint(query_two, "key", 0), qint(query_two, "ms", 50), reply));
+        return http.text_response(recv(reply).to_str());
+    }
+    if (path == "/limited") {
+        Chan<int> reply = Chan<int>(1);
+        send(adm, AdmMsg(0, reply));
+        if (recv(reply) == 0) {
+            return http.text_response("busy", status: 503);
+        }
+        timer.sleep_ms(qint(query_two, "ms", 5));
+        send(adm, AdmMsg(1, Chan<int>(1)));
+        return http.text_response("ok");
+    }
+    return http.text_response("not found", status: 404);
+}
+
+http.Response App.file_route(str query) {
+    int kibibytes = qint(query, "kb", 64);
+    int got = 0;
+    match (io.open(fs.join(directory, "blob"))) {
+        case Ok(io.File fields): {
+            match (fields.read(kibibytes * 1024)) {
+                case Ok(bytes data): {
+                    got = data.size();
+                }
+                case Err(io.Error error): {
+                    return http.text_response("read: " + error.to_str(), status: 500);
+                }
+            }
+        }
+        case Err(io.Error error): {
+            return http.text_response("open: " + error.to_str(), status: 500);
+        }
+    }
+    if (qint(query, "sync", 0) == 1) {
+        str name = fs.join(directory, "w-" + timer.monotonic_ns().to_str() + "-" + got.to_str());
+        match (io.open(name, mode: io.Mode.Write)) {
+            case Ok(io.File worker): {
+                bytes chunk = [97; 4096];
+                match (worker.write(chunk)) {
+                    case Ok(int count): {
+                    }
+                    case Err(io.Error error): {
+                        return http.text_response("write: " + error.to_str(), status: 500);
+                    }
+                }
+                match (worker.sync()) {
+                    case Ok(bool synced): {
+                    }
+                    case Err(io.Error error): {
+                        return http.text_response("sync: " + error.to_str(), status: 500);
+                    }
+                }
+            }
+            case Err(io.Error error): {
+                return http.text_response("create: " + error.to_str(), status: 500);
+            }
+        }
+        match (fs.remove(name)) {
+            case Ok(bool removed): {
+            }
+            case Err(io.Error error): {
+            }
+        }
+    }
+    return http.text_response(got.to_str());
+}
+
+// --- connections -------------------------------------------------------------
+
+void handle_connection(net.Conn connection, Chan<HotReq> hot, Chan<CacheMsg> cache, Chan<AdmMsg> adm, str directory, int io_timeout_ms) {
+    if (io_timeout_ms > 0) {
+        match (connection.set_read_timeout(io_timeout_ms)) {
+            case Ok(bool set_r): {
+            }
+            case Err(net.Error error): {
+            }
+        }
+        match (connection.set_write_timeout(io_timeout_ms)) {
+            case Ok(bool set_w): {
+            }
+            case Err(net.Error error): {
+            }
+        }
+    }
+    App app = App(hot, cache, adm, directory);
+    match (http.serve_connection(connection, app, max_requests: -1)) {
+        case Ok(int served): {
+        }
+        case Err(http.Error error): {
+        }
+    }
+}
+
+void accept_loop(net.Listener listener, Chan<HotReq> hot, Chan<CacheMsg> cache, Chan<AdmMsg> adm, str directory, int io_timeout_ms) {
+    while (true) {
+        match (listener.accept()) {
+            case Ok(net.Conn connection): {
+                spawn handle_connection(connection, hot, cache, adm, clone(directory), io_timeout_ms);
+            }
+            case Err(net.Error error): {
+                // EMFILE and friends: back off instead of spinning.
+                timer.sleep_ms(1);
+            }
+        }
+    }
+}
+
+// --- main ----------------------------------------------------------------------
+
+str opt(List<str> argv, str name, str fallback) {
+    int counter = 0;
+    while (counter + 1 < argv.size()) {
+        if (argv[counter] == name) {
+            return argv[counter + 1];
+        }
+        counter = counter + 1;
+    }
+    return fallback;
+}
+
+List<str> argv = os.arguments();
+str host = opt(argv, "--host", "127.0.0.1");
+int port = opt(argv, "--port", "0").parse_int().or(0);
+int io_timeout = opt(argv, "--io-timeout-ms", "0").parse_int().or(0);
+int limit = opt(argv, "--limit", "64").parse_int().or(64);
+str directory = opt(argv, "--dir", "/tmp");
+bytes blob = [98; 1024 * 1024];
+match (io.write_bytes(fs.join(directory, "blob"), blob)) {
+    case Ok(int written): {
+    }
+    case Err(io.Error error): {
+        io.eprint("server: cannot write " + fs.join(directory, "blob") + ": " + error.to_str());
+        os.exit(1);
+    }
+}
+Chan<HotReq> hot = Chan<HotReq>(1024);
+Chan<CacheMsg> cache = Chan<CacheMsg>(1024);
+Chan<AdmMsg> adm = Chan<AdmMsg>(1024);
+spawn hot_actor(hot);
+spawn cache_actor(cache);
+spawn admission_actor(adm, limit);
+match (net.listen(host, port, backlog: 65535)) {
+    case Ok(net.Listener listener): {
+        print("listening " + listener.local().port().to_str());
+        accept_loop(listener, hot, cache, adm, directory, io_timeout);
+    }
+    case Err(net.Error error): {
+        io.eprint("server: listen " + host + ":" + port.to_str() + ": " + error.to_str());
+        os.exit(1);
+    }
+}

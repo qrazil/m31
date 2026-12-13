@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# One entry point for the repeatable jobs in this tree. `./dev help` lists them.
+#
+# Every verb runs as
+#     env TMPDIR=$DEV_TMPDIR flock $M31_BUILD_LOCK heavy --mem <cap> -- <command>
+# so that jobs writing this tree's shared outputs (target/, the corpus work
+# dirs) never overlap, only one heavy job runs on the host at a time under a
+# memory cap, and temporary files land on disk instead of a RAM /tmp.
+#
+#   M31_BUILD_LOCK   lock file (default: target/.build.lock in this tree)
+#   DEV_TMPDIR       TMPDIR for the job (default: target/tmp in this tree)
+#   HEAVY            the heavy runner (default: ~/mine/ai-kit/toolkit/bin/heavy;
+#                    when missing the job runs under the lock alone)
+#   LOAD_SCRATCH     base checkouts and builds for `load --base` (default tmp/load/build)
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")" && pwd)
+cd "$ROOT"
+
+LOCK=${M31_BUILD_LOCK:-$ROOT/target/.build.lock}
+TMP=${DEV_TMPDIR:-$ROOT/target/tmp}
+HEAVY=${HEAVY:-$HOME/mine/ai-kit/toolkit/bin/heavy}
+
+help() {
+    cat <<'HELP'
+usage: ./dev <verb> [args...]
+
+  build                cargo build, debug and release (m31c)
+  load [ARGS]          the load suite: bench/load/run.sh (docs/load-testing.md)
+                       quick (<= 5 min) | --full | --scenario NAME[,NAME]
+                       [--base REV] [--ref go] [--rounds N] [--soak MIN]
+  help                 this list
+
+Each verb runs under flock $M31_BUILD_LOCK (default target/.build.lock) and
+heavy --mem 2G, with TMPDIR=$DEV_TMPDIR (default target/tmp). See TOOLS.md.
+HELP
+}
+
+# heavy_run CAP COMMAND...: the lock, the heavy runner and TMPDIR around COMMAND.
+heavy_run() {
+    local cap=$1
+    shift
+    mkdir -p "$TMP" "$(dirname "$LOCK")"
+    if [ -x "$HEAVY" ]; then
+        exec env TMPDIR="$TMP" flock "$LOCK" "$HEAVY" --mem "$cap" -- "$@"
+    fi
+    echo "dev: no heavy runner at $HEAVY; running under the lock only" >&2
+    exec env TMPDIR="$TMP" flock "$LOCK" "$@"
+}
+
+verb=${1:-help}
+[ $# -gt 0 ] && shift
+case $verb in
+    help | -h | --help) help ;;
+    build) heavy_run 2G bash -c 'cargo build && cargo build --release' ;;
+    load) heavy_run 2G bash bench/load/run.sh "$@" ;;
+    *)
+        echo "dev: unknown verb '$verb'" >&2
+        help >&2
+        exit 2
+        ;;
+esac

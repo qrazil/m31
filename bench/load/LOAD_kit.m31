@@ -1,0 +1,281 @@
+/* Shared pieces of the load suite: a log-linear latency histogram, /proc
+ * readers for one process (RSS, per-thread CPU, context switches) and the
+ * `key=value` lines the suite's programs speak to each other in.
+ * docs/load-testing.md has the whole design. */
+import io;
+import fs;
+import timer;
+
+// --- Hist ---------------------------------------------------------------------
+
+/* HdrHistogram-style buckets over microseconds: exact below 128 us, then 64
+ * sub-buckets per power of two (about 1.5% resolution) up to ~10^9 us. */
+const int HIST_SLOTS = 2048;
+
+pub type Hist {
+    pub Array<int> counts;
+    pub int count;
+    pub int max_us;
+    pub int sum_us;
+}
+
+pub void Hist.record(int micros) {
+    int value = micros;
+    if (value < 0) {
+        value = 0;
+    }
+    counts[slot_of(value)] = counts[slot_of(value)] + 1;
+    count = count + 1;
+    sum_us = sum_us + value;
+    if (value > max_us) {
+        max_us = value;
+    }
+}
+
+pub void Hist.merge(Hist other) {
+    int counter = 0;
+    while (counter < HIST_SLOTS) {
+        counts[counter] = counts[counter] + other.counts[counter];
+        counter = counter + 1;
+    }
+    count = count + other.count;
+    sum_us = sum_us + other.sum_us;
+    if (other.max_us > max_us) {
+        max_us = other.max_us;
+    }
+}
+
+// The `p`-th per-mille (500 = p50, 990 = p99, 999 = p99.9), in us.
+pub int Hist.permille(int index) {
+    if (count == 0) {
+        return 0;
+    }
+    int want = (count * index + 999) / 1000;
+    if (want < 1) {
+        want = 1;
+    }
+    int seen = 0;
+    int counter = 0;
+    while (counter < HIST_SLOTS) {
+        seen = seen + counts[counter];
+        if (seen >= want) {
+            int value = value_of(counter);
+            if (value > max_us) {
+                return max_us;
+            }
+            return value;
+        }
+        counter = counter + 1;
+    }
+    return max_us;
+}
+
+// p50/p99/p99.9/max as `prefix.p50_ms=...` lines.
+pub str Hist.lines(str prefix) {
+    return pair_line(prefix + ".p50_ms", as_ms(permille(500))) + pair_line(prefix + ".p99_ms", as_ms(permille(990))) + pair_line(prefix + ".p999_ms", as_ms(permille(999))) + pair_line(prefix + ".max_ms", as_ms(max_us)) + pair_line(prefix + ".n", count.to_str());
+}
+
+pub Hist hist() {
+    Array<int> slots = [0; HIST_SLOTS];
+    return Hist(slots, 0, 0, 0);
+}
+
+int slot_of(int micros) {
+    if (micros < 128) {
+        return micros;
+    }
+    int message = 0;
+    int x = micros;
+    while (x >= 128) {
+        x = x >> 1;
+        message = message + 1;
+    }
+    int slot = message * 64 + x;
+    if (slot >= HIST_SLOTS) {
+        return HIST_SLOTS - 1;
+    }
+    return slot;
+}
+
+// The middle of a slot, in microseconds.
+int value_of(int slot) {
+    if (slot < 128) {
+        return slot;
+    }
+    int message = slot / 64 - 1;
+    int x = slot - message * 64;
+    return (x << message) + ((1 << message) >> 1);
+}
+
+// --- formatting ---------------------------------------------------------------
+
+pub str pair_line(str key, str value) {
+    return key + "=" + value + "\n";
+}
+
+// Microseconds as milliseconds with three decimals.
+pub str as_ms(int micros) {
+    return fixed(micros, 1000, 3);
+}
+
+// num/den with `places` decimals, rounded half up; den > 0.
+pub str fixed(int numerator, int den, int places) {
+    int scale = 1;
+    int counter = 0;
+    while (counter < places) {
+        scale = scale * 10;
+        counter = counter + 1;
+    }
+    bool is_negative = numerator < 0;
+    int item = numerator;
+    if (is_negative) {
+        item = -numerator;
+    }
+    int scaled = (item * scale + den / 2) / den;
+    str whole = (scaled / scale).to_str();
+    str frac = (scaled % scale).to_str();
+    while (frac.size() < places) {
+        frac = "0" + frac;
+    }
+    str sign = "";
+    if (is_negative) {
+        sign = "-";
+    }
+    if (places == 0) {
+        return sign + whole;
+    }
+    return sign + whole + "." + frac;
+}
+
+pub str ffmt(float x, int places) {
+    int scale = 1;
+    int counter = 0;
+    while (counter < places) {
+        scale = scale * 10;
+        counter = counter + 1;
+    }
+    return fixed(int(x * float(scale * 1000)), scale * 1000, places);
+}
+
+// --- /proc --------------------------------------------------------------------
+
+pub str read_text(str path) {
+    match (io.read(path)) {
+        case Ok(str text): {
+            return text;
+        }
+        case Err(io.Error error): {
+            return "";
+        }
+    }
+}
+
+// A `Name:   value kB` field of /proc/<pid>/status, as an int (0 if absent).
+pub int status_field(str status, str name) {
+    for (str line in status.split("\n")) {
+        if (line.starts_with(name + ":")) {
+            str rest = line.substr(name.size() + 1, line.size()).trim();
+            List<str> parts = rest.split(" ");
+            return parts[0].parse_int().or(0);
+        }
+    }
+    return 0;
+}
+
+pub int rss_kb(str pid) {
+    return status_field(read_text("/proc/" + pid + "/status"), "VmRSS");
+}
+
+pub int mem_available_kb() {
+    return status_field(read_text("/proc/meminfo"), "MemAvailable");
+}
+
+// One snapshot of every thread of a process: CPU ticks and context switches.
+pub type Snap {
+    pub int at_ns;
+    pub Map<str, int> cpu;
+    pub Map<str, int> csw;
+    pub int vcsw;
+    pub int ivcsw;
+    pub int threads;
+}
+
+pub Snap snap(str pid) {
+    Map<str, int> cpu = {};
+    Map<str, int> csw = {};
+    int vol = 0;
+    int invol = 0;
+    int count = 0;
+    match (fs.listdir("/proc/" + pid + "/task")) {
+        case Ok(List<str> tids): {
+            for (str tid in tids) {
+                str base = "/proc/" + pid + "/task/" + tid;
+                str stat = read_text(base + "/stat");
+                match (stat.index_of(") ")) {
+                    case Some(int close_at): {
+                        List<str> fields = stat.substr(close_at + 2, stat.size()).split(" ");
+                        if (fields.size() > 12) {
+                            cpu.set(tid, fields[11].parse_int().or(0) + fields[12].parse_int().or(0));
+                        }
+                    }
+                    case None: {
+                    }
+                }
+                str exit_status = read_text(base + "/status");
+                int value = status_field(exit_status, "voluntary_ctxt_switches");
+                int involuntary = status_field(exit_status, "nonvoluntary_ctxt_switches");
+                csw.set(tid, value + involuntary);
+                vol = vol + value;
+                invol = invol + involuntary;
+                count = count + 1;
+            }
+        }
+        case Err(io.Error error): {
+        }
+    }
+    return Snap(timer.monotonic_ns(), cpu, csw, vol, invol, count);
+}
+
+/* What happened between two snapshots, as key=value lines under `prefix`:
+ * total CPU seconds, voluntary/involuntary switches, threads that switched
+ * at all ("active"), threads busy for >= 25% of the interval, and the
+ * min/max CPU ratio over the busy ones (1.0 = perfectly even carriers), and
+ * the busiest thread's share of the interval (1.0 = one core saturated),
+ * and the most context switches any one thread made. */
+pub str snap_lines(str prefix, Snap earlier, Snap later) {
+    int wall_ticks = (later.at_ns - earlier.at_ns) / 10000000;  // 100 Hz clock ticks
+    if (wall_ticks < 1) {
+        wall_ticks = 1;
+    }
+    int total = 0;
+    int busy = 0;
+    int active = 0;
+    int lowest = -1;
+    int highest = 0;
+    int top_switches = 0;
+    for (str tid in later.cpu.keys()) {
+        int delta = later.cpu.get(tid).or(0) - earlier.cpu.get(tid).or(0);
+        total = total + delta;
+        if (delta * 4 >= wall_ticks) {
+            busy = busy + 1;
+            if (lowest < 0 || delta < lowest) {
+                lowest = delta;
+            }
+            if (delta > highest) {
+                highest = delta;
+            }
+        }
+        int switched = later.csw.get(tid).or(0) - earlier.csw.get(tid).or(0);
+        if (switched != 0) {
+            active = active + 1;
+        }
+        if (switched > top_switches) {
+            top_switches = switched;
+        }
+    }
+    str even = "0";
+    if (highest > 0) {
+        even = fixed(lowest, highest, 2);
+    }
+    return pair_line(prefix + ".cpu_s", fixed(total, 100, 2)) + pair_line(prefix + ".vcsw", (later.vcsw - earlier.vcsw).to_str()) + pair_line(prefix + ".ivcsw", (later.ivcsw - earlier.ivcsw).to_str()) + pair_line(prefix + ".threads", later.threads.to_str()) + pair_line(prefix + ".active_threads", active.to_str()) + pair_line(prefix + ".busy_threads", busy.to_str()) + pair_line(prefix + ".busy_evenness", even) + pair_line(prefix + ".top_thread_util", fixed(highest, wall_ticks, 2)) + pair_line(prefix + ".top_thread_csw", top_switches.to_str());
+}
