@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reference values and ulp checking for lib/math.m31 (tests/math/test_ulp.sh).
 
-    python3 -I ulp_oracle.py cases                     > cases   (NAME A [B], bits as signed ints)
+    python3 -I ulp_oracle.py cases                     > cases   (NAME [A [B]], bits as signed ints)
     python3 -I ulp_oracle.py check CASES GOT BOUNDS            report; exit 1 naming any function over bound
 
 SEED: the sweep is drawn from random.Random(SEED) with SEED = 0x6d3331 ("m31"),
@@ -17,7 +17,10 @@ Sections, every unary function gets all of them (>= 3000 points each):
   wide          random sign, exponent and mantissa over every finite double
   domain        the range where the function is interesting (per function)
 pow gets its own pairs: specials x specials, whole exponents, fractions,
-bases near 1, negative bases.
+bases near 1, negative bases. The other two-argument functions (atan2,
+hypot, fmod, copysign, fmin, fmax) get specials x specials, random pairs over
+the whole range and near 1, and pairs aimed at their own edges; nan() and
+inf() one case each.
 
 The reference is mpmath at >= 200 bits (more when an argument or the answer's
 scale needs it), rounded ONCE to double with Python's correctly rounded
@@ -53,6 +56,12 @@ UNARY = ["sqrt", "floor", "ceil", "round", "trunc", "exp", "log"]
 # Drawn after pow, so adding them left every earlier case as it was.
 TRIG = ["sin", "cos", "tan"]
 BINARY = ["pow"]
+# Drawn after the trig cases, for the same reason.
+MORE_UNARY = ["asin", "acos", "atan", "sinh", "cosh", "tanh", "log2", "log10", "log1p",
+              "expm1", "cbrt", "to_degrees", "to_radians", "fabs"]
+MORE_BINARY = ["atan2", "hypot", "fmod", "copysign", "fmin", "fmax"]
+TERNARY = []
+NULLARY = ["nan", "inf"]
 MASK64 = (1 << 64) - 1
 INF = float("inf")
 NAN = float("nan")
@@ -123,6 +132,87 @@ def domain(rng, name, count):
                 out.append(rng.uniform(-1.1 * 2.0**20, 1.1 * 2.0**20))
             else:
                 out.append(rand_double(rng, 1023 - 30, 1023 + 30))
+        elif name in ("asin", "acos"):
+            r = rng.random()
+            if r < 0.5:
+                out.append(rng.uniform(-1.0, 1.0))
+            elif r < 0.7:  # near +-1, where sqrt((1 - |x|) / 2) takes over
+                out.append(rng.choice((1.0, -1.0)) * (1.0 - rng.random() * 2.0**-rng.randint(1, 52)))
+            elif r < 0.85:  # either side of fdlibm's 0.5 and 0.975 hand-offs
+                out.append(rng.choice((1.0, -1.0)) * rng.choice((rng.uniform(0.49, 0.51), rng.uniform(0.97, 0.98))))
+            else:
+                out.append(rand_double(rng, 900, 1022))
+        elif name == "atan":
+            r = rng.random()
+            if r < 0.5:
+                out.append(rng.uniform(-10.0, 10.0))
+            elif r < 0.75:  # either side of the reduction's hand-offs
+                c = rng.choice((0.4375, 0.6875, 1.1875, 2.4375))
+                out.append(rng.choice((1.0, -1.0)) * rng.uniform(c * 0.999, c * 1.001))
+            else:
+                out.append(rand_double(rng, 900, 1100))
+        elif name in ("sinh", "cosh"):
+            r = rng.random()
+            if r < 0.4:
+                out.append(rng.uniform(-25.0, 25.0))
+            elif r < 0.6:
+                out.append(rng.uniform(-1.0, 1.0))
+            elif r < 0.9:
+                out.append(rng.uniform(-711.0, 711.0))
+            else:  # the hand-offs: ln2/2, 1, 22 and the overflow edge
+                c = rng.choice((0.34657359027997264, 1.0, 22.0, 709.78, 710.4758600739439))
+                out.append(rng.choice((1.0, -1.0)) * rng.uniform(c * 0.9999, c * 1.0001))
+        elif name == "tanh":
+            r = rng.random()
+            if r < 0.5:
+                out.append(rng.uniform(-25.0, 25.0))
+            elif r < 0.8:
+                out.append(rng.uniform(-1.0, 1.0))
+            else:
+                out.append(rand_double(rng, 950, 1023))
+        elif name in ("log2", "log10"):
+            r = rng.random()
+            if r < 0.3:
+                out.append(1.0 + rng.uniform(-2.0**-rng.randint(1, 52), 2.0**-rng.randint(1, 52)))
+            elif r < 0.5:
+                out.append(rng.uniform(0.5, 2.0))
+            elif r < 0.6:  # exact powers: log2(2^k) must be k
+                out.append(2.0**rng.randint(-1074, 1023) if name == "log2" else 10.0**rng.randint(-307, 308))
+            else:
+                out.append(rand_double(rng, 0, 2046, sign=0))
+        elif name == "log1p":
+            r = rng.random()
+            if r < 0.3:
+                out.append(rng.uniform(-1.0, 1.0))
+            elif r < 0.5:
+                out.append(rng.choice((1.0, -1.0)) * rng.random() * 2.0**-rng.randint(1, 60))
+            elif r < 0.65:  # near -1
+                out.append(-1.0 + rng.random() * 2.0**-rng.randint(1, 52))
+            elif r < 0.85:
+                out.append(rand_double(rng, 0, 2046, sign=0))
+            else:
+                out.append(rng.uniform(0.0, 100.0))
+        elif name == "expm1":
+            r = rng.random()
+            if r < 0.3:
+                out.append(rng.uniform(-1.0, 1.0))
+            elif r < 0.7:
+                out.append(rng.uniform(-45.0, 710.0))
+            elif r < 0.85:
+                out.append(rng.choice((1.0, -1.0)) * rng.random() * 2.0**-rng.randint(1, 60))
+            else:  # near k ln2, where the reduced argument cancels
+                v = rng.randint(-60, 60) * math.log(2.0)
+                out.append(v + rng.uniform(-1e-9, 1e-9))
+        elif name == "cbrt":
+            r = rng.random()
+            if r < 0.4:
+                out.append(rng.uniform(-10.0, 10.0))
+            elif r < 0.5:
+                out.append(float(rng.randint(-(2**17), 2**17) ** 3))
+            else:
+                out.append(rand_double(rng, 0, 2046))
+        elif name in ("to_degrees", "to_radians", "fabs"):
+            out.append(rng.uniform(-1000.0, 1000.0) if rng.random() < 0.5 else rand_double(rng, 0, 2046))
         else:  # floor, ceil, round, trunc: halves, near-integers, around 2^52
             r = rng.random()
             n = rng.randint(-(2**53), 2**53)
@@ -177,6 +267,56 @@ def pow_inputs(rng):
     return pairs
 
 
+def binary_inputs(rng, name):
+    big = from_bits(0x7FEFFFFFFFFFFFFF)
+    sp = [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 3.0, 7.0, -7.0, INF, -INF, NAN,
+          from_bits(1), -from_bits(1), from_bits((1 << 52) - 1), from_bits(1 << 52),
+          1e-300, 1e22, 1e300, -1e300, 2.0**1023, big]
+    pairs = [(x, y) for x in sp for y in sp]
+    for _ in range(1000):  # anything at all
+        pairs.append((rand_double(rng, 0, 2046), rand_double(rng, 0, 2046)))
+    for _ in range(800):  # ordinary sizes
+        pairs.append((rng.uniform(-10.0, 10.0), rng.uniform(-10.0, 10.0)))
+    for _ in range(600):  # aimed at the function's own edges
+        x = rand_double(rng, 1, 2046)
+        if name == "hypot":  # the 2^60 cut-off, and two subnormals
+            if rng.random() < 0.7:
+                pairs.append((x, x * rng.uniform(1.0, 2.0) * 2.0**-rng.randint(50, 70)))
+            else:
+                pairs.append((rand_double(rng, 0, 0), rand_double(rng, 0, 0)))
+        elif name == "atan2":  # exponent gaps around +-60, both signs
+            y = x * rng.uniform(1.0, 2.0) * 2.0**rng.randint(-70, 70)
+            if math.isfinite(y):
+                pairs.append((rng.choice((y, -y)), rng.choice((x, -x))))
+        elif name == "fmod":  # long divisions, subnormal divisors
+            if rng.random() < 0.7:
+                pairs.append((rand_double(rng, 1500, 2046), rand_double(rng, 0, 1100)))
+            else:
+                pairs.append((rand_double(rng, 0, 100), rand_double(rng, 0, 0)))
+        else:
+            pairs.append((x, rng.choice((1.0, -1.0)) * x))
+    return pairs
+
+
+def fclamp_inputs(rng):
+    edges = [0.0, -0.0, 1.0, -1.0, INF, -INF, 2.5, -2.5]
+    out = []
+    for _ in range(1500):
+        lo, hi = sorted((rng.choice(edges) if rng.random() < 0.3 else rng.uniform(-10.0, 10.0),
+                         rng.choice(edges) if rng.random() < 0.3 else rng.uniform(-10.0, 10.0)))
+        r = rng.random()
+        if r < 0.1:
+            v = NAN
+        elif r < 0.3:
+            v = rng.choice(edges)
+        elif r < 0.4:
+            v = rand_double(rng, 0, 2046)
+        else:
+            v = rng.uniform(-12.0, 12.0)
+        out.append((v, lo, hi))
+    return out
+
+
 def all_cases():
     rng = random.Random(SEED)
     cases = []
@@ -186,6 +326,14 @@ def all_cases():
         cases += [(name, args) for args in pow_inputs(rng)]
     for name in TRIG:
         cases += [(name, args) for args in unary_inputs(rng, name)]
+    for name in MORE_UNARY:
+        cases += [(name, args) for args in unary_inputs(rng, name)]
+    for name in MORE_BINARY:
+        cases += [(name, args) for args in binary_inputs(rng, name)]
+    for name in TERNARY:
+        cases += [(name, args) for args in fclamp_inputs(rng)]
+    for name in NULLARY:
+        cases.append((name, ()))
     return cases
 
 
@@ -274,7 +422,123 @@ def ref_pow(x, y):
     return -mag if negative else mag
 
 
+def mp(fn, *xs):
+    """fn of the arguments in mpmath at precision_for them, rounded once."""
+    with mpmath.workprec(precision_for(*xs)):
+        return round_once(fn(*[mpmath.mpf(x) for x in xs]))
+
+
+def ref_atan2(y, x):
+    """C99 Annex F.9.1.4, then mpmath for the finite nonzero remainder."""
+    if math.isnan(x) or math.isnan(y):
+        return NAN
+    left = math.copysign(1.0, x) < 0
+    if y == 0:
+        return math.copysign(math.pi, y) if left else y
+    if x == 0:
+        return math.copysign(math.pi / 2, y)
+    if math.isinf(x):
+        if math.isinf(y):
+            return math.copysign(mp(lambda: 3 * mpmath.pi / 4) if left else math.pi / 4, y)
+        return math.copysign(math.pi if left else 0.0, y)
+    if math.isinf(y):
+        return math.copysign(math.pi / 2, y)
+    return mp(mpmath.atan2, y, x)
+
+
+def ref_more(name, args):
+    """The functions added after the trig ones, C99 Annex F special cases first."""
+    if name == "nan":
+        return NAN
+    if name == "inf":
+        return INF
+    if name == "atan2":
+        return ref_atan2(args[0], args[1])
+    if name == "fclamp":
+        v, lo, hi = args
+        return lo if v < lo else hi if v > hi else v
+    if name in ("hypot", "fmod", "copysign", "fmin", "fmax"):
+        x, y = args
+        if name == "copysign":
+            return math.copysign(x, y)
+        if name == "fmin":
+            return x if x < y else y
+        if name == "fmax":
+            return x if x > y else y
+        if name == "hypot":
+            if math.isinf(x) or math.isinf(y):
+                return INF
+            if math.isnan(x) or math.isnan(y):
+                return NAN
+            return mp(mpmath.hypot, x, y)
+        if math.isnan(x) or math.isnan(y) or math.isinf(x) or y == 0:
+            return NAN
+        if math.isinf(y):
+            return x
+        return math.fmod(x, y)  # C's fmod, which is exact
+    x = args[0]
+    if name == "to_degrees":
+        return math.degrees(x)
+    if name == "to_radians":
+        return math.radians(x)
+    if name == "fabs":
+        return abs(x)
+    if math.isnan(x):
+        return NAN
+    if name in ("asin", "acos"):
+        if abs(x) > 1:
+            return NAN
+        if x == 0 and name == "asin":
+            return x
+        return mp(mpmath.asin if name == "asin" else mpmath.acos, x)
+    if name == "atan":
+        if math.isinf(x):
+            return math.copysign(math.pi / 2, x)
+        return x if x == 0 else mp(mpmath.atan, x)
+    if name == "sinh":
+        if math.isinf(x) or x == 0:
+            return x
+        return math.copysign(INF, x) if abs(x) > 1000 else mp(mpmath.sinh, x)
+    if name == "cosh":
+        if math.isinf(x) or abs(x) > 1000:
+            return INF
+        return 1.0 if x == 0 else mp(mpmath.cosh, x)
+    if name == "tanh":
+        if x == 0:
+            return x
+        return math.copysign(1.0, x) if abs(x) > 40 else mp(mpmath.tanh, x)
+    if name in ("log2", "log10"):
+        if x < 0:
+            return NAN
+        if x == 0:
+            return -INF
+        if x == INF:
+            return INF
+        return mp(lambda v: mpmath.log(v, 2 if name == "log2" else 10), x)
+    if name == "log1p":
+        if x < -1:
+            return NAN
+        if x == -1:
+            return -INF
+        if x == INF or x == 0:
+            return x
+        return mp(mpmath.log1p, x)
+    if name == "expm1":
+        if x == INF or x > 1000:
+            return INF
+        if x == -INF or x < -1000:
+            return -1.0
+        return x if x == 0 else mp(mpmath.expm1, x)
+    if name == "cbrt":
+        if math.isinf(x) or x == 0:
+            return x
+        return math.copysign(mp(mpmath.cbrt, abs(x)), x)
+    raise SystemExit(f"ulp_oracle.py: no reference for {name}")
+
+
 def reference(name, args):
+    if name in MORE_UNARY or name in MORE_BINARY or name in TERNARY or name in NULLARY:
+        return ref_more(name, args)
     x = args[0]
     if name == "pow":
         return ref_pow(x, args[1])
@@ -407,7 +671,7 @@ def main(argv):
     if len(argv) == 2 and argv[1] == "cases":
         out = sys.stdout
         for name, args in all_cases():
-            out.write(name + " " + " ".join(str(bits(a)) for a in args) + "\n")
+            out.write(" ".join([name] + [str(bits(a)) for a in args]) + "\n")
         return 0
     if len(argv) == 5 and argv[1] == "check":
         return check(argv[2], argv[3], argv[4])
