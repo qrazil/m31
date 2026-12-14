@@ -1,0 +1,19 @@
+read 22 lines: 2 comments, 1 blank, 1 header, 18 records
+rejected 6:
+  line 11: qty "1x": invalid digit
+  line 12: price "n/a" is not a number
+  line 13: expected 6 fields, got 5
+  line 14: qty "99999999999999999999": the number is outside an int's range
+  line 17: empty region
+  line 21: qty "": no digits to parse
+kept 11 (dropped 1 with qty 0)
+dates 2026-11-01 .. 2026-11-10
+
+region   rows   qty   revenue     avg
+east        4    65    126.97   1.953
+north       4    30    196.24   6.541
+south       2     7    133.97  19.139
+west        1     7     49.70   7.100
+total      11   109    506.88   4.650
+
+tags: bulk=4 gift=4 promo=6 return=1

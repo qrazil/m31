@@ -1,0 +1,24 @@
+            Quarterly orders, Q4 2026
+==================================================
+Item                 Units  Unit price      Amount
+---------------  ---------  ----------  ----------
+Café crème           1,250        3.40    4,250.00
+東京 tea set            48      129.99    6,239.52
+Größe XL hoodie        312       44.95   14,024.40
+Widget           1,234,567        0.07   86,419.69
+Gadget pro              15    1,999.00   29,985.00
+Ünïcode mug              9       12.50      112.50
+Ring binder        100,000        1.00  100,500.00
+返品 (returns)          -3      129.99     -389.97
+---------------  ---------  ----------  ----------
+Total            1,336,198              241,141.14
+
+8 lines, mean price per unit 0.1805
+
+  Amounts are units times the unit price, before
+  tax and shipping. Returns are entered as
+  negative units and reduce the total. Items are
+  listed in the order they were first ordered; the
+  widest name sets the first column, counted in
+  terminal cells so that names in any script line
+  up.

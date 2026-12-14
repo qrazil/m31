@@ -1,0 +1,22 @@
+London     -> Paris           343.557 km  bearing 148.1
+Paris      -> Berlin          877.465 km  bearing  58.2
+Berlin     -> Berlin            0.000 km  bearing     -
+Berlin     -> Rome          1,182.548 km  bearing 183.7
+Rome       -> Madrid        1,364.173 km  bearing 268.5
+Madrid     -> Reykjavík     2,891.367 km  bearing 341.9
+Reykjavík  -> New York      4,202.768 km  bearing 257.3
+New York   -> Quito         4,569.466 km  bearing 186.8
+Quito      -> Honolulu      8,916.725 km  bearing 291.7
+Honolulu   -> Wellington    7,510.655 km  bearing 201.9
+Wellington -> Sydney        2,225.758 km  bearing 284.1
+Sydney     -> Tokyo         7,825.829 km  bearing 350.0
+Tokyo      -> Singapore     5,311.231 km  bearing 232.2
+Singapore  -> Nairobi       7,454.959 km  bearing 268.0
+Nairobi    -> London        6,820.536 km  bearing 334.8
+legs:     15
+total:    61,497.036 km (38,212.5 mi)
+mean:     4,099.802 km
+stddev:   2,959.119 km
+shortest: 0.000 km
+longest:  8,916.725 km
+centroid: 64.620, 14.263

@@ -1,0 +1,137 @@
+import io;
+import math;
+import text;
+import text.unicode;
+
+/*
+ * End to end: numeric code. Standard input is a route, one stop per line
+ * (name, latitude, longitude in degrees, tab separated). The program prints
+ * the great-circle distance and initial bearing of every leg, then the
+ * total, mean, population standard deviation, shortest and longest leg, and
+ * the centroid of the stops on the sphere -- haversine, atan2, hypot and
+ * fmod, printed with `to_fixed`.
+ *
+ * Written from `m31c -doc` output for io, math, text and text.unicode alone
+ * (milestone M9). oracle.py is the same program in CPython:
+ *
+ *     python3 -I oracle.py < main.in | diff - main.out
+ */
+
+/** The mean Earth radius (IUGG), in kilometres. */
+const float EARTH_RADIUS_KM = 6371.0088;
+const float KM_PER_MILE = 1.609344;
+
+type Stop {
+    str name;
+    float latitude;
+    float longitude;
+}
+
+/** The great-circle distance from `from` to `dest` in kilometres, by the
+ * haversine formula. */
+float distance_km(Stop from, Stop dest) {
+    float phi1 = math.to_radians(from.latitude);
+    float phi2 = math.to_radians(dest.latitude);
+    float half_dphi = math.to_radians(dest.latitude - from.latitude) / 2.0;
+    float half_dlambda = math.to_radians(dest.longitude - from.longitude) / 2.0;
+    float sin_dphi = math.sin(half_dphi);
+    float sin_dlambda = math.sin(half_dlambda);
+    float chord = sin_dphi * sin_dphi + math.cos(phi1) * math.cos(phi2) * sin_dlambda * sin_dlambda;
+    return 2.0 * EARTH_RADIUS_KM * math.asin(math.sqrt(math.fmin(chord, 1.0)));
+}
+
+/** The initial compass bearing from `from` towards `dest`, in [0, 360). */
+float bearing_degrees(Stop from, Stop dest) {
+    float phi1 = math.to_radians(from.latitude);
+    float phi2 = math.to_radians(dest.latitude);
+    float dlambda = math.to_radians(dest.longitude - from.longitude);
+    float east = math.sin(dlambda) * math.cos(phi2);
+    float north = math.cos(phi1) * math.sin(phi2) - math.sin(phi1) * math.cos(phi2) * math.cos(dlambda);
+    return math.fmod(math.to_degrees(math.atan2(east, north)) + 360.0, 360.0);
+}
+
+Result<List<Stop>, io.Error> read_route(io.File input) {
+    List<Stop> stops = [];
+    bool is_done = false;
+    while (!is_done) {
+        Option<str> next = io.read_line_of(input, 4096)?;
+        match (next) {
+            case Some(str line): {
+                List<str> fields = line.split("\t");
+                if (!line.starts_with("#") && fields.size() == 3) {
+                    float latitude = fields[1].parse_float().or(math.nan());
+                    float longitude = fields[2].parse_float().or(math.nan());
+                    stops.push(Stop(fields[0], latitude, longitude));
+                }
+            }
+            case None: {
+                is_done = true;
+            }
+        }
+    }
+    return Result<List<Stop>, io.Error>.Ok(stops);
+}
+
+str format_km(float value) {
+    return text.group_digits(value.to_fixed(3)) + " km";
+}
+
+void report(List<Stop> stops) {
+    int name_width = 0;
+    for (Stop stop in stops) {
+        name_width = math.max(name_width, unicode.width(stop.name));
+    }
+    List<float> legs = [];
+    float total = 0.0;
+    for (int index in 1 .. stops.size()) {
+        Stop from = stops[index - 1];
+        Stop dest = stops[index];
+        float leg = distance_km(from, dest);
+        legs.push(leg);
+        total = total + leg;
+        str route = unicode.pad(from.name, name_width, unicode.Align.Left) + " -> " + unicode.pad(dest.name, name_width, unicode.Align.Left);
+        str bearing = "-";
+        if (leg > 0.0) {
+            bearing = bearing_degrees(from, dest).to_fixed(1);
+        }
+        print(route + unicode.pad(format_km(leg), 16, unicode.Align.Right) + "  bearing " + unicode.pad(bearing, 5, unicode.Align.Right));
+    }
+    float count = float(legs.size());
+    float mean = total / count;
+    float squares = 0.0;
+    for (float leg in legs) {
+        squares = squares + (leg - mean) * (leg - mean);
+    }
+    float stddev = math.sqrt(squares / count);
+    List<float> sorted = legs.slice(0, legs.size());
+    sorted.sort();
+    print("legs:     " + legs.size().to_str());
+    print("total:    " + format_km(total) + " (" + text.group_digits((total / KM_PER_MILE).to_fixed(1)) + " mi)");
+    print("mean:     " + format_km(mean));
+    print("stddev:   " + format_km(stddev));
+    print("shortest: " + format_km(sorted[0]));
+    print("longest:  " + format_km(sorted[sorted.size() - 1]));
+    // The centroid: the mean of the stops as unit vectors, projected back.
+    float sum_x = 0.0;
+    float sum_y = 0.0;
+    float sum_z = 0.0;
+    for (Stop stop in stops) {
+        float phi = math.to_radians(stop.latitude);
+        float lambda = math.to_radians(stop.longitude);
+        sum_x = sum_x + math.cos(phi) * math.cos(lambda);
+        sum_y = sum_y + math.cos(phi) * math.sin(lambda);
+        sum_z = sum_z + math.sin(phi);
+    }
+    float centre_lat = math.to_degrees(math.atan2(sum_z, math.hypot(sum_x, sum_y)));
+    float centre_lon = math.to_degrees(math.atan2(sum_y, sum_x));
+    print("centroid: " + centre_lat.to_fixed(3) + ", " + centre_lon.to_fixed(3));
+}
+
+match (read_route(io.stdin())) {
+    case Ok(List<Stop> stops): {
+        report(stops);
+    }
+    case Err(io.Error error): {
+        io.eprint("geo: " + error.to_str());
+    }
+}

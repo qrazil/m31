@@ -1,0 +1,22 @@
+# sales export, November 2026 (tab separated)
+date	region	product	qty	unit_price	tags
+2026-11-01	north	widget	12	2.50	promo,bulk
+2026-11-01	south	gadget	3	19.99	
+2026-11-02	north	gadget	1	19.99	gift
+2026-11-02	east	widget	40	2.35	bulk
+2026-11-03	west	gizmo	7	7.10	promo
+
+2026-11-03	south	widget	0	2.50	promo
+2026-11-04	east	gizmo	2	7.10	gift,promo
+2026-11-04	north	widget	1x	2.50	
+2026-11-05	west	gadget	5	n/a	
+2026-11-05	west	widget	9	2.50
+2026-11-06	south	gizmo	99999999999999999999	7.10	bulk
+2026-11-06	east	gadget	-2	19.99	return
+2026-11-07	north	gizmo	15	6.95	bulk,promo
+2026-11-07		widget	3	2.50	
+2026-11-08	south	gadget	4	18.50	promo,gift
+2026-11-09	east	widget	25	2.35	bulk,promo
+# end of export
+2026-11-10	west	gizmo		7.10	
+2026-11-10	north	gadget	2	21.00	gift

@@ -1,0 +1,146 @@
+import io;
+import text;
+
+/*
+ * End to end: a data-munging script over a tab-separated export. It reads
+ * standard input, skips comments and the header, rejects malformed records
+ * with the reason (`text.parse_int` says why a number is not one), filters
+ * out zero quantities, and totals quantity and revenue by region and by tag.
+ *
+ * Written from `m31c -doc` output for io and text alone (milestone M9).
+ * oracle.py is the same script in CPython:
+ *
+ *     python3 -I oracle.py < main.in | diff - main.out
+ */
+
+const int FIELDS = 6;
+
+/** One region's running totals. */
+type Totals {
+    int rows = 0;
+    int quantity = 0;
+    float revenue = 0.0;
+}
+
+/** Why a record was refused, or an empty string if it was not. */
+str problem_with(List<str> fields) {
+    if (fields.size() != FIELDS) {
+        return "expected " + FIELDS.to_str() + " fields, got " + fields.size().to_str();
+    }
+    if (fields[1] == "") {
+        return "empty region";
+    }
+    match (text.parse_int(fields[3])) {
+        case Ok(int quantity): {
+        }
+        case Err(text.ParseError error): {
+            return "qty \"" + fields[3] + "\": " + error.to_str();
+        }
+    }
+    if (fields[4].parse_float().is_none()) {
+        return "price \"" + fields[4] + "\" is not a number";
+    }
+    return "";
+}
+
+str average(Totals totals) {
+    if (totals.quantity == 0) {
+        return "-";
+    }
+    return (totals.revenue / float(totals.quantity)).to_fixed(3);
+}
+
+str row(str name, Totals totals) {
+    return text.pad_right(name, 8) + text.pad_left(totals.rows.to_str(), 5) + text.pad_left(totals.quantity.to_str(), 6) + text.pad_left(totals.revenue.to_fixed(2), 10) + text.pad_left(average(totals), 8);
+}
+
+void add(Totals totals, int quantity, float amount) {
+    totals.rows = totals.rows + 1;
+    totals.quantity = totals.quantity + quantity;
+    totals.revenue = totals.revenue + amount;
+}
+
+List<str> lines = [];
+match (io.stdin().read_all()) {
+    case Ok(bytes data): {
+        lines = text.lines(data.utf8().or(""));
+    }
+    case Err(io.Error error): {
+        io.eprint("tsv: " + error.to_str());
+    }
+}
+int comments = 0;
+int blanks = 0;
+bool has_header = false;
+int records = 0;
+int zero_rows = 0;
+List<str> rejected = [];
+Map<str, Totals> by_region = {};
+Map<str, int> by_tag = {};
+List<str> dates = [];
+Totals grand = Totals();
+for (int index in 0 .. lines.size()) {
+    str line = lines[index];
+    str where = "line " + (index + 1).to_str() + ": ";
+    if (line.trim() == "") {
+        blanks = blanks + 1;
+        continue;
+    }
+    if (line.starts_with("#")) {
+        comments = comments + 1;
+        continue;
+    }
+    if (!has_header) {
+        has_header = true;
+        continue;
+    }
+    records = records + 1;
+    List<str> fields = line.split("\t");
+    str problem = problem_with(fields);
+    if (problem != "") {
+        rejected.push(where + problem);
+        continue;
+    }
+    int quantity = fields[3].parse_int().or(0);
+    if (quantity == 0) {
+        zero_rows = zero_rows + 1;
+        continue;
+    }
+    float amount = float(quantity) * fields[4].parse_float().or(0.0);
+    str region = fields[1];
+    if (!by_region.contains(region)) {
+        by_region.set(region, Totals());
+    }
+    add(by_region.get(region).or(grand), quantity, amount);
+    add(grand, quantity, amount);
+    if (fields[5] != "") {
+        for (str tag in fields[5].split(",")) {
+            by_tag.set(tag, by_tag.get(tag).or(0) + 1);
+        }
+    }
+    dates.push(fields[0]);
+}
+print("read " + lines.size().to_str() + " lines: " + comments.to_str() + " comments, " + blanks.to_str() + " blank, 1 header, " + records.to_str() + " records");
+print("rejected " + rejected.size().to_str() + ":");
+for (str reason in rejected) {
+    print("  " + reason);
+}
+print("kept " + grand.rows.to_str() + " (dropped " + zero_rows.to_str() + " with qty 0)");
+dates.sort();
+print("dates " + dates[0] + " .. " + dates[dates.size() - 1]);
+print("");
+print(text.pad_right("region", 8) + text.pad_left("rows", 5) + text.pad_left("qty", 6) + text.pad_left("revenue", 10) + text.pad_left("avg", 8));
+List<str> regions = by_region.keys();
+regions.sort();
+for (str region in regions) {
+    print(row(region, by_region.get(region).or(grand)));
+}
+print(row("total", grand));
+print("");
+List<str> tags = by_tag.keys();
+tags.sort();
+List<str> tag_parts = [];
+for (str tag in tags) {
+    tag_parts.push(tag + "=" + by_tag.get(tag).or(0).to_str());
+}
+print("tags: " + tag_parts.join(" "));

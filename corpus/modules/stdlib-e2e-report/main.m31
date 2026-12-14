@@ -1,0 +1,121 @@
+import io;
+import math;
+import text;
+import text.unicode;
+
+/*
+ * End to end: a report. Standard input holds a title, a note and order
+ * lines (item, units, unit price; tab separated). The program prints a
+ * table whose columns line up in a terminal whatever script the item names
+ * are in -- `unicode.pad` counts cells, so an ideograph is two -- with
+ * grouped digits and two decimal places, a total row, the title centred
+ * over the table and the note wrapped to the table's width.
+ *
+ * Written from `m31c -doc` output for io, math, text and text.unicode alone
+ * (milestone M9). oracle.py is the same program in CPython:
+ *
+ *     python3 -I oracle.py < main.in | diff - main.out
+ */
+
+type Order {
+    str item;
+    int units;
+    float price;
+}
+
+/** The four cells of one table row, padded to `widths`, two spaces apart.
+ * The first column is text and goes left; the numbers go right. */
+str table_row(List<str> cells, List<int> widths) {
+    List<str> padded = [];
+    for (int index in 0 .. cells.size()) {
+        unicode.Align align = unicode.Align.Right;
+        if (index == 0) {
+            align = unicode.Align.Left;
+        }
+        padded.push(unicode.pad(cells[index], widths[index], align));
+    }
+    return text.trim_end(padded.join("  "));
+}
+
+str money(float amount) {
+    return text.group_digits(amount.to_fixed(2));
+}
+
+str title = "";
+str note = "";
+List<Order> orders = [];
+io.File input = io.stdin();
+bool is_done = false;
+while (!is_done) {
+    match (io.read_line_of(input, 4096)) {
+        case Ok(Option<str> next): {
+            match (next) {
+                case Some(str line): {
+                    List<str> fields = line.split("\t");
+                    if (fields[0] == "title") {
+                        title = fields[1];
+                    } else if (fields[0] == "note") {
+                        note = fields[1];
+                    } else if (fields.size() == 3 && fields[0] != "item") {
+                        Option<int> units = fields[1].parse_int();
+                        Option<float> price = fields[2].parse_float();
+                        if (units.is_some() && price.is_some()) {
+                            orders.push(Order(fields[0], units.or(0), price.or(0.0)));
+                        }
+                    }
+                }
+                case None: {
+                    is_done = true;
+                }
+            }
+        }
+        case Err(io.Error error): {
+            io.eprint("report: " + error.to_str());
+            is_done = true;
+        }
+    }
+}
+List<List<str>> rows = [];
+rows.push(["Item", "Units", "Unit price", "Amount"]);
+int total_units = 0;
+float total_amount = 0.0;
+for (Order order in orders) {
+    float amount = float(order.units) * order.price;
+    total_units = total_units + order.units;
+    total_amount = total_amount + amount;
+    rows.push([order.item, text.group_digits(order.units.to_str()), money(order.price), money(amount)]);
+}
+List<str> footer = ["Total", text.group_digits(total_units.to_str()), "", money(total_amount)];
+List<int> widths = [0, 0, 0, 0];
+for (List<str> cells in rows) {
+    for (int index in 0 .. cells.size()) {
+        widths[index] = math.max(widths[index], unicode.width(cells[index]));
+    }
+}
+for (int index in 0 .. footer.size()) {
+    widths[index] = math.max(widths[index], unicode.width(footer[index]));
+}
+List<str> rules = [];
+int table_width = 0;
+for (int width in widths) {
+    rules.push("-".repeat(width));
+    table_width = table_width + width;
+}
+table_width = table_width + 2 * (widths.size() - 1);
+str rule = rules.join("  ");
+io.put(text.trim_end(unicode.pad(title, table_width, unicode.Align.Center)) + "\n");
+io.put("=".repeat(table_width) + "\n");
+io.put(table_row(rows[0], widths) + "\n");
+io.put(rule + "\n");
+for (int index in 1 .. rows.size()) {
+    io.put(table_row(rows[index], widths) + "\n");
+}
+io.put(rule + "\n");
+io.put(table_row(footer, widths) + "\n");
+io.put("\n");
+float mean = total_amount / float(total_units);
+io.put(orders.size().to_str() + " lines, mean price per unit " + mean.to_fixed(4) + "\n");
+io.put("\n");
+for (str line in unicode.wrap(note, table_width - 2)) {
+    io.put("  " + line + "\n");
+}
