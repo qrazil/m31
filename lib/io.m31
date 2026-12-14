@@ -8,8 +8,10 @@
  *   io.write_bytes(path, b)    -> Result<int, Error>    replace the contents with octets
  *   io.append(path, s)         -> Result<int, Error>    add text at the end
  *   io.eprint(s)               -> void                  a line to standard error
+ *   io.from_errno(n)           -> Error                 the `Error` for a Linux errno
  *
  *   io.open(path, mode:, perm:)  -> Result<File, Error>
+ *   io.Mode                    Read | Write | Append    how `open` opens the file
  *   io.stdin(), io.stdout(), io.stderr()  -> File       descriptors 0, 1 and 2
  *   f.read(n)                  -> Result<bytes, Error>  1..n bytes; empty only at the end
  *   f.read_all()               -> Result<bytes, Error>  everything to the end

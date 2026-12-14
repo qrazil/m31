@@ -79,6 +79,7 @@ pub float inf() {
     return 1.0 / zero;
 }
 
+/** Whether `x` is NaN: the one float that is not equal to itself. */
 pub bool is_nan(float x) {
     return x != x;
 }
@@ -1568,6 +1569,7 @@ float half_exp(float x) {
     return exp_wide(x - ln2_hi(), 0.0 - ln2_lo());
 }
 
+/// The magnitude of an int: `x` if it is not negative, otherwise `0 - x`.
 pub int abs(int x) {
     if (x < 0) {
         return 0 - x;
@@ -1587,6 +1589,7 @@ pub float fabs(float x) {
     return x;
 }
 
+/// The smaller of two ints; `second` when they are equal.
 pub int min(int first, int second) {
     if (first < second) {
         return first;
@@ -1594,6 +1597,7 @@ pub int min(int first, int second) {
     return second;
 }
 
+/// The larger of two ints; `second` when they are equal.
 pub int max(int first, int second) {
     if (first > second) {
         return first;
