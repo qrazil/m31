@@ -10,7 +10,10 @@
 #   docstring  `m31c -doc` is the parser: each `## <kind> \`name\`` section it
 #              prints is one pub item, and a section with nothing between its
 #              signature block and the next section has no `///` or `/** */`.
-#              Enum variants are not items: an enum's docstring may cover them.
+#              The `- field ...` / `- variant ...` list -doc prints after a
+#              type's or enum's docstring, continuation lines included, is
+#              not that docstring and does not count. Fields and variants are
+#              not items: the type's docstring may cover them.
 #   header     the leading comments of the file, up to the first docstring or
 #              line of code (the `/* ... API */` block and the blocks after
 #              it), must name the item as a word. A method `T.m` is named by
@@ -50,11 +53,12 @@ for f in "$@"; do
         /^## / {
             close_item()
             kind = $2; name = $3; gsub(/`/, "", name)
-            documented = 0; after_sig = 0; in_sig = 0; next
+            documented = 0; after_sig = 0; in_sig = 0; in_list = 0; next
         }
         /^# / { close_item(); next }
         name != "" && /^```/ { if (in_sig) { in_sig = 0; after_sig = 1 } else in_sig = 1; next }
-        name != "" && after_sig && !/^[ \t]*$/ { documented = 1 }
+        name != "" && after_sig && /^- (field|variant) / { in_list = 1; next }
+        name != "" && after_sig && !in_list && !/^[ \t]*$/ { documented = 1 }
         END { close_item() }')
 
     count=0
