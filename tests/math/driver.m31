@@ -1,7 +1,7 @@
 /* Bit-exact driver for the math ulp harness (tests/math/test_ulp.sh).
  *
- * Reads one case per line from stdin, `NAME [A [B]]`, where A and B are
- * the IEEE-754 bit patterns of the arguments as signed decimal ints (what
+ * Reads one case per line from stdin, `NAME [A [B [C]]]`, where A, B and C
+ * are the IEEE-754 bit patterns of the arguments as signed decimal ints (what
  * `to_bits()` gives), and prints the bit pattern of the result the same
  * way, one line per case. Nothing is judged here: ulp_oracle.py compares
  * every answer with an mpmath reference rounded once to double, so this
@@ -167,8 +167,12 @@ for (str line in read_input().split("\n")) {
             result = nullary(fields[0]);
         } else if (fields.size() == 2) {
             result = unary(fields[0], arg(fields, 1));
-        } else {
+        } else if (fields.size() == 3) {
             result = binary(fields[0], arg(fields, 1), arg(fields, 2));
+        } else if (fields[0] == "fclamp") {
+            result = math.fclamp(arg(fields, 1), arg(fields, 2), arg(fields, 3));
+        } else {
+            trap("driver.m31 has no function of three arguments " + fields[0]);
         }
         if (math.is_nan(result)) {
             print(9221120237041090560);

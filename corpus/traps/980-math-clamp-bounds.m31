@@ -1,0 +1,7 @@
+import math;
+
+/* Bounds the wrong way round are the caller's bug, not an empty range to
+ * clamp into: clamp traps rather than pick one of them. */
+int low = 10;
+int high = 1;
+print(math.clamp(5, low, high));

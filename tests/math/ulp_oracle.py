@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reference values and ulp checking for lib/math.m31 (tests/math/test_ulp.sh).
 
-    python3 -I ulp_oracle.py cases                     > cases   (NAME [A [B]], bits as signed ints)
+    python3 -I ulp_oracle.py cases                     > cases   (NAME [A [B [C]]], bits as signed ints)
     python3 -I ulp_oracle.py check CASES GOT BOUNDS            report; exit 1 naming any function over bound
 
 SEED: the sweep is drawn from random.Random(SEED) with SEED = 0x6d3331 ("m31"),
@@ -19,8 +19,8 @@ Sections, every unary function gets all of them (>= 3000 points each):
 pow gets its own pairs: specials x specials, whole exponents, fractions,
 bases near 1, negative bases. The other two-argument functions (atan2,
 hypot, fmod, copysign, fmin, fmax) get specials x specials, random pairs over
-the whole range and near 1, and pairs aimed at their own edges; nan() and
-inf() one case each.
+the whole range and near 1, and pairs aimed at their own edges; fclamp gets
+ordered bounds; nan() and inf() one case each.
 
 The reference is mpmath at >= 200 bits (more when an argument or the answer's
 scale needs it), rounded ONCE to double with Python's correctly rounded
@@ -60,7 +60,7 @@ BINARY = ["pow"]
 MORE_UNARY = ["asin", "acos", "atan", "sinh", "cosh", "tanh", "log2", "log10", "log1p",
               "expm1", "cbrt", "to_degrees", "to_radians", "fabs"]
 MORE_BINARY = ["atan2", "hypot", "fmod", "copysign", "fmin", "fmax"]
-TERNARY = []
+TERNARY = ["fclamp"]
 NULLARY = ["nan", "inf"]
 MASK64 = (1 << 64) - 1
 INF = float("inf")

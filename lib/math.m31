@@ -7,6 +7,10 @@
  *   math.is_nan(x), is_finite(x)  -> bool
  *   math.abs(n), fabs(x)       -> int, float   the magnitude
  *   math.min, max (int); fmin, fmax (float)   the smaller, the larger of two
+ *   math.clamp(v, lo, hi)      -> int     held to [lo, hi]; traps if lo > hi
+ *   math.fclamp(v, lo, hi)     -> float   the same; a NaN bound traps too
+ *   math.gcd(a, b), lcm(a, b)  -> int     never negative, as Python's
+ *   math.int_pow(base, n)      -> int     exact; traps on n < 0 or overflow
  *   math.trunc, floor, ceil, round(x)  -> float   exact
  *   math.sqrt(x)               -> float   exact (correctly rounded)
  *   math.cbrt(x), hypot(x, y)  -> float   within 1 ulp
@@ -1614,4 +1618,106 @@ pub float fmax(float first, float second) {
         return first;
     }
     return second;
+}
+
+/* ---- gcd, lcm, clamp, fclamp, int_pow: exact ------------------------------ */
+
+/** The greatest common divisor, never negative, as Python's `math.gcd`:
+ * `gcd(-4, 6)` is 2 and `gcd(0, 0)` is 0. The one answer an `int` cannot
+ * hold is 2^63 -- `gcd(INT_MIN, 0)` and `gcd(INT_MIN, INT_MIN)` -- and that
+ * traps as integer overflow, as `0 - INT_MIN` does. */
+pub int gcd(int first, int second) {
+    /* Euclid on the negated values: every int has a negation at or below
+     * zero, INT_MIN included, where the positive side would overflow. */
+    int left = first;
+    if (left > 0) {
+        left = 0 - left;
+    }
+    int right = second;
+    if (right > 0) {
+        right = 0 - right;
+    }
+    while (right != 0) {
+        /* INT_MIN % -1 would trap; anything modulo 1 leaves 1 to divide. */
+        if (right == -1) {
+            return 1;
+        }
+        int remainder = left % right;
+        left = right;
+        right = remainder;
+    }
+    return 0 - left;
+}
+
+/** The least common multiple, never negative, as Python's `math.lcm`:
+ * `lcm(-4, 6)` is 12 and `lcm(0, x)` is 0. An answer past `INT_MAX` --
+ * `lcm(INT_MIN, 1)` included -- traps as integer overflow. */
+pub int lcm(int first, int second) {
+    if (first == 0 || second == 0) {
+        return 0;
+    }
+    return abs(first / gcd(first, second)) * abs(second);
+}
+
+/** `value` held to [`low`, `high`]: `low` if it is below, `high` if it is
+ * above, `value` itself otherwise. `low > high` is a caller's bug and
+ * traps. */
+pub int clamp(int value, int low, int high) {
+    if (low > high) {
+        trap("math.clamp(): low is above high");
+    }
+    if (value < low) {
+        return low;
+    }
+    if (value > high) {
+        return high;
+    }
+    return value;
+}
+
+/** `clamp` for floats. A NaN `value` comes back NaN, and a zero `value`
+ * between zero bounds comes back as it is: -0.0 and 0.0 compare equal. A
+ * NaN bound or `low > high` traps, naming which. */
+pub float fclamp(float value, float low, float high) {
+    if (is_nan(low)) {
+        trap("math.fclamp(): low is NaN");
+    }
+    if (is_nan(high)) {
+        trap("math.fclamp(): high is NaN");
+    }
+    if (low > high) {
+        trap("math.fclamp(): low is above high");
+    }
+    if (value < low) {
+        return low;
+    }
+    if (value > high) {
+        return high;
+    }
+    return value;
+}
+
+/** `base` multiplied by itself `exponent` times, exactly: `int_pow(0, 0)`
+ * is 1 and `int_pow(-2, 63)` is INT_MIN. A negative exponent traps, and so
+ * does an answer an `int` cannot hold -- the integer overflow trap of `*`,
+ * as `base * base * ...` would give it. By repeated squaring, which only
+ * squares a base the answer is still to be multiplied by, so no step
+ * overflows unless the answer does. */
+pub int int_pow(int base, int exponent) {
+    if (exponent < 0) {
+        trap("math.int_pow(): exponent may not be negative");
+    }
+    int result = 1;
+    int factor = base;
+    int remaining = exponent;
+    while (remaining > 0) {
+        if (remaining % 2 == 1) {
+            result = result * factor;
+        }
+        remaining = remaining / 2;
+        if (remaining > 0) {
+            factor = factor * factor;
+        }
+    }
+    return result;
 }

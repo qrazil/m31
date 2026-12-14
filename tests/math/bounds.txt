@@ -17,14 +17,15 @@ pow:whole  1
 sin        1
 cos        1
 tan        1
-# Added in 0.15.0 (decision doc section 3.1). fabs, fmin, fmax, copysign
-# and fmod return one of their arguments or an exact result, and
+# Added in 0.15.0 (decision doc section 3.1). fabs, fmin, fmax, fclamp,
+# copysign and fmod return one of their arguments or an exact result, and
 # to_degrees/to_radians must equal CPython's one multiplication.
 nan        0
 inf        0
 fabs       0
 fmin       0
 fmax       0
+fclamp     0
 copysign   0
 fmod       0
 to_degrees 0

@@ -1,0 +1,8 @@
+import math;
+
+/* int_pow traps where `base * base * ...` would: 2^62 fits, 2^63 does not,
+ * and the trap is the language's own integer overflow, not a library
+ * message of its own. */
+int base = 2;
+print(math.int_pow(base, 62));
+print(math.int_pow(base, 63));
