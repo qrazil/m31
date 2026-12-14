@@ -76,8 +76,12 @@ document before it was written.
 - Corpus: `stdlib-math-trig`, `stdlib-math-more`, `stdlib-math-int`,
   `stdlib-io-writer`, `stdlib-text-group`, `stdlib-unicode-layout`, four
   end-to-end programs written from `m31c -doc` output alone
-  (`stdlib-e2e-wordfreq`, `-tsv`, `-geo`, `-report`), and traps for each
-  new caller's-bug check.
+  (`stdlib-e2e-wordfreq`, `-tsv`, `-geo`, `-report`), and traps for these
+  caller's-bug checks: a write through an `io.Writer` after `close()`,
+  `to_fixed` with negative places, `index_of` with `from:` inside a
+  character or past the end, `unicode.pad` with negative columns or a fill
+  that is not one narrow character, `unicode.wrap` to zero columns,
+  `math.clamp` with `lo > hi`, and `math.int_pow` overflow.
 
 ### Changed
 

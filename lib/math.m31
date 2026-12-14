@@ -606,6 +606,46 @@ float pow_plain(float x, float exponent) {
     return acc;
 }
 
+/* ---- fdlibm notice --------------------------------------------------------
+ *
+ * The trigonometric, inverse trigonometric and hyperbolic sections below
+ * derive from fdlibm source files, as FreeBSD msun carries them. Those files
+ * carry the notices that follow, which are kept here verbatim as they ask.
+ *
+ * e_rem_pio2.c, k_rem_pio2.c, k_sin.c, k_cos.c, e_atan2.c, e_asin.c,
+ * e_acos.c, e_sinh.c, e_cosh.c:
+ *
+ * ====================================================
+ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+ *
+ * Developed at SunSoft, a Sun Microsystems, Inc. business.
+ * Permission to use, copy, modify, and distribute this
+ * software is freely granted, provided that this notice
+ * is preserved.
+ * ====================================================
+ *
+ * s_atan.c, s_tanh.c:
+ *
+ * ====================================================
+ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+ *
+ * Developed at SunPro, a Sun Microsystems, Inc. business.
+ * Permission to use, copy, modify, and distribute this
+ * software is freely granted, provided that this notice
+ * is preserved.
+ * ====================================================
+ *
+ * k_tan.c:
+ *
+ * ====================================================
+ * Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.
+ *
+ * Permission to use, copy, modify, and distribute this
+ * software is freely granted, provided that this notice
+ * is preserved.
+ * ====================================================
+ */
+
 /* ---- sin, cos, tan --------------------------------------------------------
  *
  * The method and every coefficient below are fdlibm's (Sun Microsystems,
@@ -614,6 +654,7 @@ float pow_plain(float x, float exponent) {
  * k_cos.c and k_tan.c). Only the large-argument reduction is written
  * differently: fdlibm's k_rem_pio2.c works on floats, this one on exact
  * integer limbs, which is shorter here and needs no recomputation loop.
+ * fdlibm's notice for these files is kept in the fdlibm notice block above.
  *
  * Each function first writes |x| = n * pi/2 + y, with y in [-pi/4, pi/4]
  * held as a double-double (y0 + y1), then evaluates one of three kernels on
@@ -741,7 +782,8 @@ int exponent_bits(float x) {
     return x.to_bits() >> 52 & 0x7FF;
 }
 
-/* fdlibm's e_rem_pio2.c for x < 2^20. pi/2 is split into 33-bit parts --
+/* fdlibm's e_rem_pio2.c (notice in the fdlibm notice block) for x < 2^20.
+ * pi/2 is split into 33-bit parts --
  * pio2_1 = 1.5707963267341256, then 6.077100506303966e-11, then
  * 2.0222662487111665e-21 -- each with the remainder of pi/2 past it (the
  * `t` constants), so n times a part is exact for n < 2^20 and every
@@ -869,7 +911,8 @@ Reduced reduce_large(float x) {
 }
 
 /* sin(x + y) for |x + y| <= pi/4, y far below an ulp of x: fdlibm's
- * k_sin.c. x + x^3 * (S1 + x^2 * r(x^2)), with the polynomial's error under
+ * k_sin.c (notice in the fdlibm notice block, as for k_cos.c and k_tan.c
+ * below). x + x^3 * (S1 + x^2 * r(x^2)), with the polynomial's error under
  * 2^-58 and y entering through its first-order terms. */
 float sin_kernel(float x, float y) {
     float square = x * x;
@@ -1054,7 +1097,8 @@ pub float to_radians(float degrees) {
  * s_atan.c, e_atan2.c, e_asin.c, e_acos.c), as FreeBSD msun and musl carry
  * them. fdlibm's tests on the high 32 bits of a float are written as the
  * same comparisons on `|x|`, or on those bits through `to_bits`; the one
- * "clear the low word" trick is `& ~0xFFFFFFFF` on the pattern. */
+ * "clear the low word" trick is `& ~0xFFFFFFFF` on the pattern. fdlibm's
+ * notice for these files is kept in the fdlibm notice block above. */
 
 /* atan(0.5), atan(1), atan(1.5) and atan(inf), each split into a double
  * and the part of the true value past it. */
@@ -1483,7 +1527,8 @@ pub float hypot(float x, float y) {
  * e^x and e^-x nearly cancel, exp beyond. From 22 up e^-x is below 2^-63
  * of e^x and the answer is e^x / 2, which is computed as
  * e^(x - ln2) through exp_wide -- one rounding, and no overflow on the way
- * for the arguments just under the limit, where e^x itself overflows. */
+ * for the arguments just under the limit, where e^x itself overflows.
+ * fdlibm's notice for these files is kept in the fdlibm notice block above. */
 
 /** The hyperbolic sine. Within 2 ulp. `sinh(±0)` is ±0, `sinh(±inf)` is
  * ±inf, and past about 710.48 it overflows to ±inf. */
