@@ -3,6 +3,130 @@
 Versions follow the git tags of this repository. The dates are the day the
 change landed on master.
 
+## Unreleased
+
+The standard library round-out (docs/stdlib-roundout-decision.md): `io`,
+`math` and `text` grow until a CLI tool, a data-munging script, numeric code
+or a formatted report needs nothing else. Every name below was frozen in that
+document before it was written.
+
+### Added
+
+- **`x.to_fixed(places)`**, a built-in method on `float`: exactly `places`
+  digits after the point, correctly rounded from the exact binary value with
+  ties to even -- CPython's `format(x, f'.{places}f')` byte for byte, so
+  `2.675.to_fixed(2)` is `"2.67"` and `2.5.to_fixed(0)` is `"2"`. Never an
+  exponent; no point when `places` is 0; `nan`, `inf`, `-inf`; a negative
+  sign survives rounding to zero (`"-0.00"`). `places < 0` traps. Written in
+  the language (`lib/__floatfmt.m31`, big-integer work on the existing limb
+  helpers); on an `int` it is a compile error that says to write
+  `float(n).to_fixed(places)`. Reference §6.5a.
+- **`s.index_of(sub, from: i)`**: the optional named `from` (default 0)
+  starts the search at byte offset `i`, in place, so a loop that resumes at
+  `hit + sub.size()` stays linear. An empty `sub` is found at `i`; an offset
+  out of range or inside a character traps, as `substr`'s does. Reference
+  §6.5.
+- **`io`**: `io.put(s)` writes text to standard output with no newline, in
+  program order with `print`. `io.writer(target, capacity: 65536)` returns an
+  `io.Writer`, a buffer in front of any `io.Stream`, with `w.write(b)`,
+  `w.put(s)`, `w.flush()` and `w.close()`. A failed write is sticky (every
+  later call returns the same `Err`), `close()` flushes and leaves the target
+  open, a write after `close()` traps, and a `Writer` dropped while open
+  flushes in its destructor.
+- **`math`** constants `TAU`, `HALF_TAU` (pi) and `EULER` (e), the same bits
+  as CPython's `math.tau`, `math.pi` and `math.e`. There is no `PI` and no
+  `E`: those names do not pass the lint's naming rule, and the rule is
+  unchanged.
+- **`math`** float functions, each with a measured bound
+  (`tests/math/bounds.txt`) and C99 Annex F special values: `sin`, `cos`,
+  `tan` within 1 ulp over every finite double (Cody-Waite reduction below
+  2^20, Payne-Hanek above); `asin`, `acos`, `atan` within 1 ulp; `atan2`,
+  `sinh`, `cosh`, `tanh` within 2; `log2`, `log10`, `log1p`, `expm1`,
+  `cbrt`, `hypot` within 1; `fmod` and `copysign` exact; `to_degrees` and
+  `to_radians` bit-equal to CPython's `math.degrees` and `math.radians`.
+- **`math`** integer helpers, exact: `gcd` and `lcm` (never negative, as
+  Python's), `int_pow(base, exponent)` (traps on a negative exponent and on
+  overflow, exactly where `base * base * ...` would), `clamp(value, low,
+  high)` and `fclamp` (trap when `low > high`; `fclamp` also on a NaN bound).
+- **`text.group_digits(number, sep: ",")`** puts a separator between every
+  three digits of the leading digit run after an optional sign, so it serves
+  `n.to_str()` and `x.to_fixed(p)` output alike: `"-1234.50"` becomes
+  `"-1,234.50"`. Text with no leading digits comes back unchanged.
+- **`text.unicode`**: `pad(text, columns, align, fill: " ")` and
+  `wrap(text, columns)`, both counting terminal cells by `unicode.width`, and
+  `enum Align { Left; Right; Center; }`, which names where the TEXT goes (as
+  Python's `<`, `>`, `^`). `pad` never truncates and puts an odd `Center`
+  cell on the right; `wrap` fills greedily and breaks an over-wide word at
+  grapheme cluster boundaries. A negative `columns`, a `fill` that is not one
+  cluster one cell wide, and `wrap` columns below 1 trap.
+- **`tests/math/test_ulp.sh`**: builds `tests/math/driver.m31` with gcc and
+  clang, requires both to print the same bits, and measures every `pub`
+  float function of `lib/math.m31` against mpmath (200 bits, rounded once)
+  on a fixed seeded sweep that includes subnormals, ±0, ±inf, NaN, 1e22,
+  1e300 and 2^1023. It fails naming any function over its bound in
+  `tests/math/bounds.txt`.
+- **Standalone checkers**, run by hand (`gates.sh` does not call them):
+  `tests/oracles/run_all.sh` re-runs every `corpus/modules/*/oracle.py`
+  against its `main.out`, then the ulp harness,
+  `tests/text/test_fixed_sweep.sh` (`to_fixed` against CPython) and
+  `tests/io/test_seek.sh`; `tests/docs/check_docstrings.sh` checks from
+  `m31c -doc` output that every public item of `io`, `math`, `text` and
+  `text/*` has a docstring and is named in its module's header.
+  `scripts/one.sh` runs a single corpus case through `scripts/run.sh`.
+- Corpus: `stdlib-math-trig`, `stdlib-math-more`, `stdlib-math-int`,
+  `stdlib-io-writer`, `stdlib-text-group`, `stdlib-unicode-layout`, four
+  end-to-end programs written from `m31c -doc` output alone
+  (`stdlib-e2e-wordfreq`, `-tsv`, `-geo`, `-report`), and traps for each
+  new caller's-bug check.
+
+### Changed
+
+- **`./build.sh` and the `m31c -init` templates (`build.sh`, `test.sh`)
+  compile with `-ffp-contract=off`**, as `scripts/run.sh` already did, so a C
+  compiler cannot fuse `a * b + c` into one rounding. Float results are the
+  same on targets with and without FMA, and `lib/math.m31`'s exact steps
+  hold.
+- **`math.log` is within 1 ulp and `math.pow` within 3** (1 for a whole
+  exponent), measured. `log` measured 2 ulp and `pow` up to 199 ulp for a
+  fractional exponent on a tiny or huge base (`pow(5e-324, -0.5)`); `log`
+  and `exp` now work in double-double and round once at the end. Still no
+  libm, no `prim` and no C anywhere in `lib/math.m31`.
+- **`lib/text.m31`'s "NOT here" block** reverses two of its entries:
+  `index_of_from` is now the built-in `s.index_of(sub, from:)`, and
+  `center` and `wrap` are `unicode.pad(s, n, Align.Center)` and
+  `unicode.wrap` -- in `unicode`, where that block already said cell
+  widths belong. The other entries are unchanged.
+- **`io` buffering is opt-in**: `File` stays unbuffered and has no `flush`;
+  buffered writes are `io.writer(f)`, which has one. `io.Stream` stays one
+  interface; `io.Writer` is a buffer in front of a `Stream`, not its write
+  half.
+- Docstrings: `unicode.width` now states its rules and its three known
+  gaps (a skin tone after a non-emoji base, a bare U+FE0F, a lone regional
+  indicator), which `pad` and `wrap` inherit; `regex.Group`, `regex.Match`,
+  `math.is_nan`, `abs`, `min`, `max` and `regex.Regex` gained docstrings.
+- docs/roadmap.md and docs/stdlib-decision.md describe `io`, `math` and
+  `text` as they are after this release.
+
+### Compatibility
+
+- **New built-in methods:** `to_fixed` on `float`, and a named `from:` on
+  `str.index_of`. A call `x.to_fixed(...)` on a `float` is now the
+  built-in; `index_of` with any other named argument is still an error.
+- **New module names** (listed under Added) are reached only qualified --
+  `math.sin`, `io.put`, `unicode.Align` -- so none of them can collide with
+  or shadow a name in a program, even one that declares its own `sin` or
+  `pad`.
+- **Float output can change in the last bit**: `math.log`, `math.exp` and
+  `math.pow` now round once from double-double, so a program printing their
+  results may print a different, closer neighbour than 0.14.2 did. A program
+  built on an FMA target (arm64, or `-march=native`) may also print
+  different float bits, because `-ffp-contract=off` stops fusion its earlier
+  builds had. x86-64 without `-march` has no FMA and is unaffected by the
+  flag.
+- Projects generated by an earlier `m31c -init` keep their `build.sh` and
+  `test.sh`; add `-ffp-contract=off` to their `cc` lines by hand to get the
+  same float results as the corpus.
+
 ## 0.14.2 (2026-11-05)
 
 ### Fixed

@@ -508,7 +508,26 @@ const int HANGUL_COUNT = 11172;
  * this text", and a program that cares whether its text has control characters
  * asks that separately. */
 
-/// The width of `text` in terminal columns.
+/** The width of `text` in terminal columns, counted per grapheme cluster.
+ *
+ *     unicode.width("abc")                 == 3
+ *     unicode.width("\u{6f22}\u{5b57}")    == 4
+ *     unicode.width("e\u{301}")            == 1
+ *     unicode.width("\u{1f44d}\u{1f3fd}")  == 2
+ *
+ * Each cluster is measured once, by its base character: East Asian Wide or
+ * Fullwidth is 2; a cluster carrying U+FE0F (the emoji presentation
+ * selector) is 2; a pair of regional indicators -- a flag -- is 2; a base
+ * that is a combining mark, a format character or a control is 0; anything
+ * else is 1. A control character is 0, not an error.
+ *
+ * No standard says what a terminal draws, and these are the rules the common
+ * terminals agree on. Known gaps, not closed in this release: an emoji skin
+ * tone after a base that is not an emoji (`"a\u{1f3fd}"`) is one cluster of
+ * width 1 where a terminal may draw three; a bare U+FE0F makes any cluster 2,
+ * even after a character with no emoji form; and a lone regional indicator,
+ * half a flag, is 1 where most terminals draw 2. `pad` and `wrap` inherit
+ * all three. */
 pub int width(str text) {
     List<int> starts = cluster_starts(text);
     int total = 0;

@@ -2313,7 +2313,7 @@ and `from_` make them a visible pair, the one Rust uses.
 
 | | |
 |---|---|
-| `print(x)` | `int`, `float`, `bool`, `str`, or anything with `to_str`; one argument, newline-terminated. Not `bytes` (§3.10) |
+| `print(x)` | `int`, `float`, `bool`, `str`, or anything with `to_str`; one argument, newline-terminated. Not `bytes` (§3.10). Text with no newline is `io.put(s)`, and buffered output an `io.Writer` (`lib/io.m31`) |
 | `concat(a, b)` | joins two `str` |
 | `clone(x)` | a **shallow** copy; not of a type with a destructor (§4.4) |
 | `int(x)`, `bool(x)`, `str(x)`, `bytes(x)` | convert a distinct value to its base |

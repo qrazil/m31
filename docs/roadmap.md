@@ -229,7 +229,15 @@ Done: the three primitives a library cannot write from inside —
 `str.byte_at`, `str.parse_int`/`parse_float` returning `Option`, and `to_str`
 on `int`, `float` and `bool`.
 
-Next: `io`, then `math`, then `text`. Two of the three features this line
+Done: `io`, `math` and `text`, rounded out in 0.15.0
+(docs/stdlib-roundout-decision.md) so a CLI tool, a data-munging script,
+numeric code or a report needs nothing else: `io.put` and a buffered
+`io.Writer`; `math` trigonometry, inverse trigonometry, hyperbolics,
+`log2`/`log10`/`log1p`/`expm1`, `cbrt`, `hypot`, `fmod` and the integer
+helpers, every float function measured against mpmath by
+`tests/math/test_ulp.sh`; `text.group_digits`, and `unicode.pad`/`wrap` by
+terminal cells; and two built-ins, `x.to_fixed(places)` and
+`s.index_of(sub, from: i)`. Two of the three features this line
 used to say were waiting on function references were not: `sort()` orders a
 list of a user type by the type's own `cmp`, and a `Map` keys on a user type
 that declares `int T.hash()` and `bool T.eq(T other)` -- both through
