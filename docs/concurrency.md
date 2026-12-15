@@ -507,9 +507,16 @@ main OS thread polled for program end every 1 ms (about 2 per request).
   wake for itself instead of waking an idle carrier: it will draw the
   work as soon as the current green thread switches out, usually
   microseconds later. It keeps the wake only when the hand-off is the
-  only item in the shared queue; with other work waiting it wakes a
-  carrier as before. One wake is kept at a time; a second hand-off
-  before the switch wakes a carrier normally. After its draw, a carrier
+  only item in the shared queue, and only while at most two carriers are
+  busy (`n_idle + 2 >= n_carriers`); otherwise it wakes a carrier as
+  before. Spreading over idle cores is the G6 cause, and with most
+  carriers busy there is no idle core to spread onto: a kept hand-off
+  then only waits behind the keeping carrier's next green thread (the
+  book list at 16 clients had p99 17% above 145cf9b when the wake was
+  kept at any load). One wake is kept at a time; a second hand-off
+  before the switch wakes a carrier for itself and gives up the first
+  kept wake too, so a server thread answering a backlog of requests
+  does not leave its first answer waiting. After its draw, a carrier
   wakes one more if it left work in the queue. A green thread that keeps
   running after a hand-off is covered by the monitor thread, which wakes
   a carrier for any wake kept longer than 1 ms (`RT_KEPT_WAKE_MAX_NS`):
@@ -524,6 +531,13 @@ main OS thread polled for program end every 1 ms (about 2 per request).
   carrier at once, until a later dispatch shows it parking promptly after
   a hand-off again. A green thread pays the kept-wake delay at most once
   before it is reclassified.
+- **After a kept wake, one item.** The carrier that kept a wake draws
+  one item from the shared queue, not a batch of up to `LANG_FUEL_SIZE`
+  (4): the hand-off it kept is the work it should run next, and a batch
+  would hold the rest in its local buffer behind it. Otherwise draws are
+  batches as before. A variant that drew one item whenever any carrier
+  was idle made fan-out 1.38x and `Chan(1)` pipelines up to 1.42x slower
+  in wall time, and is not used.
 - **A wake from outside a carrier prefers the warm carrier.** The
   reactor, a timer or an ordinary OS thread unparking a green thread
   wakes that green thread's last carrier if it is idle, then falls back
@@ -619,6 +633,121 @@ another while other carriers slept (p95 3.1 ms against 2.5 ms in a
 3-run check). Keeping the wake only when the hand-off is alone in the
 queue removed that. Not keeping it at all left 7.5 voluntary switches per
 request on the book list instead of 3.7.
+
+### Load checks against 145cf9b
+
+Run after the policy above was limited to mostly idle schedulers
+(e8f2a7a). Every run below was under `ai-kit heavy`, one job at a time,
+on the same i7-8750H (12 carriers). neo_reader 1979e79 was emitted once
+and linked against each runtime. It ran over a fresh data directory on
+127.0.0.1:5097, with the same 245 books and a 154,075-byte book list.
+Evidence is in `.scratch/json/agents2/fix-J14-2/`.
+
+**Many clients.** The client keeps one keep-alive connection per client
+and spreads the clients over up to 6 processes (asyncio), so the
+client's interpreter lock does not limit it. Each run was 8 s per load
+and client count. 5 interleaved rounds per side (base 145cf9b, this
+policy); the table gives medians. The page set is bench.sh's: the
+smallest CBZ and the first 40 pages of the smallest PDF, cache warm.
+
+| load | clients | req/s | p50 ms | p95 ms | p99 ms | errors | voluntary ctxsw/req |
+|---|---|---|---|---|---|---|---|
+| book list | 1 | 354 vs 355 | 2.76 vs 2.75 | 3.48 vs 3.42 | 3.76 vs 3.87 | 0 | 3.9 vs 14.0 |
+| book list | 16 | 1164 vs 1157 | 13.48 vs 13.60 | 16.30 vs 16.19 | 20.03 vs 19.41 (+3.2%) | 0 | 28.6 vs 29.4 |
+| book list | 64 | 1117 vs 1086 | 56.85 vs 58.49 | 61.91 vs 63.06 | 65.03 vs 66.34 | 0 | 27.8 vs 29.1 |
+| book list | 256 | 1118 vs 1094 | 228.83 vs 232.82 | 235.05 vs 245.72 | 237.41 vs 249.38 | 0 | 27.6 vs 27.4 |
+| pages | 1 | 1508 vs 1325 | 0.59 vs 0.65 | 1.32 vs 1.50 | 1.65 vs 1.80 | 0 | 3.2 vs 7.9 |
+| pages | 16 | 3793 vs 3760 | 3.83 vs 3.87 | 8.03 vs 8.06 | 10.04 vs 10.13 | 0 | 4.7 vs 5.2 |
+| pages | 64 | 3768 vs 3769 | 15.93 vs 15.97 | 29.18 vs 28.95 | 35.38 vs 35.18 | 0 | 2.6 vs 2.8 |
+| pages | 256 | 3915 vs 3916 | 61.46 vs 61.36 | 105.48 vs 106.23 | 123.91 vs 123.33 | 0 | 1.5 vs 1.8 |
+
+Kept at any load (78ae3df plus the backlog change), the book list at 16
+clients had p99 17-18% above 145cf9b over three separate 5-8 round
+runs. Never keeping brought it back to 145cf9b but left 7.5 switches per
+request at 1 client. Keeping only while at most two carriers are busy
+gave +1.7% (8 rounds) and +3.2% (5 rounds above).
+
+**Mixed CPU and hand-off load.** N book-list clients (154 KB of JSON
+built and written by a green thread per request, through the catalog
+thread), together with 8 clients drawing uncached PDF pages (the page
+cache emptied before each run, so every page is a render) and 8 clients
+on cached pages. Busy threads are server threads with at least 10% of
+one CPU over the run, from `/proc/<pid>/task/*/stat`. 8 interleaved
+rounds after one warm-up round, medians:
+
+| book-list clients | part | req/s | p99 ms | errors | busy threads (of 12 carriers) |
+|---|---|---|---|---|---|
+| 16 | book list | 918 vs 914 | 48.14 vs 52.97 | 0 | 12 vs 12 (each 0.47-0.55 of a CPU) |
+| 16 | cached pages | 522 vs 519 | 47.26 vs 48.52 | 0 | |
+| 16 | PDF renders | 320 vs 317 | 156.49 vs 159.27 | 0 | |
+| 256 | book list | 1224 vs 1227 | 235.25 vs 240.76 | 0 | 12 vs 12 (0.57-0.95) |
+| 256 | cached pages | 39 vs 39 | 231.77 vs 238.90 | 0 | |
+| 256 | PDF renders | 34 vs 34 | 341.28 vs 338.50 (+0.8%) | 0 | |
+
+This mix is noisy. In the same run as the many-client table, at load
+10-13, the 16-client book list showed p99 +17%. A dedicated rerun of
+six runtimes (6 rounds) gave -10%, and the 8-round run above gave -9%.
+
+**Starvation bound.** `test_kept_wake_bound` (phase3_test.c) covers a
+green thread that hands off and then computes for 50 ms: the other side
+starts on another carrier in about 4 ms. In the load suite's
+`starvation` scenario (4 hogs), the median wake is 0.02 ms on both
+sides. e13e62c measured 0.97 ms there. One wake or short task in 200-240
+still waits a whole 50 ms hog on both sides (2 of 3 rounds each). That
+is a batch drawn into a carrier's local buffer behind a hog, which
+145cf9b does too. Nothing moves work out of a local buffer while its
+carrier computes. The blocking monitor only does that for blocking FFI
+calls.
+
+**Load suite.** `bench/load/run.sh --full --base 145cf9b --head e8f2a7a`
+(feat/load-suite 5c60eca, 3 rounds per side): PASS, 0 failing rows. The
+one KNOWN row is the starvation stall above, which fails on base too. In
+a 7-round recheck, `file-io` came out +14.6% req/s (it read -36% in the
+full run; its noise is why its tolerance is 40%) and `hotspot` -3.2%
+ops/s with p99 +8%. Eight more `hotspot` probe runs gave ops/s -4.3% and
+p99 equal (3.02 ms both). The same probe on a runtime that never keeps
+a wake is -4.5%, so this cost comes from the rest of the policy, not
+from keeping.
+
+**Programs.** 9 interleaved runs, median wall time against 145cf9b:
+fan-out 64 x 2000 1.000, `Chan(1)` pipelines 0.766 and 0.732, `Chan(8)`
+0.716, request/reply over a fresh reply channel 0.215, `bench/trees`
+1.016, the `bench/valenum` programs 0.909-1.071 (0.14 against 0.15 s at
+10 ms timer resolution).
+
+**Runtime tests.** scheduler_test (wake-variance and the queue-growth
+checks), phase3_test, scheduler_tsan, phase3_tsan and spawn_wiring_tsan
+pass at gcc and clang, -O0 and -O2, with 0 ThreadSanitizer warnings.
+`tests/chan/test_chan_churn.sh`: 5812 KiB before and after, ASan+UBSan
+clean.
+
+**Soak.** neo_reader's `tests/perf/bench.sh soak`, this build only, 30
+minutes, 8 clients over every read route (pages of 12 CBZ and 3 PDF
+books, file Range requests, OPDS, progress PUT and GET, bookmark POST
+and DELETE). 2,047,884 requests (1138/s). 0 5xx and 0 connection
+errors. The 404s were the empty static directory and covers missing
+from the fresh cache. VmRSS was 104,020 KB at 2 minutes and 104,020 KB
+at the end (growth 0.00%). No 10-second window after warm-up fell below
+6,831 requests (max 13,773). Nothing under the media folder was newer
+than the start stamp. PASS.
+
+**Book list rounds (G6).** The Rust oracle could not be rebuilt for
+this check: its source tree is no longer on this host. rounds.py ran the
+three m31 servers side by side, 20 rounds:
+
+| server | p50 median | p50 max/min | voluntary ctxsw/req |
+|---|---|---|---|
+| 145cf9b | 2.57 | 1.57 | 13.66 |
+| 78ae3df | 2.69 | 1.86 | 3.92 |
+| this | 2.67 | 1.20 | 3.88 |
+
+In two more 20-round runs this build against 145cf9b gave 2.73 / 2.79
+against 2.53 / 2.54 ms, with max/min 1.11 / 1.12 against 1.19 / 1.21.
+On this day the host ran 145cf9b's book list near its fast mode (2.5
+ms). It measured 4.2-5.1 ms in the G6 runs that found the cause. This
+build matches 78ae3df, the build that met the G6 bar against Rust
+(g6-fix-a/b above). The context switches stay collapsed (3.9 against
+13.7 per request).
 
 ### malloc tuning, measured next to it
 

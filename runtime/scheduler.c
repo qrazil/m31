@@ -973,12 +973,12 @@ static bool rt_sched_in_green_thread(void) {
  *     (measured: 16-client p95 went from 2.5 to 3.1 ms). And only while
  *     at most two carriers are busy (n_idle + 2 >= n_carriers): under
  *     load there is no idle core to spread onto, and a kept hand-off
- *     only adds to the tail. Only one wake is
- *     kept at a time; a second hand-off before the green thread switches
- *     out wakes a carrier for itself and gives up the kept wake as well
- *     (a server thread answering a backlog of requests would otherwise
- *     leave each first answer waiting for the monitor). When the green
- *     thread switches out, carrier_main draws, and wakes one more carrier if work is left
+ *     only adds to the tail. Only one wake is kept at a time; a second
+ *     hand-off before the green thread switches out wakes a carrier for
+ *     itself and gives up the kept wake as well (a server thread
+ *     answering a backlog of requests would otherwise leave each first
+ *     answer waiting for the monitor). When the green thread switches
+ *     out, carrier_main draws, and wakes one more carrier if work is left
  *     behind (or if it could not draw because its local buffer was not
  *     empty). A green thread that keeps running instead is covered by the
  *     monitor (monitor_main), which wakes a carrier for any kept wake
