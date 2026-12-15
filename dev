@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# One entry point for the repeatable jobs in this tree. `./dev help` lists them.
+# Ported from feat/json-fast (generic verbs only; the JSON/SIMD/neo_reader
+# verbs need scripts that do not exist on this branch) plus a Parity section.
+#
+# Every heavy verb runs as
+#     env TMPDIR=$DEV_TMPDIR flock $M31_BUILD_LOCK heavy --mem <cap> -- <command>
+# so that jobs writing this tree's shared outputs (target/, the corpus work
+# dirs) never overlap, only one heavy job runs on the host at a time under a
+# memory cap, and temporary files land on disk instead of a RAM /tmp.
+#
+#   M31_BUILD_LOCK   lock file (default: target/.build.lock in this tree)
+#   DEV_TMPDIR       TMPDIR for the job (default: target/tmp in this tree)
+#   HEAVY            the heavy runner (default: ~/mine/ai-kit/toolkit/bin/heavy;
+#                    when missing the job runs under the lock alone)
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")" && pwd)
+cd "$ROOT"
+
+LOCK=${M31_BUILD_LOCK:-$ROOT/target/.build.lock}
+TMP=${DEV_TMPDIR:-$ROOT/target/tmp}
+HEAVY=${HEAVY:-$HOME/mine/ai-kit/toolkit/bin/heavy}
+
+help() {
+    cat <<'HELP'
+usage: ./dev <verb> [args...]
+
+  build                cargo build, debug and release (m31c)
+  test                 cargo test (RUST_TEST_THREADS=1)
+  gates                full gates.sh (RUST_TEST_THREADS=1)
+  gates-quick          gates.sh --quick (no corpus)
+  corpus               the differential corpus (scripts/run.sh)
+
+Parity (m31 vs C, see docs/c-parity.md once it exists):
+  parity-run ARGS      bench/parity/run.sh [-n N] [-c core] [--ablate knob]
+                       [--all|workload...]
+  emitstat ARGS        bench/parity/emitstat.sh <main.m31> [--tsv]
+                       (static census of the emitted C; not heavy)
+  ablate ARGS          bench/parity/ablate.sh <knob> <workload>
+  counters ARGS        bench/parity/counters.sh <workload>
+                       (RT_COUNT_OPS dynamic counts)
+  parity-check         scripts/parity-check.sh (regression guard;
+                       PARITY_ABLATE=<knob> for self-test)
+
+  help                 this list
+
+A parity verb whose script does not exist yet prints 'not yet' and exits 2.
+Each heavy verb runs under flock $M31_BUILD_LOCK (default target/.build.lock)
+and heavy --mem 2G (builds, gates, benchmarks) or 1G (tests), with
+TMPDIR=$DEV_TMPDIR (default target/tmp). See TOOLS.md.
+HELP
+}
+
+# heavy_run CAP COMMAND...: the lock, the heavy runner and TMPDIR around COMMAND.
+heavy_run() {
+    local cap=$1
+    shift
+    mkdir -p "$TMP" "$(dirname "$LOCK")"
+    if [ -x "$HEAVY" ]; then
+        exec env TMPDIR="$TMP" flock "$LOCK" "$HEAVY" --mem "$cap" -- "$@"
+    fi
+    echo "dev: no heavy runner at $HEAVY; running under the lock only" >&2
+    exec env TMPDIR="$TMP" flock "$LOCK" "$@"
+}
+
+# need SCRIPT VERB: exit 2 with 'not yet' while SCRIPT is missing.
+need() {
+    if [ ! -f "$1" ]; then
+        echo "dev: $2: not yet ($1 does not exist)" >&2
+        exit 2
+    fi
+}
+
+verb=${1:-help}
+[ $# -gt 0 ] && shift
+case $verb in
+    help | -h | --help) help ;;
+    build) heavy_run 2G bash -c 'cargo build && cargo build --release' ;;
+    test) heavy_run 1G env RUST_TEST_THREADS=1 cargo test "$@" ;;
+    gates) heavy_run 2G env RUST_TEST_THREADS=1 bash gates.sh "$@" ;;
+    gates-quick) heavy_run 2G env RUST_TEST_THREADS=1 bash gates.sh --quick ;;
+    corpus) heavy_run 1G bash scripts/run.sh "$@" ;;
+    parity-run)
+        need bench/parity/run.sh parity-run
+        heavy_run 2G bash bench/parity/run.sh "$@"
+        ;;
+    emitstat)
+        need bench/parity/emitstat.sh emitstat
+        mkdir -p "$TMP"
+        exec env TMPDIR="$TMP" bash bench/parity/emitstat.sh "$@"
+        ;;
+    ablate)
+        need bench/parity/ablate.sh ablate
+        heavy_run 2G bash bench/parity/ablate.sh "$@"
+        ;;
+    counters)
+        need bench/parity/counters.sh counters
+        heavy_run 2G bash bench/parity/counters.sh "$@"
+        ;;
+    parity-check)
+        need scripts/parity-check.sh parity-check
+        heavy_run 2G bash scripts/parity-check.sh "$@"
+        ;;
+    *)
+        echo "dev: unknown verb '$verb'" >&2
+        help >&2
+        exit 2
+        ;;
+esac

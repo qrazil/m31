@@ -1,0 +1,57 @@
+# Tools
+
+Repeatable jobs in this tree. Use these before writing anything new; a step
+you run twice belongs here. Ported from feat/json-fast; the JSON, SIMD and
+neo_reader verbs are left out because their scripts are not on this branch.
+
+## ./dev
+
+`./dev help` lists the verbs. Every heavy verb runs under `flock` on
+`$M31_BUILD_LOCK` (default `target/.build.lock`), the host-wide `heavy`
+runner with a memory cap (2G for builds, gates and benchmarks, 1G for
+tests), and `TMPDIR=$DEV_TMPDIR` (default `target/tmp`, on disk, ignored
+by git). Set `M31_BUILD_LOCK` to a shared lock when other trees build the
+same outputs.
+
+| verb | runs | notes |
+|---|---|---|
+| `build` | `cargo build && cargo build --release` | m31c, debug and release |
+| `test` | `cargo test` | `RUST_TEST_THREADS=1`, heavy 1G |
+| `gates` | `gates.sh` | grep the log for `FAILED`; XFAIL lines are expected failures |
+| `gates-quick` | `gates.sh --quick` | compiler-only gates, no corpus |
+| `corpus` | `scripts/run.sh` | gcc/clang x -O0/-O2, twins, refcount invariant |
+
+## Parity (m31 vs C)
+
+Goal: m31/C <= 1.10x median user+sys CPU per workload, measured with
+alternating pinned runs; exceptions are documented in `docs/c-parity.md`.
+A verb whose script does not exist yet prints `not yet` and exits 2.
+
+| verb | runs | notes |
+|---|---|---|
+| `parity-run` | `bench/parity/run.sh [-n N] [-c core] [--ablate knob] [--all\|workload...]` | m31 vs same-algorithm C twin, results in `bench/parity/results/`; record load average, rerun NOISY rows |
+| `emitstat` | `bench/parity/emitstat.sh <main.m31> [--tsv]` | static census of emitted C: `rt_stack_check`, `rc_inc`, `rc_dec`, `rt_alloc`, external `fn_*` call sites, `.text` size; not heavy |
+| `ablate` | `bench/parity/ablate.sh <knob> <workload>` | measurement-only knobs applied to tmp copies of emitted C; never shipped |
+| `counters` | `bench/parity/counters.sh <workload>` | `-DRC_DEBUG -DRT_COUNT_OPS` dynamic counts (`__rt_rc_inc=` ...) |
+| `parity-check` | `scripts/parity-check.sh` | regression guard against `bench/parity/thresholds.txt`; `PARITY_ABLATE=<knob>` self-test; not wired into gates.sh |
+
+## Scripts
+
+| script | what |
+|---|---|
+| `build.sh SRC [-o OUT] [--heapwatch]` | compile one program |
+| `gates.sh [--quick]` | every gate; `xfail` lines print XFAIL/XPASS and are not counted |
+| `scripts/run.sh` | the differential corpus |
+| `scripts/one.sh <corpus case>` | one corpus case with run.sh semantics (`TMPDIR=$PWD/tmp/<label>`) |
+| `scripts/sanitize.sh` | every corpus program under ASan+UBSan |
+| `scripts/bench.sh` | bench/* vs C/Go/Python, best wall clock |
+| `tests/math/test_ulp.sh` | math ulp bounds against `tests/math/bounds.txt` (never loosen) |
+
+## Examples
+
+    ./dev build
+    ./dev test
+    ./dev gates-quick 2>&1 | grep -c FAILED          # 0
+    ./dev parity-run -n 11 --all
+    ./dev emitstat bench/trees/trees.m31
+    PARITY_ABLATE=slowcall ./dev parity-check       # must fail
