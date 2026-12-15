@@ -37,12 +37,28 @@ and short enough to repeat.
 ## Sizes
 
 User CPU seconds, one run each, `selftest.sh --time` under `heavy --mem 2G`
-on HEAD @SHA@, gcc @GCC@, load average @LOAD@ (@DATE@). The m31 column is
-shown for orientation only and is not a parity result.
+with gcc 14.2.1 on 2026-12-15. Eleven workloads were run at 6b46e31 with
+load average 1.39 before and 1.80 after. fib and trees were rerun at their
+final sizes at 67f8ffd plus the size change, with load average 1.82 before
+and 1.79 after. "C twin" is the primary twin, the first `c_variants` line
+or the plain build. The m31 column is for orientation only and is not a
+parity result.
 
 | workload | C twin (s) | m31 (s) | C variants (s) |
 |---|---|---|---|
-@TABLE@
+| bytescan | 0.50 | 1.55 | - |
+| dyncall | 0.91 | 3.22 | - |
+| fannkuch | 0.59 | 0.91 | - |
+| fib | 0.52 | 1.91 | - |
+| hashmap | 0.56 | 0.88 | - |
+| nbody | 0.46 | 4.54 | - |
+| resopt_opt_int | 1.36 | 1.60 | ALLOW_INLINE-0 1.36, ALLOW_INLINE-1 0.82 |
+| resopt_opt_str | 0.49 | 5.32 | ALLOW_INLINE-0 0.49, ALLOW_INLINE-1 0.38 |
+| resopt_res16 | 0.52 | 1.20 | ALLOW_INLINE-0 0.52, ALLOW_INLINE-1 0.48 |
+| resopt_res32 | 0.60 | 1.98 | LAYOUT-nested32 0.60, LAYOUT-merged24 0.45, LAYOUT-flat16 0.42 |
+| sha256 | 0.86 | 4.70 | - |
+| spectral | 0.46 | 2.69 | - |
+| trees | 0.42 | 1.30 | - |
 
 ## The workloads
 
@@ -51,21 +67,23 @@ and `main.c` side by side. It says "same-algorithm OK" or lists every
 difference found. "Representation" means a difference in how the data is
 laid out. It is not a different algorithm, and it belongs to m31's cost.
 
-**fib** measures calls. Naive doubly recursive `fib(35)`, ten rounds, summed.
-One `fib(35)` makes exactly **29860703** calls (2·fib(36) − 1), so the
-whole run makes 298607030. A single `fib(35)` is about 0.04 s of C, too
-short to time, which is why there are ten rounds. `fib 1` (an argument on
+**fib** measures calls. Naive doubly recursive `fib(35)`, twenty rounds,
+summed. One `fib(35)` makes exactly **29860703** calls (2·fib(36) − 1), so
+the whole run makes 597214060. A single `fib(35)` is about 0.01 to 0.04 s
+of C, too short to time, which is why there are twenty rounds. `fib 1` (an argument on
 either side) runs one round, so a counter check can expect exactly
 29860703, for example with `bench/parity/counters.sh fib 1`. In C the depth is read from a `volatile`, so gcc
 cannot prove `fib(35)` loop-invariant and compute it only once. m31's `fib`
 is never hoisted, because its stack probe is a call into the runtime.
-*Fairness: same-algorithm OK. The `volatile` only forces the ten rounds that
-m31 already does. gcc may unroll C's recursion, and that is the gap being
+*Fairness: same-algorithm OK. The `volatile` only forces the rounds that m31
+already does. gcc may unroll C's recursion, and that is the gap being
 measured.*
 
 **trees** measures allocation and refcounting. `bench/trees/trees.m31`
-unchanged: 16 binary trees of depth 18, built, counted and dropped. The C
-twin is `bench/trees/trees.c` with one change: a Leaf is `NULL`. m31 never
+with 40 trees instead of 16, because 16 was 0.17 s of C. Each tree has
+depth 18 and is built, counted and dropped. The C twin is
+`bench/trees/trees.c` with the same 40 trees and one change: a Leaf is
+`NULL`. m31 never
 allocates a Leaf, because a payload-free variant is one immortal static
 object, so only the 2^18 − 1 Branches per tree are allocated. The original C
 mallocs the leaves too, which doubles its malloc/free calls.

@@ -1,4 +1,5 @@
-/* trees: allocation and reference counting. bench/trees/trees.m31 unchanged.
+/* trees: allocation and reference counting. bench/trees/trees.m31 with 40
+ * trees instead of 16, so the C twin runs long enough to time.
  *
  * Binary trees: allocate a lot, free a lot, touch little. The classic shape
  * for comparing memory management, and the one where reference counting is
@@ -32,7 +33,7 @@ int check(Tree tree) {
 int depth = 18;
 int total = 0;
 int index = 0;
-while (index < 16) {
+while (index < 40) {
     total = total + check(build(depth));
     index = index + 1;
 }

@@ -1,4 +1,5 @@
-/* trees twin: bench/trees/trees.c with one change -- a Leaf is NULL instead
+/* trees twin: bench/trees/trees.c with 40 trees instead of 16, as in
+ * main.m31, and one change -- a Leaf is NULL instead
  * of a malloc'd node. m31 never allocates a Leaf: a payload-free variant is
  * one immortal static object (the emitted `imm_..._v0`), so only Branches
  * are allocated, refcounted and freed. Allocating C leaves would give C
@@ -33,7 +34,7 @@ static void release(Tree *t) {
 
 int main(void) {
     long total = 0;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 40; i++) {
         Tree *t = build(18);
         total += check(t);
         release(t);
