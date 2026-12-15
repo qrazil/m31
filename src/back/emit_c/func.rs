@@ -25,7 +25,7 @@ pub(super) fn check_unique_c_names(m: &Module) {
 pub(super) fn emit_prototypes(o: &mut String, m: &Module) {
     // Prototypes first, so definition order does not constrain call order.
     for f in &m.funcs {
-        writeln!(o, "{};", signature(f)).unwrap();
+        writeln!(o, "{}", prototype(f)).unwrap();
     }
     o.push('\n');
 }

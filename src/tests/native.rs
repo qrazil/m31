@@ -194,3 +194,80 @@ fn the_formatter_writes_a_declaration_one_parameter_to_a_line_and_is_stable() {
     let twice = crate::reformat(&once, "__floatfmt").expect("formats again");
     assert_eq!(once, twice);
 }
+
+/// Every line of `c` that declares or defines a function at column 0 and
+/// names it `fn_*`, i.e. the program's own functions.
+fn fn_decls(c: &str) -> Vec<&str> {
+    c.lines()
+        .filter(|l| {
+            !l.starts_with(' ')
+                && !l.starts_with('#')
+                && l.contains("fn_")
+                && l.contains('(')
+                && (l.ends_with(';') || l.ends_with('{'))
+                && l.find("fn_") < l.find('(')
+                && !l[..l.find("fn_").unwrap()].contains(['=', '{', '"', ','])
+        })
+        .collect()
+}
+
+#[test]
+fn a_prim_c_callee_stays_extern_and_m31_functions_are_internal() {
+    // Fix F1 (docs/c-parity.md): the program's functions have internal
+    // linkage so gcc can inline and clone them, while the C symbol a
+    // `prim "c"` declaration names keeps external linkage -- it is defined
+    // in another object, and a `static` declaration of it would not link.
+    let c = lib(AES).expect("compiles");
+    assert!(
+        c.contains("\nextern void rt_k_aes_ctr("),
+        "the FFI callee stays extern: {c}"
+    );
+    assert!(!c.contains("static void rt_k_aes_ctr("), "{c}");
+    let decls = fn_decls(&c);
+    assert!(
+        decls.iter().any(|l| l.contains("____use_it(")),
+        "the caller is declared: {c}"
+    );
+    for l in decls {
+        assert!(
+            l.starts_with("static "),
+            "an m31 function with external linkage: {l}"
+        );
+    }
+}
+
+#[test]
+fn only_c_main_and_self_recursive_functions_have_external_linkage() {
+    // A self-recursive function stays extern: as a static one, fib
+    // measured 7% slower (src/back/emit_c/mod.rs, `linkage`).
+    let c = crate::compile_str(
+        "int twice(int x) { return x + x; }\n\
+         int down(int n) { if (n < 1) { return 0; } return down(n - 1); }\n\
+         print(twice(21) + down(3));\n",
+        "c",
+    )
+    .expect("compiles");
+    assert!(c.contains("\nint main(int argc, char **argv) {"), "{c}");
+    let decls = fn_decls(&c);
+    assert!(decls.iter().any(|l| l.contains("fn_twice(")), "{c}");
+    assert!(decls.iter().any(|l| l.contains("fn___main(")), "{c}");
+    assert!(
+        c.contains(
+            "static int64_t fn_twice(int64_t v0 __attribute__((unused))) __attribute__((unused));"
+        ),
+        "the prototype carries `unused`: {c}"
+    );
+    for l in decls {
+        if l.contains("fn_down(") {
+            assert!(
+                l.starts_with("int64_t fn_down("),
+                "recursive, so extern: {l}"
+            );
+        } else {
+            assert!(
+                l.starts_with("static "),
+                "an m31 function with external linkage: {l}"
+            );
+        }
+    }
+}

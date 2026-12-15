@@ -152,10 +152,14 @@ ablation win.
   `fib(35)`, plus 3 for the setup. This is the exact count the plan
   predicted. Removing the probe wins +65%, and the `-` and `+` overflow
   checks +15%.
-  - static-fns is **-10%, reproduced**: with internal linkage, gcc inlines
-    `fib` into itself, and the larger body runs slower. F1 has to keep fib
-    from regressing, for example by leaving recursive functions extern or
-    by checking that the -10% goes away once F3 has removed the probe.
+  - static-fns is **-10%, reproduced**. The disassembly (gcc 14, -O2)
+    shows why: the extern `fib` is split into an entry and a `fib.part.0`
+    body that tests its recursive calls' base case (`n < 2`) inline, so a
+    leaf costs a compare; the static `fib` is plain recursion, where every
+    leaf is a full call with its own probe. (This section first said gcc
+    inlines `fib` into itself; the disassembly shows the reverse.) F1
+    therefore keeps directly self-recursive functions extern; see "F1,
+    landed" under Fix order.
 - **dyncall (3.23x).** 202.4M vtable calls, each with a probe in the callee
   and an `rc_inc` and `rc_dec` around it (202.4M of each). inline-rc wins
   +24%, nostackcheck +20% and nooverflow +10%. The knobs explain 88% of the
@@ -338,7 +342,7 @@ whatever is left over 1.10x then moves to Exceptions with its reason.
 
 | workload | m31/C | cause (measured) | share of the gap | status | expected to close by | decision doc |
 |---|---:|---|---|---|---|---|
-| fib | 3.62x | 597.2M probe calls (20 x `fib(35)`); the `-` and `+` overflow checks | nostackcheck +89% (F3), nooverflow +20%; static-fns -13% (gcc inlines `fib` into itself) | pending F3, re-measured at M9 | F3; F1 must not regress it | - |
+| fib | 3.62x | 597.2M probe calls (20 x `fib(35)`); the `-` and `+` overflow checks | nostackcheck +89% (F3), nooverflow +20%; static-fns -13% (static `fib` loses gcc's split leaf test) | pending F3, re-measured at M9 | F3; F1 must not regress it | - |
 | dyncall | 3.23x | 202.4M vtable calls, each with a probe and an `rc_inc`/`rc_dec` pair | inline-rc +35% (F2), nostackcheck +29% (F3), nooverflow +14% | pending F2 and F3, re-measured at M9 | F2, F3; the overflow share is L1 (JF2) | `docs/decisions/parity-bce-overflow.md` |
 | resopt_opt_int | 1.21x | call overhead around a scalar `Option`: extern `take`, the probe, the checked LCG | nostackcheck +182%, static-fns +164%, nooverflow +156% (each alone closes it) | pending F1 and F3, re-measured at M9 | F1, F3 | - |
 | resopt_res16 | 2.02x | the same call overhead; 16-byte Result in registers, 0 allocations | static-fns +63% (F1), nooverflow +47% | pending F1, re-measured at M9 | F1; the overflow share is L1 (JF2) | `docs/decisions/parity-bce-overflow.md` |
@@ -422,6 +426,45 @@ Each fix's commit quotes `run.sh -n 11 --all` before and after.
   -10% and trees -5% with internal linkage (reproduced for fib). Land it only
   if those two do not regress, for example by keeping self-recursive
   functions extern. Recheck after F3.
+
+**F1, landed.** Every `fn_*` is `static` (prototypes carry
+`__attribute__((unused))` for the -Wall corpus), except a function that
+calls itself directly, which keeps external linkage
+(`src/back/emit_c/mod.rs`, `linkage`). C `main` is the only other external
+symbol the emitted C defines; a `prim "c"` callee stays an `extern`
+declaration. Nothing outside the translation unit names an `fn_*`: the
+runtime reaches the program through pointers, and heap watch uses string
+literals. emitstat on the 13 workloads: extern functions are `main` in
+all, plus `fn_main____fib` (fib) and `fn_main____build`,
+`fn_main____check` (trees).
+
+Measured with `bench/parity/ab.sh -n 11 --all` (each side's compiler built
+from the same base, runs alternate with the C twin). All-static first
+(`results/2026-12-15-ab-f1-{before,after}.txt`): fib m31 +7.1%, over the
+5% limit, so recursive functions stay extern. Landed version
+(`results/2026-12-15-ab-f1b-{before,after}.txt`), m31/C before -> after:
+
+| workload | before | after | ratio change |
+|---|---|---|---|
+| resopt_res32 | 3.282x | 1.112x | -66.1% |
+| resopt_res16 | 2.025x | 1.366x | -32.5% |
+| resopt_opt_int | 1.197x | 0.869x | -27.4% (PARITY) |
+| spectral | 6.078x | 5.447x | -10.4% |
+| resopt_opt_str | 10.181x | 9.844x | -3.3% |
+| trees | 3.102x | 3.063x | -1.3% |
+| fib | 3.714x | 3.688x | -0.7% |
+| nbody | 9.892x | 9.828x | -0.6% |
+| hashmap | 1.187x | 1.192x | +0.4% |
+| sha256 | 5.996x | 6.097x | +1.7% |
+| dyncall | 3.202x | 3.263x | +1.9% |
+| bytescan | 2.996x | 3.056x | +2.0% |
+| fannkuch | 1.522x | 1.554x | +2.1% |
+
+No ratio regresses beyond 2.1%. The m31 medians alone drift more between
+the two sequential runs (bytescan +7.4%, fannkuch +6.6%, and fib +3.8%
+although the `fib` function itself did not change); the C medians drift
+with them, which is why the paired ratio is the measure. Load average 1.5 to 2.8 throughout,
+spread <= 6.8%, no NOISY row. Recheck the recursion exception after F3.
 - **F2. GO**: dyncall +24% and nbody +11% meet ">= 10% on >= 2". The
   geometric mean is small (+4%) because most workloads move no references
   in their loop.
