@@ -1140,6 +1140,11 @@ static void test_timeout_fairness(void) {
  * once and the two sides run in parallel (a pipeline stage is not held
  * back until its producer parks).
  *
+ * test_handoff_backlog: a server green thread hands off twice in one
+ * dispatch (answers two queued requests) and then computes; the wake kept
+ * for the first answer is given up at the second, so neither waiter
+ * waits for the server to switch out.
+ *
  * test_wait_quiescent: rt_sched_wait_quiescent returns once every spawned
  * green thread has finished, woken by the last completion.
  * ====================================================================== */
@@ -1334,6 +1339,68 @@ static void test_handoff_learns_runner(void) {
           "hand-off, its next hand-offs wake a carrier at once");
 }
 
+/* A server thread answering a backlog: two hand-offs in one dispatch,
+ * then compute. The first answer's kept wake is given up at the second
+ * hand-off, so both waiters start while the server is still running. */
+typedef struct {
+    rt_scheduler_t   *s;
+    _Atomic uint32_t  id[2];
+    _Atomic int       ready;
+    _Atomic int       go;
+    _Atomic uint64_t  t_unpark_us;
+    _Atomic uint64_t  t_start_us[2];
+} bl_t;
+
+typedef struct {
+    bl_t *b;
+    int   side;
+} bl_arg_t;
+
+static void bl_waiter(void *argp) {
+    bl_arg_t *a = (bl_arg_t *)argp;
+    atomic_store(&a->b->id[a->side], rt_sched_current_green_id());
+    atomic_fetch_add(&a->b->ready, 1);
+    while (atomic_load(&a->b->go) == 0) rt_sched_park(RT_GT_PARKED_IO);
+    atomic_store(&a->b->t_start_us[a->side], p3_now_us());
+}
+
+static void bl_server(void *argp) {
+    bl_t *b = (bl_t *)argp;
+    while (atomic_load(&b->ready) < 2) rt_sched_yield();
+    sleep_ms(10); /* both waiters are genuinely parked */
+    atomic_store(&b->t_unpark_us, p3_now_us());
+    atomic_store(&b->go, 1);
+    rt_sched_unpark(b->s, atomic_load(&b->id[0]));
+    rt_sched_unpark(b->s, atomic_load(&b->id[1]));
+    uint64_t until = p3_now_us() + 20000u;
+    while (p3_now_us() < until) { }
+}
+
+static void test_handoff_backlog(void) {
+    /* No monitor: a wake still kept would wait for the server's 20 ms. */
+    bl_t b = { 0 };
+    b.s = rt_sched_create(4);
+    bl_arg_t a0 = { &b, 0 }, a1 = { &b, 1 };
+    rt_sched_spawn(b.s, bl_waiter, &a0);
+    rt_sched_spawn(b.s, bl_waiter, &a1);
+    rt_sched_spawn(b.s, bl_server, &b);
+    bool ok;
+    WAIT_UNTIL(rt_sched_completed(b.s) == 3, 20000, &ok);
+    rt_sched_shutdown(b.s);
+    rt_sched_destroy(b.s);
+    CHECK(ok, "[handoff-backlog] server and both waiters finish");
+    if (!ok) return;
+    uint64_t t = atomic_load(&b.t_unpark_us);
+    uint64_t d0 = atomic_load(&b.t_start_us[0]) - t;
+    uint64_t d1 = atomic_load(&b.t_start_us[1]) - t;
+    printf("    [handoff-backlog] two hand-offs, then 20 ms of compute: "
+           "waiters started after %.2f and %.2f ms\n", d0 / 1000.0,
+           d1 / 1000.0);
+    CHECK(d0 < 10000 && d1 < 10000,
+          "[handoff-backlog] a second hand-off gives up the wake kept for "
+          "the first: both waiters start while the server computes");
+}
+
 static void quiet_worker(void *argp) {
     (void)argp;
     sleep_ms(2);
@@ -1365,6 +1432,7 @@ int main(void) {
     test_handoff_stays_on_carrier();
     test_kept_wake_bound();
     test_handoff_learns_runner();
+    test_handoff_backlog();
     test_wait_quiescent();
 
     printf("%d checks, %d failures\n", checks, failures);

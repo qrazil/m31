@@ -970,10 +970,15 @@ static bool rt_sched_in_green_thread(void) {
  *     keeps the wake only when the push left exactly one item in the
  *     queue (its own): with other work already waiting, holding it here
  *     would serialise concurrent requests behind this carrier's next draw
- *     (measured: 16-client p95 went from 2.5 to 3.1 ms). Only one wake is
+ *     (measured: 16-client p95 went from 2.5 to 3.1 ms). And only while
+ *     at most two carriers are busy (n_idle + 2 >= n_carriers): under
+ *     load there is no idle core to spread onto, and a kept hand-off
+ *     only adds to the tail. Only one wake is
  *     kept at a time; a second hand-off before the green thread switches
- *     out wakes normally. When the green thread switches
- *     out, carrier_main draws, and wakes one more carrier if work is left
+ *     out wakes a carrier for itself and gives up the kept wake as well
+ *     (a server thread answering a backlog of requests would otherwise
+ *     leave each first answer waiting for the monitor). When the green
+ *     thread switches out, carrier_main draws, and wakes one more carrier if work is left
  *     behind (or if it could not draw because its local buffer was not
  *     empty). A green thread that keeps running instead is covered by the
  *     monitor (monitor_main), which wakes a carrier for any kept wake
@@ -1073,13 +1078,37 @@ static void notify_new_work(rt_scheduler_t *s, uint32_t preferred) {
 static void notify_handoff(rt_scheduler_t *s, uint32_t preferred,
                            uint32_t queued, uint64_t now) {
     rt_carrier_t *c = tls_carrier;
-    if (queued == 1 && c != NULL && c->sched == s &&
-        atomic_load_explicit(&c->kept_wake_ns, memory_order_relaxed) == 0) {
-        atomic_store_explicit(&c->kept_wake_ns, now ? now : sched_now_ns(),
-                               memory_order_relaxed);
+    if (c == NULL || c->sched != s) {
+        notify_new_work(s, preferred);
         return;
     }
+    if (atomic_load_explicit(&c->kept_wake_ns, memory_order_relaxed) == 0) {
+        /* Keep it only while at most two carriers are busy: that is where
+         * waking an idle carrier spreads one request over several cores
+         * (G6). With more carriers busy the hand-off waits behind whatever
+         * this carrier runs next while the others are just as close, and
+         * the tail grows (neo_reader book list, 16 clients: p99 +17%
+         * against 145cf9b when keeping at any load, +1.7% with this). */
+        if (queued == 1 &&
+            atomic_load_explicit(&s->n_idle, memory_order_relaxed) + 2 >=
+                s->n_carriers) {
+            atomic_store_explicit(&c->kept_wake_ns, now ? now : sched_now_ns(),
+                                   memory_order_relaxed);
+            return;
+        }
+        notify_new_work(s, preferred);
+        return;
+    }
+    /* A second hand-off before the green thread switched out: it did not
+     * park after the first, so the wake kept for that one is given up too
+     * (one carrier per queued item), not left to the monitor. Whoever
+     * exchanges the time to 0 first (this, the monitor or the switch-out)
+     * owns that wake. */
     notify_new_work(s, preferred);
+    if (atomic_exchange_explicit(&c->kept_wake_ns, 0,
+                                 memory_order_relaxed) != 0) {
+        notify_new_work(s, RT_NO_CARRIER);
+    }
 }
 
 static void update_max_draw_seen(rt_scheduler_t *s, uint32_t n) {
@@ -1599,8 +1628,16 @@ static void *carrier_main(void *argp) {
 
         pthread_mutex_lock(&c->local_lock);
         if (c->local_len == 0) {
+            /* After a kept wake, draw one item: the hand-off this carrier
+             * kept is the one it should run next, and a batch would hold
+             * the rest in this carrier's local buffer behind it. What is
+             * left gets a carrier woken below. Otherwise a batch, up to
+             * fuel_size. (Drawing one whenever any carrier was idle cost
+             * fan-out 1.38x and Chan(1) pipelines up to 1.42x in wall
+             * time.) */
+            uint32_t max_n = kept ? 1 : c->local_cap;
             uint32_t n = squeue_draw(c->sched, &c->sched->global, c->local,
-                                     c->local_cap, &left);
+                                     max_n, &left);
             /* DIAGNOSTIC ONLY, not for master -- see diag_draw_calls' own
              * comment (scheduler.h). Counted here, not inside squeue_draw
              * itself, because rt_scheduler_t is still an incomplete type at
