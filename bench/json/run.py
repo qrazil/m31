@@ -384,6 +384,7 @@ def main():
             return do_verify(a, libs, files, bins)
         doc = do_bench(a, libs, files, bins, versions)
         if a.out:
+            os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
             with open(a.out, "w") as f:
                 json.dump(doc, f, indent=1)
         sys.path.insert(0, HERE)
