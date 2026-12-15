@@ -37,7 +37,7 @@ Parity (m31 vs C, see docs/c-parity.md once it exists):
   emitstat ARGS        bench/parity/emitstat.sh <main.m31> [--tsv]
                        (static census of the emitted C; not heavy)
   ablate ARGS          bench/parity/ablate.sh <knob> <workload>
-  counters ARGS        bench/parity/counters.sh <workload>
+  counters ARGS        bench/parity/counters.sh <file.m31|dir|workload>
                        (RT_COUNT_OPS dynamic counts)
   parity-check         scripts/parity-check.sh (regression guard;
                        PARITY_ABLATE=<knob> for self-test)

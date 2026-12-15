@@ -32,7 +32,7 @@ A verb whose script does not exist yet prints `not yet` and exits 2.
 | `parity-run` | `bench/parity/run.sh [-n N] [-c core] [--ablate knob] [--all\|workload...]` | m31 vs same-algorithm C twin, results in `bench/parity/results/`; record load average, rerun NOISY rows |
 | `emitstat` | `bench/parity/emitstat.sh <main.m31> [--tsv]` | static census of emitted C: `rt_stack_check`, `rc_inc`, `rc_dec`, `rt_alloc`, external `fn_*` call sites, `.text` size; not heavy |
 | `ablate` | `bench/parity/ablate.sh <knob> <workload>` | measurement-only knobs applied to tmp copies of emitted C; never shipped |
-| `counters` | `bench/parity/counters.sh <workload>` | `-DRC_DEBUG -DRT_COUNT_OPS` dynamic counts (`__rt_rc_inc=` ...) |
+| `counters` | `bench/parity/counters.sh <file.m31\|dir\|workload> [args...]` | `-O2 -DRC_DEBUG -DRT_COUNT_OPS` build; prints `__rt_rc_inc=` `__rt_rc_dec=` `__rt_alloc=` `__rt_free=` `__rt_stack_check=` `__rc_live=` (runtime/rc_debug.h); counting build, never time it |
 | `parity-check` | `scripts/parity-check.sh` | regression guard against `bench/parity/thresholds.txt`; `PARITY_ABLATE=<knob>` self-test; not wired into gates.sh |
 
 ## Scripts

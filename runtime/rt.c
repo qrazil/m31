@@ -122,6 +122,7 @@ static inline bool hw_watching(void) {
 #endif
 
 void rc_inc(Obj *o) {
+    RT_COUNT(rc_inc);
     if (o->rc == RC_IMMORTAL) return;
     o->rc++;
 }
@@ -199,6 +200,7 @@ static void rc_release(Obj *o) {
     }
     HW_ONLY(hw_free(o);)
     RC_TRACK_FREE();
+    RT_COUNT(free);
     free(o);
 }
 
@@ -261,6 +263,7 @@ __attribute__((cold)) static _Noreturn void rt_busy_gone_trap(long rc) {
 }
 
 void rc_dec(Obj *o) {
+    RT_COUNT(rc_dec);
     if (o->rc == RC_IMMORTAL) return;
     RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
     /* The flags and heap watch's fields sit above the count (rt.h), so the
@@ -443,6 +446,7 @@ Obj *rt_alloc_immortal(size_t size, const TypeInfo *ty) {
 }
 
 Obj *rt_alloc(size_t size, const TypeInfo *ty) {
+    RT_COUNT(alloc);
     /* Heap watch: this object is sampled, or epoch close is on, and it is
      * made out of line with its counting (heapwatch.c, hw_alloc_counted). */
     HW_ONLY(if (hw_countdown(size)) return hw_alloc_counted(size, ty);)
@@ -3029,6 +3033,7 @@ _Thread_local uintptr_t rt_stack_limit = 0;
  * real call frame deeper, which only ever makes the check more
  * conservative, never less. */
 __attribute__((noinline)) void rt_stack_check(void) {
+    RT_COUNT(stack_check);
     int local;
     if ((uintptr_t)&local < rt_stack_limit) {
         rt_stack_probe_slow();
