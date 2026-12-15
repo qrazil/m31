@@ -1,0 +1,85 @@
+/* dyncall: interface and closure dispatch. Part one sums area() over 1024
+ * shapes of three types held as an interface, 100000 times round: a vtable
+ * call each, 102400000 in all. Part two runs a value through four
+ * capturing lambdas, picked in turn from a List<Op>, 100000000 times: again
+ * a vtable call each, on the object the compiler synthesises for a lambda's
+ * captures. */
+
+const int SHAPES = 1024;
+const int SHAPE_ROUNDS = 100000;
+const int OP_CALLS = 100000000;
+const int MASK = 0xF_FFFF;
+
+interface Shape {
+    int area();
+}
+
+type Square {
+    int side;
+}
+
+int Square.area() {
+    return side * side;
+}
+
+type Rect {
+    int width;
+    int height;
+}
+
+int Rect.area() {
+    return width * height;
+}
+
+type Tri {
+    int base;
+    int height;
+}
+
+int Tri.area() {
+    return base * height / 2;
+}
+
+interface Op {
+    int apply(int x);
+}
+
+List<Shape> shapes = [];
+int state = 7;
+int index = 0;
+while (index < SHAPES) {
+    state = (state * 1103515245 + 12345) & 0x7FFF_FFFF;
+    int size = (state >> 8) % 100 + 1;
+    int kind = (state >> 16) % 3;
+    if (kind == 0) {
+        shapes.push(Square(size));
+    } else if (kind == 1) {
+        shapes.push(Rect(size, size + 3));
+    } else {
+        shapes.push(Tri(size, size + 5));
+    }
+    index = index + 1;
+}
+int area_sum = 0;
+int round = 0;
+while (round < SHAPE_ROUNDS) {
+    index = 0;
+    while (index < SHAPES) {
+        area_sum = area_sum + shapes[index].area();
+        index = index + 1;
+    }
+    round = round + 1;
+}
+print(area_sum);
+int add_by = 12345;
+int mul_by = 3;
+int xor_by = 0x5A5A5;
+int shift_add = 7;
+List<Op> ops = [(int x) => (x + add_by) & MASK, (int x) => (x * mul_by) & MASK, (int x) => x ^ xor_by, (int x) => (x >> 1) + shift_add];
+int x = 1;
+index = 0;
+while (index < OP_CALLS) {
+    x = ops[index & 3].apply(x);
+    index = index + 1;
+}
+print(x);

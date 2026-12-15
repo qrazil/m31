@@ -1,0 +1,52 @@
+/* resopt_res32: Result<int, E> as a return value, with E carrying ints --
+ * Truncated(int) or BadCode(int, int). Same loop as resopt_res16. E is
+ * {tag, two words} = 24 bytes, so the Result is {tag, E} = 32 bytes: past
+ * System V's 16-byte limit, returned through a hidden pointer into the
+ * caller's stack. m31 nests the tags; the C twin has that layout and two
+ * merged ones (c_variants), which bound what a tag merge could win. */
+
+const int CALLS = 200000000;
+
+enum Error {
+    Truncated(int);
+    BadCode(int, int);
+}
+
+Result<int, Error> take(int number) {
+    int low = number % 1024;
+    if (low == 1023) {
+        return Result<int, Error>.Err(Error.Truncated(number));
+    }
+    if (low == 511) {
+        return Result<int, Error>.Err(Error.BadCode(number, number >> 3));
+    }
+    return Result<int, Error>.Ok(number & 15);
+}
+
+int total = 0;
+int truncated = 0;
+int bad = 0;
+int state = 1;
+int index = 0;
+while (index < CALLS) {
+    state = (state * 1103515245 + 12345) & 0x7FFF_FFFF;
+    match (take(state >> 8)) {
+        case Ok(int value): {
+            total = total + value;
+        }
+        case Err(Error error): {
+            match (error) {
+                case Truncated(int offset): {
+                    truncated = truncated + offset;
+                }
+                case BadCode(int offset, int code): {
+                    bad = bad + offset - code;
+                }
+            }
+        }
+    }
+    index = index + 1;
+}
+print(total);
+print(truncated);
+print(bad);

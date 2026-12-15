@@ -1,0 +1,144 @@
+/* sha256: 32-bit word arithmetic emulated on a 64-bit int. FIPS 180-4
+ * SHA-256, written out plainly (no lib/crypto, no accelerator). m31 has no
+ * u32, so every word is an int kept in 0 .. 2^32-1: additions are masked
+ * with & M, and a rotate is two shifts, an or and a mask. The C twin uses
+ * uint32_t, where the mask is free -- that masking is the difference this
+ * workload measures.
+ *
+ * The input is 1 MiB of LCG bytes. Line 1 is the digest of it as is (the
+ * C twin can write the same bytes to a file so sha256sum can check it);
+ * then it is hashed 150 more times, byte 0 changed each round, and line 2
+ * is the last digest. */
+
+const int MASK = 0xFFFF_FFFF;
+const int SIZE = 1048576;
+const int ROUNDS = 150;
+
+const Array<int> ROUND_CONSTANTS = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+];
+
+int rotr(int x, int count) {
+    return ((x >> count) | (x << (32 - count))) & MASK;
+}
+
+/* One 64-byte block of `src` at `off` into the state `h`; `w` is scratch. */
+void compress(Array<int> state, Array<int> schedule, bytes source, int off) {
+    int step = 0;
+    while (step < 16) {
+        int base = off + 4 * step;
+        schedule[step] = (source[base] << 24) | (source[base + 1] << 16) | (source[base + 2] << 8) | source[base + 3];
+        step = step + 1;
+    }
+    while (step < 64) {
+        int x = schedule[step - 15];
+        int y = schedule[step - 2];
+        int sigma0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3);
+        int sigma1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >> 10);
+        schedule[step] = (schedule[step - 16] + sigma0 + schedule[step - 7] + sigma1) & MASK;
+        step = step + 1;
+    }
+    int reg_a = state[0];
+    int reg_b = state[1];
+    int reg_c = state[2];
+    int reg_d = state[3];
+    int reg_e = state[4];
+    int reg_f = state[5];
+    int reg_g = state[6];
+    int reg_h = state[7];
+    step = 0;
+    while (step < 64) {
+        int big1 = rotr(reg_e, 6) ^ rotr(reg_e, 11) ^ rotr(reg_e, 25);
+        int choose = (reg_e & reg_f) ^ (~reg_e & MASK & reg_g);
+        int temp1 = (reg_h + big1 + choose + ROUND_CONSTANTS[step] + schedule[step]) & MASK;
+        int big0 = rotr(reg_a, 2) ^ rotr(reg_a, 13) ^ rotr(reg_a, 22);
+        int majority = (reg_a & reg_b) ^ (reg_a & reg_c) ^ (reg_b & reg_c);
+        int temp2 = (big0 + majority) & MASK;
+        reg_h = reg_g;
+        reg_g = reg_f;
+        reg_f = reg_e;
+        reg_e = (reg_d + temp1) & MASK;
+        reg_d = reg_c;
+        reg_c = reg_b;
+        reg_b = reg_a;
+        reg_a = (temp1 + temp2) & MASK;
+        step = step + 1;
+    }
+    state[0] = (state[0] + reg_a) & MASK;
+    state[1] = (state[1] + reg_b) & MASK;
+    state[2] = (state[2] + reg_c) & MASK;
+    state[3] = (state[3] + reg_d) & MASK;
+    state[4] = (state[4] + reg_e) & MASK;
+    state[5] = (state[5] + reg_f) & MASK;
+    state[6] = (state[6] + reg_g) & MASK;
+    state[7] = (state[7] + reg_h) & MASK;
+}
+
+bytes sha256(bytes data) {
+    Array<int> state = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    Array<int> schedule = [0; 64];
+    int count = data.size();
+    int off = 0;
+    while (off + 64 <= count) {
+        compress(state, schedule, data, off);
+        off = off + 64;
+    }
+    /* The tail, 0x80, zeros, and the bit length: one block or two. */
+    int rest = count - off;
+    int tail_size = 64;
+    if (rest >= 56) {
+        tail_size = 128;
+    }
+    bytes tail = [0; tail_size];
+    int index = 0;
+    while (index < rest) {
+        tail[index] = data[off + index];
+        index = index + 1;
+    }
+    tail[rest] = 0x80;
+    int bits = count * 8;
+    index = 0;
+    while (index < 8) {
+        tail[tail_size - 1 - index] = (bits >> (8 * index)) & 255;
+        index = index + 1;
+    }
+    compress(state, schedule, tail, 0);
+    if (tail_size == 128) {
+        compress(state, schedule, tail, 64);
+    }
+    bytes digest = [0; 32];
+    index = 0;
+    while (index < 8) {
+        digest[4 * index] = (state[index] >> 24) & 255;
+        digest[4 * index + 1] = (state[index] >> 16) & 255;
+        digest[4 * index + 2] = (state[index] >> 8) & 255;
+        digest[4 * index + 3] = state[index] & 255;
+        index = index + 1;
+    }
+    return digest;
+}
+
+bytes input = [0; SIZE];
+int state = 12345;
+int index = 0;
+while (index < SIZE) {
+    state = (state * 1103515245 + 12345) & 0x7FFF_FFFF;
+    input[index] = (state >> 16) & 255;
+    index = index + 1;
+}
+print(sha256(input).hex());
+bytes last = [];
+int round = 0;
+while (round < ROUNDS) {
+    input[0] = round & 255;
+    last = sha256(input);
+    round = round + 1;
+}
+print(last.hex());

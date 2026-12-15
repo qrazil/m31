@@ -45,6 +45,7 @@ A verb whose script does not exist yet prints `not yet` and exits 2.
 | `scripts/one.sh <corpus case>` | one corpus case with run.sh semantics (`TMPDIR=$PWD/tmp/<label>`) |
 | `scripts/sanitize.sh` | every corpus program under ASan+UBSan |
 | `scripts/bench.sh` | bench/* vs C/Go/Python, best wall clock |
+| `bench/parity/selftest.sh [--time] [workload...]` | every parity workload's m31 program and C twin (each `c_variants` line) print `expected.txt`; runs `check.sh` hooks; `--time` adds one-run user CPU; heavy 2G; see `bench/parity/README.md` |
 | `tests/math/test_ulp.sh` | math ulp bounds against `tests/math/bounds.txt` (never loosen) |
 
 ## Examples

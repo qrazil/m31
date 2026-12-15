@@ -1,0 +1,33 @@
+/* fib: call overhead. Naive doubly recursive fib(35), ten rounds, summed.
+ * One fib(35) makes exactly 29860703 calls to `fib` (2 * fib(36) - 1), so
+ * the default run makes 298607030. `fib 1` runs a single round, for a
+ * counter check that wants exactly 29860703. Nothing else happens, so the
+ * time is the cost of a call, a compare and an add. */
+import os;
+
+int fib(int number) {
+    if (number < 2) {
+        return number;
+    }
+    return fib(number - 1) + fib(number - 2);
+}
+
+int rounds = 10;
+List<str> arguments = os.arguments();
+if (arguments.size() > 1) {
+    match (arguments[1].parse_int()) {
+        case Some(int value): {
+            rounds = value;
+        }
+        case None: {
+            trap("usage: fib [rounds]");
+        }
+    }
+}
+int total = 0;
+int round = 0;
+while (round < rounds) {
+    total = total + fib(35);
+    round = round + 1;
+}
+print(total);

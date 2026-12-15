@@ -1,0 +1,102 @@
+/* nbody: float arithmetic. The Computer Language Benchmarks Game n-body
+ * simulation -- the Sun and the four gas giants, advanced with a plain
+ * symplectic Euler step -- written the straightforward way, with no SIMD.
+ * Prints the energy before and after, to nine places. */
+import math;
+
+type Body {
+    float position_x;
+    float position_y;
+    float position_z;
+    float velocity_x;
+    float velocity_y;
+    float velocity_z;
+    float mass;
+}
+
+const float PI_VALUE = 3.141592653589793;
+const float SOLAR_MASS = 4.0 * PI_VALUE * PI_VALUE;
+const float DAYS_PER_YEAR = 365.24;
+
+Body planet(float position_x, float position_y, float position_z, float velocity_x, float velocity_y, float velocity_z, float mass) {
+    return Body(position_x, position_y, position_z, velocity_x * DAYS_PER_YEAR, velocity_y * DAYS_PER_YEAR, velocity_z * DAYS_PER_YEAR, mass * SOLAR_MASS);
+}
+
+void offset_momentum(Array<Body> bodies) {
+    float momentum_x = 0.0;
+    float momentum_y = 0.0;
+    float momentum_z = 0.0;
+    for (Body body in bodies) {
+        momentum_x = momentum_x + body.velocity_x * body.mass;
+        momentum_y = momentum_y + body.velocity_y * body.mass;
+        momentum_z = momentum_z + body.velocity_z * body.mass;
+    }
+    Body sun = bodies[0];
+    sun.velocity_x = 0.0 - momentum_x / SOLAR_MASS;
+    sun.velocity_y = 0.0 - momentum_y / SOLAR_MASS;
+    sun.velocity_z = 0.0 - momentum_z / SOLAR_MASS;
+}
+
+float energy(Array<Body> bodies) {
+    float total = 0.0;
+    int count = bodies.size();
+    int first = 0;
+    while (first < count) {
+        Body body = bodies[first];
+        total = total + 0.5 * body.mass * (body.velocity_x * body.velocity_x + body.velocity_y * body.velocity_y + body.velocity_z * body.velocity_z);
+        int second = first + 1;
+        while (second < count) {
+            Body other = bodies[second];
+            float delta_x = body.position_x - other.position_x;
+            float delta_y = body.position_y - other.position_y;
+            float delta_z = body.position_z - other.position_z;
+            total = total - body.mass * other.mass / math.sqrt(delta_x * delta_x + delta_y * delta_y + delta_z * delta_z);
+            second = second + 1;
+        }
+        first = first + 1;
+    }
+    return total;
+}
+
+void advance(Array<Body> bodies, float step_size) {
+    int count = bodies.size();
+    int first = 0;
+    while (first < count) {
+        Body body = bodies[first];
+        int second = first + 1;
+        while (second < count) {
+            Body other = bodies[second];
+            float delta_x = body.position_x - other.position_x;
+            float delta_y = body.position_y - other.position_y;
+            float delta_z = body.position_z - other.position_z;
+            float distance2 = delta_x * delta_x + delta_y * delta_y + delta_z * delta_z;
+            float magnitude = step_size / (distance2 * math.sqrt(distance2));
+            body.velocity_x = body.velocity_x - delta_x * other.mass * magnitude;
+            body.velocity_y = body.velocity_y - delta_y * other.mass * magnitude;
+            body.velocity_z = body.velocity_z - delta_z * other.mass * magnitude;
+            other.velocity_x = other.velocity_x + delta_x * body.mass * magnitude;
+            other.velocity_y = other.velocity_y + delta_y * body.mass * magnitude;
+            other.velocity_z = other.velocity_z + delta_z * body.mass * magnitude;
+            second = second + 1;
+        }
+        first = first + 1;
+    }
+    first = 0;
+    while (first < count) {
+        Body body = bodies[first];
+        body.position_x = body.position_x + step_size * body.velocity_x;
+        body.position_y = body.position_y + step_size * body.velocity_y;
+        body.position_z = body.position_z + step_size * body.velocity_z;
+        first = first + 1;
+    }
+}
+
+Array<Body> bodies = [Body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, SOLAR_MASS), planet(4.841431442464721, -1.1603200440274284, -0.10362204447112311, 1.660076642744037e-3, 7.699011184197404e-3, -6.90460016972063e-5, 9.547919384243266e-4), planet(8.34336671824458, 4.124798564124305, -0.4035234171143214, -2.767425107268624e-3, 4.998528012349172e-3, 2.3041729757376393e-5, 2.858859806661308e-4), planet(12.894369562139131, -15.111151401698631, -0.22330757889265573, 2.964601375647616e-3, 2.3784717395948095e-3, -2.9658956854023756e-5, 4.366244043351563e-5), planet(15.379697114850917, -25.919314609987964, 0.17925877295037118, 2.6806777249038932e-3, 1.628241700382423e-3, -9.515922545197159e-5, 5.1513890204661145e-5)];
+offset_momentum(bodies);
+print(energy(bodies).to_fixed(9));
+int step = 0;
+while (step < 6000000) {
+    advance(bodies, 0.01);
+    step = step + 1;
+}
+print(energy(bodies).to_fixed(9));

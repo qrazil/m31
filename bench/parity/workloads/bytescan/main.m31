@@ -1,0 +1,143 @@
+/* bytescan: byte-at-a-time work on str and bytes. 1 MiB of ASCII text
+ * (LCG letters, spaces and newlines), then 100 rounds of: count lines and
+ * words with str.byte_at, base64-encode the text into a preallocated bytes,
+ * decode it back into another, and check the round trip. Every access is a
+ * bounds-checked byte_at or bytes index. */
+
+const int SIZE = 1048576;
+const int ROUNDS = 100;
+const str ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/* Lines and words: out[0] = newlines, out[1] = word starts. */
+void scan(str text, Array<int> out) {
+    int lines = 0;
+    int words = 0;
+    bool is_in_word = false;
+    int length = text.size();
+    int index = 0;
+    while (index < length) {
+        int byte = text.byte_at(index);
+        if (byte == '\n') {
+            lines = lines + 1;
+        }
+        if (byte == ' ' || byte == '\n') {
+            is_in_word = false;
+        } else if (!is_in_word) {
+            is_in_word = true;
+            words = words + 1;
+        }
+        index = index + 1;
+    }
+    out[0] = lines;
+    out[1] = words;
+}
+
+/* Base64 of `text` into `out`, which is exactly 4 * ceil(n / 3) long. */
+void encode(str text, bytes out) {
+    int length = text.size();
+    int index = 0;
+    int written = 0;
+    while (index + 3 <= length) {
+        int bits = (text.byte_at(index) << 16) | (text.byte_at(index + 1) << 8) | text.byte_at(index + 2);
+        out[written] = ALPHABET.byte_at((bits >> 18) & 63);
+        out[written + 1] = ALPHABET.byte_at((bits >> 12) & 63);
+        out[written + 2] = ALPHABET.byte_at((bits >> 6) & 63);
+        out[written + 3] = ALPHABET.byte_at(bits & 63);
+        index = index + 3;
+        written = written + 4;
+    }
+    int rest = length - index;
+    if (rest == 1) {
+        int bits = text.byte_at(index) << 16;
+        out[written] = ALPHABET.byte_at((bits >> 18) & 63);
+        out[written + 1] = ALPHABET.byte_at((bits >> 12) & 63);
+        out[written + 2] = '=';
+        out[written + 3] = '=';
+    } else if (rest == 2) {
+        int bits = (text.byte_at(index) << 16) | (text.byte_at(index + 1) << 8);
+        out[written] = ALPHABET.byte_at((bits >> 18) & 63);
+        out[written + 1] = ALPHABET.byte_at((bits >> 12) & 63);
+        out[written + 2] = ALPHABET.byte_at((bits >> 6) & 63);
+        out[written + 3] = '=';
+    }
+}
+
+/* Decode `src` (valid, padded base64) into `out`; returns the byte count. */
+int decode(bytes source, Array<int> table, bytes out) {
+    int length = source.size();
+    int index = 0;
+    int written = 0;
+    while (index < length) {
+        int bits = (table[source[index]] << 18) | (table[source[index + 1]] << 12);
+        out[written] = (bits >> 16) & 255;
+        written = written + 1;
+        if (source[index + 2] != '=') {
+            bits = bits | (table[source[index + 2]] << 6);
+            out[written] = (bits >> 8) & 255;
+            written = written + 1;
+            if (source[index + 3] != '=') {
+                bits = bits | table[source[index + 3]];
+                out[written] = bits & 255;
+                written = written + 1;
+            }
+        }
+        index = index + 4;
+    }
+    return written;
+}
+
+bytes raw = [0; SIZE];
+int state = 4242;
+int index = 0;
+while (index < SIZE) {
+    state = (state * 1103515245 + 12345) & 0x7FFF_FFFF;
+    int pick = (state >> 16) % 32;
+    if (pick == 0) {
+        raw[index] = '\n';
+    } else if (pick < 6) {
+        raw[index] = ' ';
+    } else {
+        raw[index] = 'a' + pick - 6;
+    }
+    index = index + 1;
+}
+str text = "";
+match (raw.utf8()) {
+    case Some(str ascii): {
+        text = ascii;
+    }
+    case None: {
+        trap("not ASCII");
+    }
+}
+Array<int> table = [0; 256];
+index = 0;
+while (index < 64) {
+    table[ALPHABET.byte_at(index)] = index;
+    index = index + 1;
+}
+bytes encoded = [0; (SIZE + 2) / 3 * 4];
+bytes decoded = [0; SIZE];
+Array<int> counts = [0; 2];
+int lines = 0;
+int words = 0;
+int sum = 0;
+int good = 0;
+int round = 0;
+while (round < ROUNDS) {
+    scan(text, counts);
+    lines = lines + counts[0];
+    words = words + counts[1];
+    encode(text, encoded);
+    sum = sum + encoded[round * 997 % encoded.size()];
+    int got = decode(encoded, table, decoded);
+    if (got == SIZE && decoded == raw) {
+        good = good + 1;
+    }
+    round = round + 1;
+}
+print(lines);
+print(words);
+print(encoded.size());
+print(sum);
+print(good);
