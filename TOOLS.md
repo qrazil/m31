@@ -23,6 +23,7 @@ same outputs.
 | `json-bench` | `bench/json/run.py --scratch $M31_JSON_SCRATCH` | `--check`, `--verify`, `--variant simd\|scalar`, `--m31-env K=V` |
 | `simd-equiv` | `tests/simd/equiv.sh` | exits 2 until the harness exists |
 | `g6` | `$M31_NEO_READER/tests/perf/rounds.py` | book-list rounds against Rust |
+| `nr-build` | `scripts/nr-build.sh` | neo_reader at `--rev` linked against each `NAME=TREE` runtime; one emit, binaries in `target/nr-build/nr-NAME` |
 
 ## Scripts
 
@@ -49,3 +50,4 @@ same outputs.
     M31_JSON_SCRATCH=S ./dev json-bench --variant simd --reps 7 --pin 2 --out S/results/x.json
     python3 -I bench/json/table.py --bars S/results/x.json
     python3 -I bench/json/table.py S/results/baseline.json S/results/x.json S/results/y.json
+    M31_NEO_READER=~/homelab/repo-extractions/neo_reader ./dev nr-build --rev 1979e79 base=../neo-reader-libs head=.

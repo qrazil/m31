@@ -12,7 +12,7 @@
 #   HEAVY            the heavy runner (default: ~/mine/ai-kit/toolkit/bin/heavy;
 #                    when missing the job runs under the lock alone)
 #   M31_JSON_SCRATCH scratch dir for json-bench (corpus/, refs/, base/)
-#   M31_NEO_READER   neo_reader checkout for g6 (tests/perf/rounds.py)
+#   M31_NEO_READER   neo_reader checkout for g6 and nr-build
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")" && pwd)
 cd "$ROOT"
@@ -39,6 +39,8 @@ usage: ./dev <verb> [args...]
                        then: python3 -I bench/json/table.py [--bars] RESULTS
   simd-equiv [ARGS]    vector-op equivalence across lowerings: tests/simd/equiv.sh
   g6 ARGS              neo_reader book-list rounds: $M31_NEO_READER/tests/perf/rounds.py
+  nr-build ARGS        neo_reader against m31 runtime trees: scripts/nr-build.sh
+                       [--rev REV] [--out DIR] [--m31c PATH] NAME=TREE...
   help                 this list
 
 Each verb runs under flock $M31_BUILD_LOCK (default target/.build.lock) and
@@ -84,6 +86,7 @@ case $verb in
         : "${M31_NEO_READER:?g6 needs M31_NEO_READER (a neo_reader checkout)}"
         heavy_run 1G python3 -I "$M31_NEO_READER/tests/perf/rounds.py" "$@"
         ;;
+    nr-build) heavy_run 2G bash scripts/nr-build.sh "$@" ;;
     *)
         echo "dev: unknown verb '$verb'" >&2
         help >&2
