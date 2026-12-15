@@ -38,8 +38,11 @@ Parity (m31 vs C, see docs/c-parity.md once it exists):
                        (static census of the emitted C; not heavy)
   ablate ARGS          bench/parity/ablate.sh <knob> <workload|--all>, --list,
                        check, census, cvariants, sweep
-  parity-report ARGS   bench/parity/report.sh [--resopt|--fixes|--check]
+  parity-report ARGS   bench/parity/report.sh [--resopt|--fixes|--shares|--check]
                        (docs/c-parity.md tables from results/; not heavy)
+  parity-verdicts ARGS bench/parity/verdicts.sh [-l label] [--doc file]
+                       (every row over 1.10x is in Exceptions or Remaining
+                       gaps; not heavy)
   counters ARGS        bench/parity/counters.sh <file.m31|dir|workload>
                        (RT_COUNT_OPS dynamic counts)
   parity-check         scripts/parity-check.sh (regression guard;
@@ -95,6 +98,10 @@ case $verb in
     parity-report)
         need bench/parity/report.sh parity-report
         exec bash bench/parity/report.sh "$@"
+        ;;
+    parity-verdicts)
+        need bench/parity/verdicts.sh parity-verdicts
+        exec bash bench/parity/verdicts.sh "$@"
         ;;
     ablate)
         need bench/parity/ablate.sh ablate

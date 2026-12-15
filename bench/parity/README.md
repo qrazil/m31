@@ -140,6 +140,11 @@ twin uses `uint32_t`, where wrap-around and rotates are free (gcc emits
 else matches: the same schedule array, the same round loop and the same
 tail padding. m31 additionally bounds-checks the `bytes` and `Array`
 accesses.*
+`c_variants` times two more word representations against the same m31
+program (`ablate.sh cvariants sha256`): `mask64` is m31's shape (int64
+words masked after every add, a rotate built from shifts) without m31's
+checks, and `rot64` is the same with a native 32-bit rotate. They size what
+the missing `u32` costs on its own (`docs/decisions/parity-rotl32-u32.md`).
 
 **bytescan** measures byte-at-a-time work on `str` and `bytes`. 1 MiB of
 LCG ASCII text, then 100 rounds of: count lines and words with

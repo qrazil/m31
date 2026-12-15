@@ -4,8 +4,10 @@
 #   bench/parity/report.sh             the Scoreboard and Breakdown sections
 #   bench/parity/report.sh --resopt    the Result and Option table
 #   bench/parity/report.sh --fixes     the fix ranking table
+#   bench/parity/report.sh --shares    each knob's share of every gap (the
+#                                      Exceptions section's numbers)
 #   bench/parity/report.sh --check     exit 1 unless docs/c-parity.md holds
-#                                      all three outputs verbatim
+#                                      all four outputs verbatim
 #
 # Inputs, ordered by their "# date:" header (PARITY_RESULTS overrides the
 # directory):
@@ -38,6 +40,7 @@ case ${1:-} in
     "") ;;
     --resopt) mode=resopt ;;
     --fixes) mode=fixes ;;
+    --shares) mode=shares ;;
     --check) mode=check ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) echo "report.sh: unknown argument $1" >&2; exit 2 ;;
@@ -46,7 +49,7 @@ esac
 if [ $mode = check ]; then
     [ -f "$DOC" ] || { echo "report.sh: no $DOC" >&2; exit 1; }
     fail=0
-    for m in "" --resopt --fixes; do
+    for m in "" --resopt --fixes --shares; do
         if ! python3 -I -c 'import sys; sys.exit(0 if open(sys.argv[1]).read() in open(sys.argv[2]).read() else 1)' \
                 <("$0" $m) "$DOC"; then
             echo "report.sh: docs/c-parity.md does not contain report.sh ${m:-(default)} verbatim" >&2
@@ -84,9 +87,10 @@ def newest(label, ext='txt'):
     c = matching(label, ext)
     return c[-1] if c else None
 
-def runfile(label):
+def runfile(label, keep=''):
     """Rows of every run file for `label`, a later file's row replacing an
-    earlier one's for the same workload (a rerun of a NOISY row, say).
+    earlier one's for the same workload (a rerun of a NOISY row, say). Only
+    rows whose name starts with `keep` are read.
     Returns (the files that supplied a row, {workload: row or None})."""
     rows, src = {}, {}
     for p in matching(label):
@@ -94,6 +98,8 @@ def runfile(label):
             if line.startswith('#') or not line.strip():
                 continue
             a = line.split()
+            if not a[0].startswith(keep):
+                continue
             src[a[0]] = p
             if len(a) < 12 or a[10] != 'OK':
                 rows[a[0]] = None
@@ -106,7 +112,9 @@ def runfile(label):
 
 base_p, base = runfile('baseline')
 knob = {k: runfile('ablate-' + k) for k in KNOBS}
-cv_p, cv = runfile('cvariants')
+# The Result and Option table is about the resopt_* twins; other workloads'
+# variants (sha256's word representations) are cited by their own docs.
+cv_p, cv = runfile('cvariants', keep='resopt_')
 
 cnt_p = newest('census-counters')
 cnt = {}
@@ -296,10 +304,10 @@ FIXES = [
     ('F1', 'internal linkage for fn_*', 'static-fns', 'none (plan: no approval)'),
     ('F2', 'inline RC fast path', 'inline-rc', 'owner-approved (Q3), design-law change'),
     ('F3', 'leaf stack-probe elision', 'nostackcheck', 'owner-approved (Q3)'),
-    ('C1', 'inline str.byte_at (rt.h accessor)', 'inline-strbyte', 'not pre-approved: new runtime change, needs the owner'),
-    ('L1', 'overflow-check elimination (range analysis)', 'nooverflow', 'language-level, JSON plan JF2; docs only'),
-    ('L2', 'bounds-check elimination', 'nobounds', 'language-level, JSON plan JF2; docs only'),
-    ('L3', 'frozen-check hoisting', 'nofrozen', 'language-level (const semantics); docs only'),
+    ('C1', 'inline str.byte_at (rt.h accessor)', 'inline-strbyte', 'not pre-approved: new runtime change, needs the owner; JSON plan J7 plans the same move'),
+    ('L1', 'overflow-check elimination (range analysis)', 'nooverflow', 'compiler pass, JSON plan JF2; docs only'),
+    ('L2', 'bounds-check elimination', 'nobounds', 'compiler pass, JSON plan JF2; docs only'),
+    ('L3', 'frozen-check hoisting', 'nofrozen', 'compiler pass (hoist.rs), future run; docs only'),
     ('L4', 'static linking', 'static-link', 'build-mode; docs only'),
 ]
 
@@ -319,7 +327,7 @@ def fixes():
         elif fid.startswith('C'):
             dec = 'ASK OWNER (%s the Q3 bar: >= 10%% on >= 2 workloads)' % ('meets' if len(hit) >= 2 else 'below')
         else:
-            dec = 'EXCEPTION (docs, M7)'
+            dec = 'EXCEPTION (build mode)' if fid == 'L4' else 'EXCEPTION (docs/decisions/parity-bce-overflow.md)'
         P('| %s | %s | %s | %s | %s | %s | %s | %s |' % (
             fid, what, k, 'n/a' if g is None else pct((1 - g) * 100), best, ', '.join(hit) or 'none', appr, dec))
     # F4: the C-side layout delta on resopt_res32.
@@ -334,5 +342,29 @@ def fixes():
         P('| F4 | Result/Option nested tag merge | C nested32 -> merged24 | n/a | n/a | n/a | owner-approved (Q3) | n/a |')
     return out
 
-print('\n'.join({'main': main, 'resopt': resopt, 'fixes': fixes}[mode]()))
+def shares():
+    out = []
+    P = out.append
+    P('Share of the gap per knob, for every workload over 1.10x: (ratio_base - ratio_knob) /')
+    P('(ratio_base - 1), in units of C time, from the same files as the ablation table. 100%')
+    P('would close the gap on its own; a negative share means the knob made m31 slower. Each')
+    P('is an upper bound, and the knobs overlap.')
+    P('')
+    P('| workload | m31/C | ' + ' | '.join(EXPLAIN) + ' | largest |')
+    P('|---|---:|' + '---:|' * len(EXPLAIN) + '---|')
+    for w in names:
+        b = base[w]
+        if not b or b['ratio'] <= 1.10:
+            continue
+        gap = b['ratio'] - 1
+        sh = {}
+        for k in EXPLAIN:
+            r = knob[k][1].get(w)
+            sh[k] = None if not r else (b['ratio'] - r['ratio']) / gap * 100
+        best = max(((v, k) for k, v in sh.items() if v is not None), default=None)
+        P('| %s | %s | %s | %s |' % (w, ratio(b['ratio']), ' | '.join(pct(sh[k]) for k in EXPLAIN),
+                                     '%s %s' % (best[1], pct(best[0])) if best else 'n/a'))
+    return out
+
+print('\n'.join({'main': main, 'resopt': resopt, 'fixes': fixes, 'shares': shares}[mode]()))
 PY

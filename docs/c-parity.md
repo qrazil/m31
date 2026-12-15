@@ -164,8 +164,10 @@ ablation win.
   small helpers, which run 3 to 6 times per schedule word and per round.
   Removing the probe wins +54%, bounds checks +12% and overflow checks +11%.
   The rest is the u32 emulation (a mask after every add, and a rotate built
-  from two shifts, an or and a mask), which no knob isolates. See Draft
-  exceptions.
+  from two shifts, an or and a mask), which no knob isolates. C twins size
+  it: the twin with m31's masked int64 words is 1.49x the `uint32_t` twin
+  (`2026-12-15-cvariants-105529.txt`). See Exceptions and
+  `docs/decisions/parity-rotl32-u32.md`.
 - **spectral (6.13x).** nooverflow wins +39% and nostackcheck +37%. Both
   stop gcc vectorizing the inner loop:
   - the checked `+` and `*` in `A(i, j)`;
@@ -199,7 +201,7 @@ ablation win.
   - a bigger node: a 16-byte object header, plus the tag and two pointers,
     where C uses 16 bytes. Peak RSS is 19.4 MiB against 9.8 MiB.
 
-  No knob removes these, so trees is a draft exception until a dedicated
+  No knob removes these, so trees is an exception until a dedicated
   measurement (allocator or node layout) sizes it.
 - **hashmap (1.18x).** 95% unexplained. Two reasons, both seen in the
   emitted C: every map operation is a call into the runtime TU, and
@@ -278,32 +280,95 @@ measured after F1, with a callee that stays out of line.
 heap box: 0.88 allocations, 0.88 `rc_inc` and 1.88 `rc_dec` per call
 (7 of 8 calls return `Some`). That gives 32.20 ns/op against C's 3.17
 (10.15x), and no knob wins more than 5%. Closing it needs reference-payload
-value enums, a niche-pointer `Option<ref>` that holds a nullable pointer
-with no box. That is language-level work, owned by the JSON plan's JF3, and
-it is an exception here.
+value enums: a two-word `{tag, pointer}` value, or a one-word niche
+`Option<ref>`, with no box
+(`docs/decisions/parity-ref-payload-enums.md`). That is work owned by the
+JSON plan's JF3, and it is an exception here.
 
-## Draft exceptions
+## Exceptions
 
-These are the workloads expected to stay above 1.10x after the approved
-fixes (F1 to F4, S1, S2), each with the measured reason. This is a draft.
-M7 writes the decision docs, and M9 replaces this table with the final
-measured one (`bench/parity/verdicts.sh` checks it). "Now" is today's
-m31/C ratio.
+Every workload over 1.10x is in exactly one of two tables: **Exceptions**
+(this section), which the approved fixes are not expected to close, and
+**Remaining gaps** (next), which F1 to F4, S1 and S2 are expected to close.
+`bench/parity/verdicts.sh` checks that each row over 1.10x in the newest
+runs (`final` once M9 has written it, `baseline` until then) has one row
+here with the same m31/C, an ablation share and a status that is
+`permanent` or `pending`. "Share of the gap" is a knob's
+(ratio_base - ratio_knob) / (ratio_base - 1), from `report.sh --shares`
+below. M9 re-runs everything on the tip, after the fixes land, and moves
+rows between the tables.
 
-| workload | now | measured reason it stays | what would close it | owner / approval |
-|---|---:|---|---|---|
-| resopt_opt_str | 10.15x | boxed `Option<str>`: 0.88 allocs/op, 1.88 `rc_dec`/op; no knob wins more than 5% | reference-payload value enums (niche pointer) | JSON plan JF3; language-level, docs only (M7) |
-| spectral | 6.13x | the overflow checks in `A(i, j)` block vectorization: nooverflow +39%, after F3 removes the probe's +37% | range analysis / overflow-check elimination | JSON plan JF2; language-level (M7) |
-| sha256 | 6.01x | after F3's +54% on the probe: no `u32`, so a mask after every add and a 4-op rotate; bounds +12% and overflow +11% | `u32` with wrapping ops and `rotl32`/`rotr32` | language-level, docs only (M7) |
-| nbody | 10.16x | software `math.sqrt` (54 ns against 2.2 ns in the benchmark repo), plus `Array<Body>` of references: 120M `rc_inc`/`rc_dec` | S1 (sqrt built-in) and F2; an array of value structs is language-level | S1 approved; value structs docs only |
-| trees | 3.05x | 84% unexplained by any knob: the allocation and release path (10.5M `rt_alloc`, 41.9M `rc_dec`, the release queue) and a 2x larger node (RSS 19.4 against 9.8 MiB) | allocator or node-layout work, not in this plan | needs its own measurement and the owner |
-| hashmap | 1.18x | 95% unexplained by any knob: every map operation is a runtime call, and `match (m.get(k))` probes twice | single-probe `get` lowering | not in this plan; owner |
-| fannkuch | 1.52x | the frozen check on every array store: nofrozen +23% (reproduced) | frozen-check hoisting, which the `const`-block semantics block (docs/const-decision.md) | language-level, docs only (M7) |
-| bytescan | 2.97x | `str.byte_at` is an out-of-line runtime call per byte: inline-strbyte +29%; bounds +10% | C1 below (inline accessor in rt.h) | the owner (not pre-approved) |
+| workload | m31/C | cause (measured) | share of the gap | status | what would close it | owner / approval | decision doc |
+|---|---:|---|---|---|---|---|---|
+| resopt_opt_str | 10.15x | boxed `Option<str>`: 0.88 allocs, 0.88 `rc_inc` and 1.88 `rc_dec` per call; 32.20 against 3.17 ns/op | all knobs together 16%, largest static-fns +6%; the other 84% is the box (malloc + free is about 93% of the gap by the JSON audit's unit cost) | pending JF3 | reference-payload value enums, `{tag, pointer}` or a niche `Option<ref>` | JSON plan JF3 | `docs/decisions/parity-ref-payload-enums.md` |
+| sha256 | 6.01x | the probe on 1.43G `rotr` calls; then no 32-bit word: a mask after every add and a 35-instruction rotate with two shift-range checks, against one `ror` | nostackcheck +65% (F3, approved), nobounds +15%, nooverflow +13%; the C twin with m31's masked int64 words is 1.49x its `uint32_t` twin (0.37 of the 5.01 gap, about 10%), and is the floor without a language change | pending a decision on `rotr32`/`rotl32` | `rotr32`/`rotl32` int methods: the rot64 twin is 1.11x u32 (recovers 77% of the masking cost); a `u32` type would close the rest and is not proposed | the language owner; a future run | `docs/decisions/parity-rotl32-u32.md` |
+| spectral | 6.13x | the checked `+` and `*` in `entry(row, column)` in a 3000 x 3000 loop, and the probe in the non-inlined `entry` | nooverflow +46%, nostackcheck +44% (F3), static-fns +13% (F1) | pending JF2 (L1), after F1 and F3 | overflow-check elimination from loop range facts; part may fold in gcc once F1 inlines `entry` | JSON plan JF2 | `docs/decisions/parity-bce-overflow.md` |
+| nbody | 10.16x | 336M probe calls, 120M `rc_inc`/`rc_dec` (every `bodies[i]` retains), and software `math.sqrt` (54 ns against 2.2 ns in the benchmark repo), which no knob isolates | nostackcheck +18% (F3), inline-rc +12% (F2); 53% unexplained by the knobs, mostly `sqrt` | pending S1 and F2/F3, re-measured at M9; an array of value structs is permanent (language-level, not proposed) | S1 (`sqrt` as a compiler built-in), F2, F3 | this run (S1, F2, F3 approved) | - |
+| trees | 3.05x | 10.5M `rt_alloc`, 21.0M `rc_inc`, 41.9M `rc_dec` per run; the allocation and release path and a 2x larger node (RSS 19.4 against 9.8 MiB) | 84% unexplained by any knob; largest nostackcheck +9%, inline-rc +6% | pending a decision (allocator or node layout, not in this plan) | a size-class allocator or a smaller node header; needs its own measurement | the owner | - |
+| hashmap | 1.18x | every map operation is a call into the runtime TU, and `match (m.get(k))` lowers to `rt_map_has` then `rt_map_get`, two probes per hit | 95% unexplained by any knob; largest inline-rc +4% | pending a decision (single-probe `get` lowering, not in this plan) | one lookup for `match (m.get(k))` | the owner | - |
+| fannkuch | 1.52x | `rt_check_mutable` on every `Array<int>` store in the flip loop | nofrozen +67% (reproduced); nooverflow -49% is a layout side effect (reproduced) | pending L3 | frozen-check hoisting by loop versioning, with the `const` block as a barrier (a compiler pass, no language change) | a future run (or JF2) | `docs/decisions/parity-bce-overflow.md` |
+| bytescan | 2.97x | `str.byte_at` is an out-of-line call into rt.c for every byte, about 3.3M per round | inline-strbyte +44%, nobounds +15% | pending the owner's decision on C1 | C1: `rt_str_byte_at` as a static inline in rt.h; the JSON plan's J7 plans the same move | the owner (not pre-approved), or J7 | - |
 
-Workloads not listed (fib, dyncall, resopt_opt_int, resopt_res16,
-resopt_res32) are expected to close mostly through F1 to F3. Whatever is
-left of them goes into this table at M9, with its numbers.
+Share of the gap per knob, for every workload over 1.10x: (ratio_base - ratio_knob) /
+(ratio_base - 1), in units of C time, from the same files as the ablation table. 100%
+would close the gap on its own; a negative share means the knob made m31 slower. Each
+is an upper bound, and the knobs overlap.
+
+| workload | m31/C | nostackcheck | static-fns | inline-rc | inline-strbyte | nooverflow | nobounds | nofrozen | static-link | largest |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| bytescan | 2.97x | -3% | -4% | -11% | +44% | +10% | +15% | +8% | -3% | inline-strbyte +44% |
+| dyncall | 3.23x | +29% | +5% | +35% | +3% | +14% | 0% | 0% | +1% | inline-rc +35% |
+| fannkuch | 1.52x | -7% | -6% | +1% | -2% | -49% | +13% | +67% | -2% | nofrozen +67% |
+| fib | 3.62x | +89% | -13% | +9% | 0% | +20% | -3% | -2% | -3% | nostackcheck +89% |
+| hashmap | 1.18x | +1% | -19% | +4% | -8% | -11% | -1% | -13% | -7% | inline-rc +4% |
+| nbody | 10.16x | +18% | +3% | +12% | +2% | +4% | +3% | +3% | +2% | nostackcheck +18% |
+| resopt_opt_int | 1.21x | +182% | +164% | +20% | +9% | +156% | -8% | -11% | -5% | nostackcheck +182% |
+| resopt_opt_str | 10.15x | +1% | +6% | +4% | +1% | +2% | -2% | +2% | +1% | static-fns +6% |
+| resopt_res16 | 2.02x | -4% | +63% | +4% | -2% | +47% | -1% | -6% | -11% | static-fns +63% |
+| resopt_res32 | 3.28x | +23% | +97% | -1% | +2% | +8% | +1% | -2% | +4% | static-fns +97% |
+| sha256 | 6.01x | +65% | -3% | 0% | -1% | +13% | +15% | +5% | 0% | nostackcheck +65% |
+| spectral | 6.13x | +44% | +13% | +2% | +2% | +46% | -6% | +4% | +4% | nooverflow +46% |
+| trees | 3.05x | +9% | -7% | +6% | -2% | -3% | +1% | -1% | -5% | nostackcheck +9% |
+
+## Remaining gaps
+
+Workloads over 1.10x today that the approved fixes are expected to close.
+Each stays here, with its measured number, until M9 re-runs it on the tip;
+whatever is left over 1.10x then moves to Exceptions with its reason.
+
+| workload | m31/C | cause (measured) | share of the gap | status | expected to close by | decision doc |
+|---|---:|---|---|---|---|---|
+| fib | 3.62x | 597.2M probe calls (20 x `fib(35)`); the `-` and `+` overflow checks | nostackcheck +89% (F3), nooverflow +20%; static-fns -13% (gcc inlines `fib` into itself) | pending F3, re-measured at M9 | F3; F1 must not regress it | - |
+| dyncall | 3.23x | 202.4M vtable calls, each with a probe and an `rc_inc`/`rc_dec` pair | inline-rc +35% (F2), nostackcheck +29% (F3), nooverflow +14% | pending F2 and F3, re-measured at M9 | F2, F3; the overflow share is L1 (JF2) | `docs/decisions/parity-bce-overflow.md` |
+| resopt_opt_int | 1.21x | call overhead around a scalar `Option`: extern `take`, the probe, the checked LCG | nostackcheck +182%, static-fns +164%, nooverflow +156% (each alone closes it) | pending F1 and F3, re-measured at M9 | F1, F3 | - |
+| resopt_res16 | 2.02x | the same call overhead; 16-byte Result in registers, 0 allocations | static-fns +63% (F1), nooverflow +47% | pending F1, re-measured at M9 | F1; the overflow share is L1 (JF2) | `docs/decisions/parity-bce-overflow.md` |
+| resopt_res32 | 3.28x | the same call overhead, plus a 32-byte nested layout returned through memory | static-fns +97% (F1), nostackcheck +23% (F3); C twin nested32 -> merged24 -23.8% (F4) | pending F1, F3 and F4, re-measured at M9 | F1, F3, F4; narrower ints (flat16, a further -4%) are language-level and not proposed | - |
+
+## Next
+
+1. **Land the approved fixes** in the plan's order (F1, F2 in parallel, F3,
+   then F4), then S1 and S2, each quoting `run.sh -n 11 --all` before and
+   after, each kept only under Q3's rule.
+2. **M8**: `scripts/parity-check.sh`, the regression guard (not wired into
+   `gates.sh`).
+3. **M9**: `bench/parity/run.sh -n 11 --all -l final`, then re-run
+   `ablate.sh nooverflow`, `nobounds` and `nofrozen` on the tip, because F1's
+   inlining may already let gcc fold some overflow checks. Rewrite both
+   tables above from those numbers and run `bench/parity/verdicts.sh`, which
+   must exit 0.
+4. **Owner decisions this page asks for**, each with its numbers above:
+   - `rotr32`/`rotl32` int methods (sha256): `docs/decisions/parity-rotl32-u32.md`;
+   - C1, `str.byte_at` inline (bytescan), unless J7 lands it first;
+   - L3, frozen-check hoisting (fannkuch): a future run or JF2;
+   - trees (allocator or node layout) and hashmap (single-probe `get`):
+     each needs its own measurement before a design.
+5. **The JSON plan** (`feat/json-fast`) owns JF2 (L1, L2) and JF3
+   (reference-payload enums). When it rebases onto `perf/c-parity`, re-run
+   `bench/parity/run.sh -n 11 --all` and move spectral, resopt_opt_str and
+   the overflow and bounds shares out of the tables as they close.
+6. **Tools this host lacks**: `perf` (cycle and instruction counts) and
+   `glibc-static` (a true `-static` build for L4). Both need a system
+   package install, which was not approved.
 
 ## Fix order
 
@@ -320,22 +385,22 @@ fix itself is re-measured when it lands.
 | F1 | internal linkage for fn_* | static-fns | +13% | +67% resopt_res32 | resopt_res32, resopt_res16, resopt_opt_int, spectral | none (plan: no approval) | GO |
 | F2 | inline RC fast path | inline-rc | +4% | +24% dyncall | dyncall, nbody | owner-approved (Q3), design-law change | GO |
 | F3 | leaf stack-probe elision | nostackcheck | +22% | +65% fib | fib, sha256, spectral, resopt_opt_int, dyncall, nbody, resopt_res32 | owner-approved (Q3) | GO |
-| C1 | inline str.byte_at (rt.h accessor) | inline-strbyte | +3% | +29% bytescan | bytescan | not pre-approved: new runtime change, needs the owner | ASK OWNER (below the Q3 bar: >= 10% on >= 2 workloads) |
-| L1 | overflow-check elimination (range analysis) | nooverflow | +11% | +39% spectral | spectral, resopt_opt_int, resopt_res16, fib, sha256 | language-level, JSON plan JF2; docs only | EXCEPTION (docs, M7) |
-| L2 | bounds-check elimination | nobounds | +2% | +12% sha256 | sha256 | language-level, JSON plan JF2; docs only | EXCEPTION (docs, M7) |
-| L3 | frozen-check hoisting | nofrozen | +3% | +23% fannkuch | fannkuch | language-level (const semantics); docs only | EXCEPTION (docs, M7) |
-| L4 | static linking | static-link | 0% | +3% spectral | none | build-mode; docs only | EXCEPTION (docs, M7) |
+| C1 | inline str.byte_at (rt.h accessor) | inline-strbyte | +3% | +29% bytescan | bytescan | not pre-approved: new runtime change, needs the owner; JSON plan J7 plans the same move | ASK OWNER (below the Q3 bar: >= 10% on >= 2 workloads) |
+| L1 | overflow-check elimination (range analysis) | nooverflow | +11% | +39% spectral | spectral, resopt_opt_int, resopt_res16, fib, sha256 | compiler pass, JSON plan JF2; docs only | EXCEPTION (docs/decisions/parity-bce-overflow.md) |
+| L2 | bounds-check elimination | nobounds | +2% | +12% sha256 | sha256 | compiler pass, JSON plan JF2; docs only | EXCEPTION (docs/decisions/parity-bce-overflow.md) |
+| L3 | frozen-check hoisting | nofrozen | +3% | +23% fannkuch | fannkuch | compiler pass (hoist.rs), future run; docs only | EXCEPTION (docs/decisions/parity-bce-overflow.md) |
+| L4 | static linking | static-link | 0% | +3% spectral | none | build-mode; docs only | EXCEPTION (build mode) |
 | F4 | Result/Option nested tag merge | C nested32 -> merged24 | n/a | +24% C-side (+7% of m31 time) resopt_res32 | resopt_res32 | owner-approved (Q3) | GO |
 
-Language-level items that have no knob (docs only, M7), with their measured
+Language-level items that have no knob (docs only), with their measured
 upper bounds:
 
 | item | upper bound (measured) | workloads | decision |
 |---|---|---|---|
-| reference-payload value enums (`Option<str>`, `Result<str, E>`) | resopt_opt_str 10.15x; the knobs explain 16%, so up to the other 84% of the gap is the box (0.88 allocs/op) | resopt_opt_str | EXCEPTION (JSON plan JF3; docs, M7) |
-| `u32` and `rotl32`/`rotr32` | not isolated by a knob: with no probe at all sha256 is still 2.77x (nostackcheck run), and bounds (+12%) and overflow (+11%) are part of that; M7 sizes u32 with a C twin that masks a 64-bit word | sha256 | EXCEPTION (docs, M7) |
-| narrower ints (`i32` fields) | C flat16 against merged24: 2.18 against 2.28 ns/op (a further -4% after F4's -24%) | resopt_res32 | EXCEPTION (docs, M7) |
-| array of value structs | nbody: inline-rc +11% is the refcount part; the pointer chase is not isolated | nbody | EXCEPTION (docs, M7) |
+| reference-payload value enums (`Option<str>`, `Result<str, E>`) | resopt_opt_str 10.15x; the knobs explain 16%, so up to the other 84% of the gap is the box (0.88 allocs/op) | resopt_opt_str | EXCEPTION, pending JF3 (`docs/decisions/parity-ref-payload-enums.md`) |
+| `u32` and `rotl32`/`rotr32` | not isolated by a knob; sized by C twins in `2026-12-15-cvariants-105529.txt`: m31's masked int64 words cost 1.49x the `uint32_t` twin, a native 32-bit rotate alone brings that to 1.11x (`docs/decisions/parity-rotl32-u32.md`) | sha256 | EXCEPTION, pending the `rotr32`/`rotl32` decision |
+| narrower ints (`i32` fields) | C flat16 against merged24: 2.18 against 2.28 ns/op (a further -4% after F4's -24%) | resopt_res32 | EXCEPTION, not proposed |
+| array of value structs | nbody: inline-rc +11% is the refcount part; the pointer chase is not isolated | nbody | EXCEPTION, not proposed |
 
 **Order to land.** Ranked by geometric-mean win, the order is F3 (+22%), F1
 (+13%), L1 (+11%, not ours), F2 (+4%), C1 (+3%), then L3, L2 and L4. F4 is
@@ -375,9 +440,10 @@ Each fix's commit quotes `run.sh -n 11 --all` before and after.
   elsewhere, which is below Q3's ">= 2 workloads" bar, and it is not
   pre-approved. **Owner decision.** It is listed as an exception until
   approved.
-- **L1-L4** are language-level or build-mode. They are not implemented in
-  this run (docs only, M7). L1 and L2 overlap the JSON plan's JF2. L4
-  (static link) wins nothing measurable in the non-PIE fallback (0%).
+- **L1-L3** are compiler passes and **L4** is a build mode. None is
+  implemented in this run (`docs/decisions/parity-bce-overflow.md`). L1 and
+  L2 are the JSON plan's JF2; L3 is a future run (or JF2). L4 (static link)
+  wins nothing measurable in the non-PIE fallback (0%).
 
 **JSON ownership split** (Q2 default, recorded): this run owns F1 (static
 linkage), F2 (RC fast path), F3 (stack probe), F4 (Result tag merge), S1

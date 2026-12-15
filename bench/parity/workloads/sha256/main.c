@@ -2,6 +2,21 @@
  * keeps each word in an int masked to 32 bits. Same input (1 MiB of the same
  * LCG bytes), same block loop, same tail handling, same 150 rounds.
  *
+ * The word representation is chosen with -DWORD= (c_variants):
+ *
+ *   u32     uint32_t words, rotate (x >> n) | (x << (32 - n)), which gcc
+ *           turns into one ror. The primary twin.
+ *   mask64  int64_t words kept in 0 .. 2^32-1, masked with & 0xFFFFFFFF
+ *           after every add, and a rotate built from two shifts, an or and
+ *           a mask: the shape m31 emits today, without m31's probe, shift
+ *           range checks, overflow checks and bounds checks. Sizes what the
+ *           missing u32 costs on its own (docs/decisions/parity-rotl32-u32.md).
+ *   rot64   int64_t words masked after every add like mask64, but the
+ *           rotate is a native 32-bit rotate of the low word: what an
+ *           int method rotr32 would give with no new type.
+ *
+ * All three print the same digests.
+ *
  *   main [path]   with a path, also write the 1 MiB input there, so
  *                 `sha256sum path` can be checked against line 1. */
 #include <stdint.h>
@@ -22,38 +37,65 @@ static const uint32_t K[64] = {
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 };
 
-static uint32_t rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+#define U32 1
+#define MASK64 2
+#define ROT64 3
+#define CAT(a, b) a##b
+#define WORD_ID(x) CAT(WORD_, x)
+#define WORD_u32 U32
+#define WORD_mask64 MASK64
+#define WORD_rot64 ROT64
+#ifndef WORD
+#define WORD u32
+#endif
+#define W WORD_ID(WORD)
 
-static void compress(uint32_t *h, uint32_t *w, const uint8_t *src, int64_t off) {
+#if W == U32
+typedef uint32_t word;
+#define M(x) (x)
+static word rotr(word x, int n) { return (x >> n) | (x << (32 - n)); }
+#elif W == MASK64
+typedef int64_t word;
+#define M(x) ((x) & 0xFFFFFFFF)
+static word rotr(word x, int n) { return M((x >> n) | (x << (32 - n))); }
+#elif W == ROT64
+typedef int64_t word;
+#define M(x) ((x) & 0xFFFFFFFF)
+static word rotr(word x, int n) { uint32_t v = (uint32_t)x; return (word)((v >> n) | (v << (32 - n))); }
+#else
+#error "WORD must be u32, mask64 or rot64"
+#endif
+
+static void compress(word *h, word *w, const uint8_t *src, int64_t off) {
     int t;
     for (t = 0; t < 16; t++) {
         int64_t p = off + 4 * t;
-        w[t] = ((uint32_t)src[p] << 24) | ((uint32_t)src[p + 1] << 16) | ((uint32_t)src[p + 2] << 8) | src[p + 3];
+        w[t] = ((word)src[p] << 24) | ((word)src[p + 1] << 16) | ((word)src[p + 2] << 8) | src[p + 3];
     }
     for (; t < 64; t++) {
-        uint32_t x = w[t - 15], y = w[t - 2];
-        uint32_t s0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3);
-        uint32_t s1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >> 10);
-        w[t] = w[t - 16] + s0 + w[t - 7] + s1;
+        word x = w[t - 15], y = w[t - 2];
+        word s0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3);
+        word s1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >> 10);
+        w[t] = M(w[t - 16] + s0 + w[t - 7] + s1);
     }
-    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    word a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
     for (t = 0; t < 64; t++) {
-        uint32_t big1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-        uint32_t ch = (e & f) ^ (~e & g);
-        uint32_t t1 = hh + big1 + ch + K[t] + w[t];
-        uint32_t big0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-        uint32_t t2 = big0 + maj;
-        hh = g; g = f; f = e; e = d + t1;
-        d = c; c = b; b = a; a = t1 + t2;
+        word big1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        word ch = (e & f) ^ (M(~e) & g);
+        word t1 = M(hh + big1 + ch + K[t] + w[t]);
+        word big0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        word maj = (a & b) ^ (a & c) ^ (b & c);
+        word t2 = M(big0 + maj);
+        hh = g; g = f; f = e; e = M(d + t1);
+        d = c; c = b; b = a; a = M(t1 + t2);
     }
-    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    h[0] = M(h[0] + a); h[1] = M(h[1] + b); h[2] = M(h[2] + c); h[3] = M(h[3] + d);
+    h[4] = M(h[4] + e); h[5] = M(h[5] + f); h[6] = M(h[6] + g); h[7] = M(h[7] + hh);
 }
 
 static void sha256(const uint8_t *data, int64_t n, uint8_t digest[32]) {
-    uint32_t h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
-    uint32_t w[64];
+    word h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+    word w[64];
     int64_t off = 0;
     for (; off + 64 <= n; off += 64) compress(h, w, data, off);
     int64_t rest = n - off;
