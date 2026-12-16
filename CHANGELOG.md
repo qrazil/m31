@@ -5,6 +5,29 @@ change landed on master.
 
 ## Unreleased (local branch feat/neo-reader-libs)
 
+### Changed (feat/json-fast JF1: runtime and library fast paths)
+
+- **json.parse returns an unescaped string as one substr.** `string()`
+  makes no List and no join unless the string has an escape
+  (`escaped_string()` takes over then). `rt_str_join` of one part returns
+  the part. Errors and output unchanged.
+- **`str.size()` is inline** (`rt_len` in rt.h), and src/middle/hoist.rs
+  hoists a `str` read with `byte_at` out of a loop even when the loop
+  calls something: a `str` never changes. Array, List and bytes still need
+  a loop with nothing opaque in it.
+- **The refcount fast path is inline.** `rc_inc`, and `rc_dec`'s
+  immortal test and decrement, are `static inline` in rt.h. What can free
+  stays in rt.c: `rc_release_last` (the count reached zero) and
+  `rt_chan_retain`/`rt_chan_release`. docs/ir-v0.md §7.1's rule is now
+  "`free` must stay out of line", and the gates.sh check "runtime stays
+  separate TU" refuses a `free`/`realloc` call in rt.h. LTO stays off.
+- Together, parse from bytes is 1.08x to 1.61x faster and stringify up
+  to 1.15x (canada unchanged); the book-list parse stage drops from 1988
+  to 1155 us. trees is 7.6% faster, and no other program is slower
+  beyond the run spread (bench/json/results/jf1.md). Emitting functions
+  `static` (audit item 5a) was measured and left out: sha1 and sha256
+  were 2-5% slower with it.
+
 ### Added (feat/json-fast J7: scalar levers)
 
 - **`int` bit methods**: `count_ones()`, `trailing_zeros()` and
