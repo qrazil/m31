@@ -34,15 +34,9 @@
  *     not actually unspecified in practice (glibc wakes FIFO), which is
  *     exactly the bug simulation found and fixed. Every carrier's idle flag
  *     starts true, reflecting reality at t=0, not false-until-proven -- the
- *     other bug simulation found and fixed. A wake prefers the carrier that
- *     last ran an unparked green thread, and a hand-off made by a green
- *     thread on a carrier (unparking another one) keeps the wake on that
- *     carrier, which draws the work as soon as the green thread switches
- *     out -- unless that green thread was seen to keep running after its
- *     hand-offs, which then wake a carrier at once (scheduler.c, "Wake
- *     policy"; docs/concurrency.md, "Wake policy"). An idle carrier re-reads the queue after publishing its
- *     idleness, so no push is left with every carrier asleep; the 100 ms
- *     timeout on the semaphore wait is a fallback only.
+ *     other bug simulation found and fixed. A short periodic timeout on the
+ *     semaphore wait is the correctness-floor fallback, not the primary
+ *     mechanism.
  *   - `LANG_FUEL_SIZE` (default 4) and `LANG_GLOBAL_QUEUE_CAP` (default 64,
  *     clamped up to `LANG_FUEL_SIZE` with a warning if set lower) are read
  *     once, from the environment, when a scheduler is created -- fail-soft
@@ -257,12 +251,6 @@ uint32_t rt_sched_queue_cap(rt_scheduler_t *s);
 uint64_t rt_sched_spawned(rt_scheduler_t *s);   /* total ever pushed */
 uint64_t rt_sched_completed(rt_scheduler_t *s); /* total that finished */
 
-/* Block the calling OS thread (never a green thread) until every green
- * thread spawned so far has finished: rt_sched_completed has caught up with
- * rt_sched_spawned. Woken by the completion that makes the two equal, not
- * by polling. rt_run_program's wait for the program to end. */
-void rt_sched_wait_quiescent(rt_scheduler_t *s);
-
 /* The largest single draw any carrier has pulled from the shared queue so
  * far -- must never exceed fuel_size; test-visible proof the cap is real. */
 uint32_t rt_sched_max_draw_seen(rt_scheduler_t *s);
@@ -324,9 +312,8 @@ uint32_t rt_sched_queue_len(rt_scheduler_t *s);
 /* Starts the monitor thread. `timeout_ns`: how long a carrier's blocking
  * record may stay nonzero before its local buffer is drained.
  * `poll_interval_ns`: how often the monitor re-scans every carrier --
- * shutdown latency is bounded by this. The monitor also wakes a carrier
- * for any hand-off wake a carrier has kept for longer than 1 ms while its
- * green thread kept running (scheduler.c, "Wake policy"). May be called at most once
+ * shutdown latency is bounded by this, same trade-off as the carrier's own
+ * 5ms idle-semaphore fallback in scheduler.c. May be called at most once
  * per scheduler (traps otherwise, loudly, rather than leaking a second
  * monitor thread silently). */
 void rt_sched_start_blocking_monitor(rt_scheduler_t *s, uint64_t timeout_ns,

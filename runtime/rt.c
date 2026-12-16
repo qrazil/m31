@@ -2660,11 +2660,15 @@ void rt_run_program(void (*entry)(void)) {
      * under the old OS-thread `spawn` -- hangs here forever too, which is
      * the same observable behaviour as before, not a regression: this loop
      * is the direct replacement for rt_wait_all's blocking joins, and it
-     * is deliberately not a busy spin: the wait sleeps until the completion
-     * that makes the counts equal wakes it. (It used to poll every 1 ms,
-     * which was about 2 of a quiet server's 5 context switches per
-     * request; docs/concurrency.md, "Wake policy".) */
-    rt_sched_wait_quiescent(s);
+     * is deliberately not a busy spin -- a short sleep between checks costs
+     * nothing a program running real work would notice, and this is the
+     * only place in a compiled program's life that ever polls it. */
+    while (rt_sched_completed(s) < rt_sched_spawned(s)) {
+        struct timespec ts;
+        ts.tv_sec = 0;
+        ts.tv_nsec = 1000 * 1000; /* 1ms */
+        nanosleep(&ts, NULL);
+    }
 
     rt_sched_shutdown(s);
     /* Stop and join the reactor thread (if `net` ever started one) BEFORE

@@ -45,18 +45,14 @@ static void sleep_ms(int ms) {
 /* Generic "poll until true or give up" helper -- every wait in this file
  * has a real, bounded timeout, so a real bug (a lost thread, a missed
  * wake) makes a test FAIL loudly instead of hanging the suite forever. */
-/* `cond` is read once per poll and the result of the read that ended the
- * loop is the answer: re-reading it after the loop could catch a value
- * that has moved on since (a carrier's idle flag, for one). */
 #define WAIT_UNTIL(cond, timeout_ms, out_ok)                                  \
     do {                                                                     \
         int __waited = 0;                                                    \
-        bool __met;                                                          \
-        while (!(__met = (cond)) && __waited < (timeout_ms)) {               \
+        while (!(cond) && __waited < (timeout_ms)) {                         \
             sleep_ms(1);                                                     \
             __waited++;                                                      \
         }                                                                    \
-        *(out_ok) = __met;                                                   \
+        *(out_ok) = (cond);                                                  \
     } while (0)
 
 /* ========================================================================
