@@ -1,0 +1,43 @@
+// Green threads park and resume many times on a pair of channels, calling a
+// probe leaf (src/middle/probe.rs) on every round, so each resume may land
+// on a different carrier with its own rt_stack_limit. Then one of them
+// recurses without end. The probe must still see this thread's own limit
+// (base + RT_STACK_GUARD) and trap cleanly, under every compiler and -O
+// level the corpus runs, including clang -O2 (the TLS-caching bug in rt.h).
+
+int leaf(int x) {
+    return (x * 7 + 3) % 1000;
+}
+
+int down(int n) {
+    if (n == 0) {
+        return 0;
+    }
+    return leaf(down(n - 1));
+}
+
+void pinger(Chan<int> to, Chan<int> back, Chan<int> done, int rounds) {
+    int i = 0;
+    int acc = 0;
+    while (i < rounds) {
+        send(to, leaf(i));
+        acc = leaf(acc + recv(back));
+        i = i + 1;
+    }
+    send(done, acc + down(100000000));
+}
+
+void ponger(Chan<int> to, Chan<int> back, int rounds) {
+    int i = 0;
+    while (i < rounds) {
+        send(back, leaf(recv(to)));
+        i = i + 1;
+    }
+}
+
+Chan<int> to = Chan<int>(1);
+Chan<int> back = Chan<int>(1);
+Chan<int> done = Chan<int>(1);
+spawn ponger(to, back, 20000);
+spawn pinger(to, back, done, 20000);
+print(recv(done));

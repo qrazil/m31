@@ -104,6 +104,7 @@ pub(super) fn emit_spawn_trampolines(o: &mut String, m: &Module) {
 }
 
 pub(super) fn emit_functions(o: &mut String, m: &Module, sites: &heapwatch::Sites) {
+    let leaves = crate::middle::probe::probe_leaves(m);
     for f in &m.funcs {
         emit_func(
             o,
@@ -114,6 +115,7 @@ pub(super) fn emit_functions(o: &mut String, m: &Module, sites: &heapwatch::Site
                 natives: &m.natives,
             },
             sites,
+            !leaves.contains(&f.name),
         );
         o.push('\n');
     }
@@ -125,6 +127,7 @@ pub(super) fn emit_func(
     types: &[TypeDef],
     ffi: &Ffi,
     sites: &heapwatch::Sites,
+    probe: bool,
 ) {
     // Blocks are emitted in order and control falls into the first one, so
     // the entry block must be first or the function starts in the wrong place.
@@ -146,13 +149,15 @@ pub(super) fn emit_func(
     // rt.h for the full account. `rt_stack_check` (runtime/rt.h/.c) is
     // `noinline` specifically so every call site gets its own fresh read.
     //
-    // Always correct, always emitted -- Phase 1 deliberately skips the
-    // "primitives/leaf functions don't need it" optimisation the design
-    // allows, to get the simple version right first. rt_stack_limit is 0 on
-    // any thread that has never run a green thread (runtime/rt.c), and an
-    // address is never 0, so this is a dead compare-and-branch for every
-    // program until something starts switching into green threads.
-    writeln!(o, "    rt_stack_check();").unwrap();
+    // Emitted in every function except a probe leaf (src/middle/probe.rs):
+    // one that calls no function of the program, cannot park, and has a
+    // frame small enough to fit in the guard zone that a passing probe in
+    // its caller already promised (RT_STACK_GUARD, runtime/greenthread.h;
+    // the invariant is stated beside rt_stack_check in rt.h). The probe is
+    // never inlined, leaf or not.
+    if probe {
+        writeln!(o, "    rt_stack_check();").unwrap();
+    }
 
     // A block parameter is allowed to be dead: a merge point carries every
     // variable the arms disagree about, and nothing is obliged to read them

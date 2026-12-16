@@ -1,0 +1,53 @@
+// Green threads park and resume on channels many times, calling probe
+// leaves (functions with no stack probe of their own, src/middle/probe.rs)
+// between every park, and recursing a moderate depth through probed
+// functions after each resume. Nothing here is near the stack's end, so any
+// "stack overflow" trap would be spurious: a probe reading another carrier's
+// rt_stack_limit, or a guard zone (RT_STACK_GUARD) set wrong.
+
+int leaf(int x) {
+    return (x * 7 + 3) % 1000;
+}
+
+int down(int n) {
+    if (n == 0) {
+        return 1;
+    }
+    return (leaf(n) + down(n - 1)) % 1000;
+}
+
+void pinger(Chan<int> to, Chan<int> back, Chan<int> done, int rounds) {
+    int i = 0;
+    int acc = 0;
+    while (i < rounds) {
+        send(to, leaf(i));
+        acc = (acc + recv(back) + down(200)) % 1000000;
+        i = i + 1;
+    }
+    send(done, acc);
+}
+
+void ponger(Chan<int> to, Chan<int> back, int rounds) {
+    int i = 0;
+    while (i < rounds) {
+        send(back, leaf(recv(to)) + down(200));
+        i = i + 1;
+    }
+}
+
+Chan<int> done = Chan<int>(4);
+int k = 0;
+while (k < 4) {
+    Chan<int> to = Chan<int>(1);
+    Chan<int> back = Chan<int>(1);
+    spawn ponger(to, back, 5000);
+    spawn pinger(to, back, done, 5000);
+    k = k + 1;
+}
+int total = 0;
+int got = 0;
+while (got < 4) {
+    total = total + recv(done);
+    got = got + 1;
+}
+print(total);

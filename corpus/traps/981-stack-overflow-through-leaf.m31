@@ -1,0 +1,17 @@
+// Deep recursion through a non-leaf function that calls a leaf on every
+// level. The leaf has no stack probe of its own (src/middle/probe.rs), so
+// this checks that the probe in the recursive caller still catches the
+// overflow, cleanly, as a trap and not a SIGSEGV.
+
+int leaf(int x) {
+    return x * 3 + 1;
+}
+
+int down(int n) {
+    if (n == 0) {
+        return leaf(n);
+    }
+    return leaf(down(n - 1)) % 1000;
+}
+
+print(down(100000000));

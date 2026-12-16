@@ -1,0 +1,33 @@
+// A function that calls nothing but declares more locals than a probe leaf
+// may (src/middle/probe.rs, LEAF_FRAME_MAX) keeps its stack probe. Called at
+// every level of a deep recursion, the overflow must still be a clean trap,
+// never a SIGSEGV or a write past the bottom of the stack.
+
+int wide(int x) {
+    int a0 = x + 1; int a1 = a0 * 3; int a2 = a1 + a0; int a3 = a2 * 5;
+    int a4 = a3 + a1; int a5 = a4 % 977; int a6 = a5 + a2; int a7 = a6 % 991;
+    int b0 = a7 + 1; int b1 = b0 * 3; int b2 = b1 + b0; int b3 = b2 * 5;
+    int b4 = b3 + b1; int b5 = b4 % 977; int b6 = b5 + b2; int b7 = b6 % 991;
+    int c0 = b7 + 1; int c1 = c0 * 3; int c2 = c1 + c0; int c3 = c2 * 5;
+    int c4 = c3 + c1; int c5 = c4 % 977; int c6 = c5 + c2; int c7 = c6 % 991;
+    int d0 = c7 + 1; int d1 = d0 * 3; int d2 = d1 + d0; int d3 = d2 * 5;
+    int d4 = d3 + d1; int d5 = d4 % 977; int d6 = d5 + d2; int d7 = d6 % 991;
+    int e0 = d7 + 1; int e1 = e0 * 3; int e2 = e1 + e0; int e3 = e2 * 5;
+    int e4 = e3 + e1; int e5 = e4 % 977; int e6 = e5 + e2; int e7 = e6 % 991;
+    int f0 = e7 + 1; int f1 = f0 * 3; int f2 = f1 + f0; int f3 = f2 * 5;
+    int f4 = f3 + f1; int f5 = f4 % 977; int f6 = f5 + f2; int f7 = f6 % 991;
+    int g0 = f7 + 1; int g1 = g0 * 3; int g2 = g1 + g0; int g3 = g2 * 5;
+    int g4 = g3 + g1; int g5 = g4 % 977; int g6 = g5 + g2; int g7 = g6 % 991;
+    int h0 = g7 + 1; int h1 = h0 * 3; int h2 = h1 + h0; int h3 = h2 * 5;
+    int h4 = h3 + h1; int h5 = h4 % 977; int h6 = h5 + h2; int h7 = h6 % 991;
+    return h7 + a7 + b7 + c7 + d7 + e7 + f7 + g7;
+}
+
+int down(int n) {
+    if (n == 0) {
+        return wide(n);
+    }
+    return (wide(n) + down(n - 1)) % 1000;
+}
+
+print(down(100000000));

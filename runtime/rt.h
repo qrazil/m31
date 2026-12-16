@@ -955,8 +955,10 @@ void rt_check_unique(Obj *o);
  * `rt_stack_limit` holds the lowest valid address of the stack belonging to
  * whichever green thread is currently running on THIS carrier OS thread --
  * thread-local because one OS thread runs one green thread's code at a
- * time. src/back/emit_c/mod.rs (emit_func) opens every emitted function with a call
- * to `rt_stack_check()`, below.
+ * time -- plus the guard zone: the scheduler sets it to the stack's base +
+ * RT_STACK_GUARD (runtime/greenthread.h). src/back/emit_c/func.rs
+ * (emit_func) opens every emitted function with a call to
+ * `rt_stack_check()`, below, except a probe leaf (see the invariant there).
  *
  * THAT CALL MUST STAY A REAL, OUT-OF-LINE CALL -- not the inlined
  * `{ int local; if (&local < rt_stack_limit) ... }` text this probe used to
@@ -1017,8 +1019,21 @@ extern _Thread_local uintptr_t rt_stack_limit;
  * probe's own call site in emit_c.rs ever needing to change again. */
 #define RT_STACK_LIMIT_POISON (~(uintptr_t)0)
 
-/* The probe itself -- src/back/emit_c/mod.rs calls this at the top of every emitted
- * function. `__attribute__((noinline))` is load-bearing, not defensive
+/* The probe itself -- src/back/emit_c/func.rs calls this at the top of every
+ * emitted function except a probe leaf.
+ *
+ * PROBE-LEAF INVARIANT (src/middle/probe.rs):
+ *     leaf frame bound + runtime helper margin < RT_STACK_GUARD
+ * A probe leaf calls no m31 function, cannot park, and declares at most
+ * LEAF_FRAME_MAX (512) bytes of C locals; it skips this call. It is only
+ * ever entered from a probed function, whose passing probe promised
+ * RT_STACK_GUARD (32 KiB, greenthread.h) of room below it. The leaf's own
+ * frame (a small multiple of 512 bytes even at -O0) and every runtime helper
+ * it or any probed function calls (rt_trap, malloc, snprintf: a few KiB)
+ * must fit in that room together. Raising LEAF_FRAME_MAX, or letting a leaf
+ * call a helper with deep or unbounded stack use, needs this guard raised to
+ * match. Recursion always passes through a function that calls something,
+ * and every such function keeps its probe. `__attribute__((noinline))` is load-bearing, not defensive
  * styling: see rt_stack_limit's own comment above for exactly which bug
  * re-inlining this reintroduces. `-flto` is already off project-wide, so
  * cross-TU inlining could not happen anyway; the attribute documents the
