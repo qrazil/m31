@@ -1,0 +1,40 @@
+// `int`'s count_ones, trailing_zeros and leading_zeros (reference.md §6.5a).
+// They count over the 64-bit pattern the bit operators act on, are defined
+// for 0 (64 zeros either way, where C's builtins are undefined) and never
+// trap. The edges: 0, -1, INT_MIN, 1 << 62, and a distinct int, which
+// answers a plain int count.
+distinct int Mask;
+
+void show(str name, int x) {
+    print(name + ": " + x.count_ones().to_str() + " " + x.trailing_zeros().to_str() + " " + x.leading_zeros().to_str());
+}
+
+int int_min = -9223372036854775807 - 1;
+show("0", 0);
+show("1", 1);
+show("-1", -1);
+show("INT_MIN", int_min);
+show("INT_MAX", 9223372036854775807);
+show("1<<62", 1 << 62);
+show("0xF0", 240);
+show("-2", -2);
+// Every single-bit pattern agrees with the shift that made it.
+int ok = 0;
+for (int i in 0 .. 64) {
+    int bit = 1 << i;
+    if (bit.count_ones() == 1 && bit.trailing_zeros() == i && bit.leading_zeros() == 63 - i) {
+        ok = ok + 1;
+    }
+}
+print("single bits ok: " + ok.to_str());
+// Walking the set bits of a mask, lowest first: the loop a simd mask() feeds.
+int m = int_min | 5;
+str walk = "";
+while (m != 0) {
+    walk = walk + " " + m.trailing_zeros().to_str();
+    m = m & m.wrapping_sub(1);
+}
+print("set bits:" + walk);
+Mask k = Mask(12);
+int n = k.trailing_zeros();
+print("distinct: " + n.to_str() + " " + k.count_ones().to_str());

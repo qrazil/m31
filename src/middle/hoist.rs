@@ -43,10 +43,12 @@
 //!     a call this pass cannot see into is `const`'s job (item 2), not this
 //!     pass's, and out of scope here by design (docs/perf-board.md item 1).
 //!
-//! When eligible, every `Array`/`List` and every `bytes` accessed by index
-//! with an object defined outside the loop gets its data pointer and length
-//! read once, in a new block spliced in before the loop, and every access
-//! inside the loop is rewritten to use those two values directly.
+//! When eligible, every `Array`/`List` and every `bytes` accessed by index,
+//! and every `str` read with `byte_at`, with an object defined outside the
+//! loop gets its data pointer and length read once, in a new block spliced
+//! in before the loop, and every access inside the loop is rewritten to use
+//! those two values directly. A `str` never changes at all, so for it the
+//! eligibility rules are more than it needs; it shares them to keep one rule.
 
 use crate::middle::ir::{Block, BlockId, Func, Inst, IrTy, Module, Term, Value};
 use std::collections::{HashMap, HashSet};
@@ -70,6 +72,13 @@ const SAFE_CALLS: &[&str] = &[
     "rt_index_set_at",
     "rt_bytes_get_at",
     "rt_bytes_set_at",
+    "rt_len",
+    "rt_str_byte_at",
+    "rt_str_data_addr",
+    "rt_str_byte_at_ptr",
+    // The frozen check ahead of a field store (`p.at = p.at + 1` in a
+    // scanner's loop): it reads one flag word and traps, nothing else.
+    "rt_check_mutable",
 ];
 
 pub fn hoist_seq_metadata(m: &mut Module) {
@@ -196,6 +205,7 @@ fn inst_dsts(i: &Inst) -> Vec<Value> {
         | Arith { dst, .. }
         | ICmp { dst, .. }
         | Not { dst, .. }
+        | BitCount { dst, .. }
         | Alloc { dst, .. }
         | EnumPack { dst, .. }
         | EnumTag { dst, .. }
@@ -252,6 +262,7 @@ fn try_hoist_loop(
 
     let mut seq: Vec<Value> = Vec::new();
     let mut bytes: Vec<Value> = Vec::new();
+    let mut strs: Vec<Value> = Vec::new();
     for b in &f.blocks {
         if !set.contains(&b.id) {
             continue;
@@ -271,11 +282,14 @@ fn try_hoist_loop(
                 {
                     bytes.push(args[0]);
                 }
+                "rt_str_byte_at" if invariant(args[0]) && !strs.contains(&args[0]) => {
+                    strs.push(args[0]);
+                }
                 _ => {}
             }
         }
     }
-    if seq.is_empty() && bytes.is_empty() {
+    if seq.is_empty() && bytes.is_empty() && strs.is_empty() {
         return false;
     }
 
@@ -332,6 +346,24 @@ fn try_hoist_loop(
             args: vec![o],
         });
         bytes_map.insert(o, (ptr, len));
+    }
+    let mut str_map: HashMap<Value, (Value, Value)> = HashMap::new();
+    for &o in &strs {
+        let ptr = Value(f.types.len() as u32);
+        f.types.push(IrTy::I64);
+        ph_insts.push(Inst::Call {
+            dst: Some(ptr),
+            func: "rt_str_data_addr".to_string(),
+            args: vec![o],
+        });
+        let len = Value(f.types.len() as u32);
+        f.types.push(IrTy::I64);
+        ph_insts.push(Inst::Call {
+            dst: Some(len),
+            func: "rt_len".to_string(),
+            args: vec![o],
+        });
+        str_map.insert(o, (ptr, len));
     }
 
     let ph_id = BlockId(f.blocks.len() as u32);
@@ -393,6 +425,13 @@ fn try_hoist_loop(
                         let (o, idx, v) = (args[0], args[1], args[2]);
                         *func = "rt_bytes_set_at".to_string();
                         *args = vec![o, ptr, len, idx, v];
+                    }
+                }
+                "rt_str_byte_at" => {
+                    if let Some(&(ptr, len)) = str_map.get(&args[0]) {
+                        let idx = args[1];
+                        *func = "rt_str_byte_at_ptr".to_string();
+                        *args = vec![ptr, len, idx];
                     }
                 }
                 _ => {}

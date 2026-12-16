@@ -534,8 +534,8 @@ void    rt_term_restore(void);
 /* ---- end terminal primitives ------------------------------------------- */
 
 
-/* Text primitives a library cannot write from inside the language. */
-int64_t rt_str_byte_at(Obj *o, int64_t i);
+/* Text primitives a library cannot write from inside the language.
+ * rt_str_byte_at is static inline, below rt_bytes_get_at. */
 bool    rt_str_parse_int(Obj *o, int64_t *out);
 Obj    *rt_int_to_str(int64_t n);
 Obj    *rt_bool_to_str(bool b);
@@ -785,6 +785,26 @@ static inline int64_t rt_bytes_data_addr(Obj *o) {
 static inline int64_t rt_bytes_get_at(int64_t ptr, int64_t len, int64_t i) {
     if (i < 0 || i >= len) rt_trap("index out of range");
     return ((uint8_t *)(intptr_t)ptr)[i];
+}
+
+/* One byte of a `str`, as an int. Out of range traps the way an index does:
+ * it is a bug at the call site, not a condition to handle. Inline for the
+ * reason rt_bytes_get is: the out-of-line call was most of a text scanner's
+ * time. A `str` never changes, so src/middle/hoist.rs may read its data
+ * pointer and length once before a loop and use rt_str_byte_at_ptr inside. */
+static inline int64_t rt_str_byte_at(Obj *o, int64_t i) {
+    const Str *s = (const Str *)o;
+    if (i < 0 || i >= s->len) rt_trap("byte index out of range");
+    return (unsigned char)s->data[i];
+}
+
+static inline int64_t rt_str_data_addr(Obj *o) {
+    return (int64_t)(intptr_t)((const Str *)o)->data;
+}
+
+static inline int64_t rt_str_byte_at_ptr(int64_t ptr, int64_t len, int64_t i) {
+    if (i < 0 || i >= len) rt_trap("byte index out of range");
+    return ((const unsigned char *)(intptr_t)ptr)[i];
 }
 
 static inline void rt_bytes_set_at(Obj *o, int64_t ptr, int64_t len, int64_t i, int64_t v) {

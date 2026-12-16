@@ -677,15 +677,6 @@ Obj *rt_str_split(Obj *o, Obj *sep) {
     return out;
 }
 
-/* One byte, as an int. Out of range traps the way an index does: it is a bug
- * at the call site, not a condition to handle. This is the foundation a
- * library needs to do anything textual from inside the language. */
-int64_t rt_str_byte_at(Obj *o, int64_t i) {
-    const Str *s = (const Str *)o;
-    if (i < 0 || i >= s->len) rt_trap("byte index out of range");
-    return (unsigned char)s->data[i];
-}
-
 /* Parsing answers "did it parse", so it returns a sentinel the lowering turns
  * into an Option. The WHOLE string has to be consumed and it may not be
  * empty: "12abc" is not a number, and neither is "". Surrounding whitespace

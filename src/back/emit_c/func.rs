@@ -189,7 +189,7 @@ pub(super) fn emit_func(
                         read.insert(*rhs);
                     }
                 }
-                Inst::Not { src, .. } => {
+                Inst::Not { src, .. } | Inst::BitCount { src, .. } => {
                     read.insert(*src);
                 }
                 Inst::Call { args, .. }
@@ -333,7 +333,8 @@ pub(super) fn emit_func(
                 | Inst::KConst { .. }
                 | Inst::Arith { .. }
                 | Inst::ICmp { .. }
-                | Inst::Not { .. } => {}
+                | Inst::Not { .. }
+                | Inst::BitCount { .. } => {}
                 _ => fresh.clear(),
             }
         }

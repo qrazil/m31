@@ -5,6 +5,23 @@ change landed on master.
 
 ## Unreleased (local branch feat/neo-reader-libs)
 
+### Added (feat/json-fast J7: scalar levers)
+
+- **`int` bit methods**: `count_ones()`, `trailing_zeros()` and
+  `leading_zeros()` over the 64-bit pattern (reference.md §6.5a). 0 gives
+  64 zeros either way, nothing traps. Each is one pure IR instruction
+  (`Inst::BitCount`), emitted as the C builtin with the zero case guarded.
+  lib/__floatfmt.m31's software `leading_zeros` is gone; it uses the
+  method. corpus/core/981.
+- **`str.byte_at` is inline.** `rt_str_byte_at` moved from rt.c to a
+  `static inline` in rt.h, and src/middle/hoist.rs reads a `str`'s data
+  pointer and length once before a loop it already hoists `bytes` out of
+  (`rt_str_data_addr`, `rt_str_byte_at_ptr`). Same trap, same message.
+  The hoist also accepts the frozen check ahead of a field store
+  (`rt_check_mutable`), so a scanner that keeps its position in an object
+  field is hoisted too. json.parse, json.m31 unchanged: 1.13x to 1.22x
+  from bytes, the byte scan 2.6x to 3.0x (bench/json/results/j7.md).
+
 ### Fixed (neo_reader R6: run queue memory)
 
 - **Servers keep flat memory without `LANG_GLOBAL_QUEUE_CAP`.** The

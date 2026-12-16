@@ -517,7 +517,7 @@ int eisel_lemire(int decimal_mantissa, int decimal_exponent) {
     if (decimal_exponent > 308) {
         return inf_bits();
     }
-    int leading_zero_count = leading_zeros(decimal_mantissa);
+    int leading_zero_count = decimal_mantissa.leading_zeros();
     int normalized = decimal_mantissa << leading_zero_count;
     /* fast_float's table rounds 10^q up for -27 <= q < 0, where the
      * reciprocal is exact to 128 bits, and down everywhere else. */
@@ -583,38 +583,6 @@ int eisel_lemire(int decimal_mantissa, int decimal_exponent) {
         return -bits - 1;
     }
     return bits;
-}
-
-int leading_zeros(int x) {
-    if (x < 0) {
-        return 0;
-    }
-    int zero_count = 0;
-    int shifted = x;
-    if (shifted >> 32 == 0) {
-        zero_count = zero_count + 32;
-        shifted = shifted << 32;
-    }
-    if (shifted >> 48 == 0) {
-        zero_count = zero_count + 16;
-        shifted = shifted << 16;
-    }
-    if (shifted >> 56 == 0) {
-        zero_count = zero_count + 8;
-        shifted = shifted << 8;
-    }
-    if (shifted >> 60 == 0) {
-        zero_count = zero_count + 4;
-        shifted = shifted << 4;
-    }
-    if (shifted >> 62 == 0) {
-        zero_count = zero_count + 2;
-        shifted = shifted << 2;
-    }
-    if (shifted >> 63 == 0) {
-        zero_count = zero_count + 1;
-    }
-    return zero_count;
 }
 
 /* The correctly rounded bits, starting from a guess at most a float or two

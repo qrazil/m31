@@ -210,3 +210,46 @@ fn the_formatter_prints_this() {
     let out = crate::reformat(src, "t").expect("formats");
     assert!(out.contains("return this;"), "{out}");
 }
+
+// ---- int bit methods ----------------------------------------------------
+
+/// `count_ones`, `trailing_zeros` and `leading_zeros` are one pure IR
+/// instruction each, not a runtime call: nothing for the hoist pass or heap
+/// watch to treat as opaque inside a loop.
+#[test]
+fn int_bit_methods_are_one_instruction_each() {
+    let out = ir(
+        "int x = 12; print(x.count_ones()); print(x.trailing_zeros()); \
+                  print(x.leading_zeros());",
+    );
+    for m in ["count_ones", "trailing_zeros", "leading_zeros"] {
+        assert!(out.contains(&format!("= {m} ")), "expected `{m}`:\n{out}");
+    }
+    assert!(!out.contains("call rt_count"), "no runtime call:\n{out}");
+}
+
+/// The C builtins are undefined for 0; the language says 64.
+#[test]
+fn int_zero_counts_are_guarded_in_the_emitted_c() {
+    let c = compile_str(
+        "int x = 0; print(x.trailing_zeros()); print(x.leading_zeros());",
+        "c",
+    )
+    .expect("compiles");
+    assert!(
+        c.contains("== 0 ? INT64_C(64) : (int64_t)__builtin_ctzll((uint64_t)"),
+        "{c}"
+    );
+    assert!(
+        c.contains("== 0 ? INT64_C(64) : (int64_t)__builtin_clzll((uint64_t)"),
+        "{c}"
+    );
+}
+
+#[test]
+fn int_bit_methods_take_no_arguments_and_only_on_int() {
+    let e = err("int x = 1; print(x.count_ones(2));");
+    assert!(e.contains("`count_ones` takes no arguments"), "{e}");
+    let e = err("float f = 1.0; print(f.trailing_zeros());");
+    assert!(e.contains("has no method `trailing_zeros`"), "{e}");
+}

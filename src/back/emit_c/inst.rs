@@ -2,6 +2,7 @@
 
 use super::types::{emit_enum_slot_switch_on, from_slot, to_slot};
 use super::*;
+use crate::middle::ir::BitCount;
 
 pub(super) fn emit_inst(
     o: &mut String,
@@ -75,6 +76,25 @@ pub(super) fn emit_inst(
         Inst::Not { dst, src } => {
             writeln!(o, "    {dst} = !{src};").unwrap();
         }
+        // The C builtins are undefined for 0 (ctz/clz) and take an unsigned
+        // operand; the language defines 0 as 64 zeros, so guard it here.
+        Inst::BitCount { dst, op, src } => match op {
+            BitCount::Ones => writeln!(
+                o,
+                "    {dst} = (int64_t)__builtin_popcountll((uint64_t){src});"
+            )
+            .unwrap(),
+            BitCount::TrailingZeros => writeln!(
+                o,
+                "    {dst} = {src} == 0 ? INT64_C(64) : (int64_t)__builtin_ctzll((uint64_t){src});"
+            )
+            .unwrap(),
+            BitCount::LeadingZeros => writeln!(
+                o,
+                "    {dst} = {src} == 0 ? INT64_C(64) : (int64_t)__builtin_clzll((uint64_t){src});"
+            )
+            .unwrap(),
+        },
         Inst::Call { dst, func, args } => {
             // Blocking FFI (docs/concurrency-decision.md, "Blocking FFI",
             // Phase 3): a genuine `prim` call -- the ONLY way emitted code

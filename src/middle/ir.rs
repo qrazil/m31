@@ -90,6 +90,26 @@ impl Cmp {
     }
 }
 
+/// `int`'s bit-counting methods over the 64-bit pattern. They never trap and
+/// are defined for 0 (64 zeros either way), unlike C's builtins, so the
+/// emitter guards the zero case itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitCount {
+    Ones,
+    TrailingZeros,
+    LeadingZeros,
+}
+
+impl BitCount {
+    pub fn name(self) -> &'static str {
+        match self {
+            BitCount::Ones => "count_ones",
+            BitCount::TrailingZeros => "trailing_zeros",
+            BitCount::LeadingZeros => "leading_zeros",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArithOp {
     Add,
@@ -410,6 +430,13 @@ pub enum Inst {
     },
     /// `v = not a`
     Not { dst: Value, src: Value },
+    /// `v = count_ones a` (or trailing/leading zeros): an int in, an int
+    /// out, pure, no trap.
+    BitCount {
+        dst: Value,
+        op: BitCount,
+        src: Value,
+    },
     /// `v? = call f(args)`
     Call {
         dst: Option<Value>,
@@ -562,6 +589,8 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_bytes_ends_with",
         "rt_str_eq",
         "rt_str_byte_at",
+        "rt_str_byte_at_ptr",
+        "rt_str_data_addr",
         "rt_str_find",
         "rt_str_starts_with",
         "rt_str_ends_with",
@@ -1089,6 +1118,7 @@ fn show_inst(i: &Inst) -> String {
         Inst::EnumTake { obj, tid, tag, idx } => format!("take T{tid} {obj}.{tag}.{idx}"),
         Inst::EnumClone { dst, src, tid } => format!("{dst} = enum_clone T{tid} {src}"),
         Inst::Not { dst, src } => format!("{dst} = not {src}"),
+        Inst::BitCount { dst, op, src } => format!("{dst} = {} {src}", op.name()),
         Inst::Call { dst, func, args: a } => match dst {
             Some(d) => format!("{d} = call {func}({})", args(a)),
             None => format!("call {func}({})", args(a)),

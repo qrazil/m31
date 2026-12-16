@@ -4,7 +4,7 @@
 use super::{Lowerer, Val};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{ArithOp, Cmp, Inst, IrTy, Term, Value};
+use crate::middle::ir::{ArithOp, BitCount, Cmp, Inst, IrTy, Term, Value};
 
 impl Lowerer {
     /// `s.size()`. The only method a `str` has for now; the string library
@@ -1578,6 +1578,26 @@ impl Lowerer {
                 rhs: b.val(),
             });
             return Ok(Val::new(d, o.ty, false));
+        }
+        let count = match m {
+            "count_ones" => Some(BitCount::Ones),
+            "trailing_zeros" => Some(BitCount::TrailingZeros),
+            "leading_zeros" => Some(BitCount::LeadingZeros),
+            _ => None,
+        };
+        if let (Ty::Int, Some(op)) = (prim, count) {
+            // A count, not the receiver's kind of number: plain `int` even
+            // on a distinct int.
+            if !args.pos.is_empty() || !args.named.is_empty() {
+                return Err(Diag::new(span, format!("`{m}` takes no arguments")));
+            }
+            let d = self.new_val(IrTy::I64);
+            self.push(Inst::BitCount {
+                dst: d,
+                op,
+                src: o.val(),
+            });
+            return Ok(Val::new(d, Ty::Int, false));
         }
         if prim == Ty::Float && m == "to_bits" {
             if !args.pos.is_empty() || !args.named.is_empty() {

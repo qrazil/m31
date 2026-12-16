@@ -1,0 +1,11 @@
+0: 0 64 64
+1: 1 0 63
+-1: 64 0 0
+INT_MIN: 1 63 0
+INT_MAX: 63 0 1
+1<<62: 1 62 1
+0xF0: 4 4 56
+-2: 63 1 0
+single bits ok: 64
+set bits: 0 2 63
+distinct: 2 2
