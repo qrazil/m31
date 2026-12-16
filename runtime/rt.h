@@ -298,6 +298,15 @@ typedef struct {
     const char *data;
 } Str;
 
+/* The element and size accessors below are forced inline. Each is a few
+ * instructions, but once rc_inc and rc_dec became inline too, gcc's inline
+ * budget ran out in large functions (sha1 and sha256 run_blocks, AES,
+ * chacha20, field25519) and it called rt_bytes_get, rt_index_get and
+ * rt_check_mutable out of line there. They are never worth a call, so the
+ * choice is not left to the budget (bench/json/results/jf1.md, "Fix
+ * round"). */
+#define RT_ACCESSOR static inline __attribute__((always_inline))
+
 /* --- the refcount fast path ----------------------------------------------
  *
  * rc_inc and the decrement half of rc_dec are inline, so emitted code pays a
@@ -309,8 +318,14 @@ typedef struct {
  * literal and warns with -Wfree-nonheap-object. The decrement cannot reach
  * it here, so this header never names `free` at all. */
 extern const TypeInfo rt_chan_type;
-void rt_chan_retain(Obj *o);
-void rt_chan_release(Obj *o);
+/* Cold: only a channel takes these paths, and every inlined rc_inc/rc_dec
+ * carries a call to one of them. Marked cold, gcc moves those calls out of
+ * the hot code; without it sha1 measured 1-8% slower than before the fast
+ * path was inlined (bench/json/results/jf1.md, "Fix round").
+ * rc_release_last is NOT cold: freeing is common, and marking it cold
+ * measured as slow as not marking anything. */
+__attribute__((cold)) void rt_chan_retain(Obj *o);
+__attribute__((cold)) void rt_chan_release(Obj *o);
 /* The count of `o` has just reached zero: release it (rt.c). */
 void rc_release_last(Obj *o);
 /* -DRC_DEBUG: a decrement found the count already at zero (rt.c). */
@@ -397,7 +412,7 @@ __attribute__((cold)) _Noreturn void rt_frozen_trap(long rc);
  *
  * Inline, because a field store is one instruction and a call per store
  * would dominate it; the trap itself is out of line and cold. */
-static inline void rt_check_mutable(Obj *o) {
+RT_ACCESSOR void rt_check_mutable(Obj *o) {
     if (__builtin_expect((o->rc & RC_FLAGS) != 0, 0)) rt_frozen_trap(o->rc);
 }
 
@@ -444,7 +459,7 @@ Obj *rt_alloc_immortal(size_t size, const TypeInfo *ty);
 
 /* A `str`'s length in bytes. Inline: a scanner asks for it once per call,
  * and the call cost more than the load. */
-static inline int64_t rt_len(Obj *o) {
+RT_ACCESSOR int64_t rt_len(Obj *o) {
     return ((const Str *)o)->len;
 }
 
@@ -682,12 +697,12 @@ __attribute__((cold)) _Noreturn void rt_trap(const char *msg);
  * pair of accessors serves both; the compiler that emits the call already
  * knows which it has, but the runtime does not need to -- it only needs to
  * find the elements. */
-static inline int64_t rt_len_of(Obj *o) {
+RT_ACCESSOR int64_t rt_len_of(Obj *o) {
     bool is_list = o->ty == &rt_lst_val_type || o->ty == &rt_lst_ref_type;
     return is_list ? ((Lst *)o)->len : ((Arr *)o)->len;
 }
 
-static inline int64_t rt_index_get(Obj *o, int64_t i) {
+RT_ACCESSOR int64_t rt_index_get(Obj *o, int64_t i) {
     bool is_list = o->ty == &rt_lst_val_type || o->ty == &rt_lst_ref_type;
     int64_t n = is_list ? ((Lst *)o)->len : ((Arr *)o)->len;
     if (i < 0 || i >= n) rt_trap("index out of range");
@@ -709,7 +724,7 @@ static inline int64_t rt_index_get(Obj *o, int64_t i) {
     return data[i];
 }
 
-static inline void rt_index_set(Obj *o, int64_t i, int64_t v) {
+RT_ACCESSOR void rt_index_set(Obj *o, int64_t i, int64_t v) {
     rt_check_mutable(o);
     bool is_list = o->ty == &rt_lst_val_type || o->ty == &rt_lst_ref_type;
     int64_t n = is_list ? ((Lst *)o)->len : ((Arr *)o)->len;
@@ -730,18 +745,18 @@ static inline void rt_index_set(Obj *o, int64_t i, int64_t v) {
  * this pass hoists (a `const` block can freeze the object partway through
  * the loop, docs/const-decision.md's check-hoisting barrier), so it stays a
  * per-store check exactly as it is in rt_index_set. */
-static inline int64_t rt_seq_data_addr(Obj *o) {
+RT_ACCESSOR int64_t rt_seq_data_addr(Obj *o) {
     bool is_list = o->ty == &rt_lst_val_type || o->ty == &rt_lst_ref_type;
     int64_t *data = is_list ? ((Lst *)o)->data : ((Arr *)o)->data;
     return (int64_t)(intptr_t)data;
 }
 
-static inline int64_t rt_index_get_at(int64_t ptr, int64_t len, int64_t i) {
+RT_ACCESSOR int64_t rt_index_get_at(int64_t ptr, int64_t len, int64_t i) {
     if (i < 0 || i >= len) rt_trap("index out of range");
     return ((int64_t *)(intptr_t)ptr)[i];
 }
 
-static inline void rt_index_set_at(Obj *o, int64_t ptr, int64_t len, int64_t i, int64_t v) {
+RT_ACCESSOR void rt_index_set_at(Obj *o, int64_t ptr, int64_t len, int64_t i, int64_t v) {
     rt_check_mutable(o);
     if (i < 0 || i >= len) rt_trap("index out of range");
     ((int64_t *)(intptr_t)ptr)[i] = v;
@@ -792,11 +807,11 @@ Obj    *rt_bytes_fill(int64_t n, int64_t v);    /* `[v; n]` */
 /* Inline for the same reason as rt_index_get/rt_index_set above -- SHA-1's
  * message schedule is exactly this accessor, 480 times per 64 octets
  * hashed (apps/git/FRICTION.md §5). */
-static inline int64_t rt_bytes_len(Obj *o) {
+RT_ACCESSOR int64_t rt_bytes_len(Obj *o) {
     return ((Bytes *)o)->len;
 }
 
-static inline int64_t rt_bytes_get(Obj *o, int64_t i) {
+RT_ACCESSOR int64_t rt_bytes_get(Obj *o, int64_t i) {
     Bytes *b = (Bytes *)o;
     int64_t n = b->len;
     if (i < 0 || i >= n) rt_trap("index out of range");
@@ -811,7 +826,7 @@ static inline int64_t rt_bytes_get(Obj *o, int64_t i) {
 
 /* The index is checked before the value, the order a reader sees them in
  * `b[i] = v`. */
-static inline void rt_bytes_set(Obj *o, int64_t i, int64_t v) {
+RT_ACCESSOR void rt_bytes_set(Obj *o, int64_t i, int64_t v) {
     rt_check_mutable(o);
     Bytes *b = (Bytes *)o;
     int64_t n = b->len;
@@ -824,11 +839,11 @@ static inline void rt_bytes_set(Obj *o, int64_t i, int64_t v) {
 /* The `bytes` half of src/middle/hoist.rs's "hoist the metadata" -- see
  * rt_seq_data_addr/rt_index_get_at/rt_index_set_at above, same idea, one
  * octet at a time instead of one word. */
-static inline int64_t rt_bytes_data_addr(Obj *o) {
+RT_ACCESSOR int64_t rt_bytes_data_addr(Obj *o) {
     return (int64_t)(intptr_t)((Bytes *)o)->data;
 }
 
-static inline int64_t rt_bytes_get_at(int64_t ptr, int64_t len, int64_t i) {
+RT_ACCESSOR int64_t rt_bytes_get_at(int64_t ptr, int64_t len, int64_t i) {
     if (i < 0 || i >= len) rt_trap("index out of range");
     return ((uint8_t *)(intptr_t)ptr)[i];
 }
@@ -838,22 +853,22 @@ static inline int64_t rt_bytes_get_at(int64_t ptr, int64_t len, int64_t i) {
  * reason rt_bytes_get is: the out-of-line call was most of a text scanner's
  * time. A `str` never changes, so src/middle/hoist.rs may read its data
  * pointer and length once before a loop and use rt_str_byte_at_ptr inside. */
-static inline int64_t rt_str_byte_at(Obj *o, int64_t i) {
+RT_ACCESSOR int64_t rt_str_byte_at(Obj *o, int64_t i) {
     const Str *s = (const Str *)o;
     if (i < 0 || i >= s->len) rt_trap("byte index out of range");
     return (unsigned char)s->data[i];
 }
 
-static inline int64_t rt_str_data_addr(Obj *o) {
+RT_ACCESSOR int64_t rt_str_data_addr(Obj *o) {
     return (int64_t)(intptr_t)((const Str *)o)->data;
 }
 
-static inline int64_t rt_str_byte_at_ptr(int64_t ptr, int64_t len, int64_t i) {
+RT_ACCESSOR int64_t rt_str_byte_at_ptr(int64_t ptr, int64_t len, int64_t i) {
     if (i < 0 || i >= len) rt_trap("byte index out of range");
     return ((const unsigned char *)(intptr_t)ptr)[i];
 }
 
-static inline void rt_bytes_set_at(Obj *o, int64_t ptr, int64_t len, int64_t i, int64_t v) {
+RT_ACCESSOR void rt_bytes_set_at(Obj *o, int64_t ptr, int64_t len, int64_t i, int64_t v) {
     rt_check_mutable(o);
     if (i < 0 || i >= len) rt_trap("index out of range");
     if (v < 0 || v > 255) rt_trap("byte value out of range 0..255");
