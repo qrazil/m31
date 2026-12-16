@@ -98,3 +98,18 @@ fn byte_at_in_a_loop_storing_a_field_is_hoisted() {
     assert!(f.contains("call rt_check_mutable("), "{f}");
     assert!(f.contains("call rt_str_byte_at_ptr("), "{f}");
 }
+
+/// A `str` never changes, so a call the hoist pass cannot see into does not
+/// stop its `byte_at` from being hoisted; it still stops the `List`'s.
+#[test]
+fn byte_at_in_a_loop_with_a_call_is_hoisted_and_the_list_is_not() {
+    let out = ir("int bump(int x) { return x + 1; }\n\
+                  int count(str s, List<int> l) { int n = 0; int i = 0; \
+                  while (i < s.size()) { n = bump(n) + l[0]; if (s.byte_at(i) == 32) { n = n + 1; } i = i + 1; } \
+                  return n; }\nprint(count(\"a b\", [1]));");
+    let f = out.split("func $main").next().unwrap();
+    assert!(f.contains("call rt_str_byte_at_ptr("), "{f}");
+    assert!(!f.contains("call rt_str_byte_at("), "{f}");
+    assert!(f.contains("call rt_index_get("), "{f}");
+    assert!(!f.contains("call rt_index_get_at("), "{f}");
+}

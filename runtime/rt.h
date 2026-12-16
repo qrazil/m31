@@ -401,7 +401,12 @@ Obj *rt_alloc(size_t size, const TypeInfo *ty);
  * invariant, because an object that can never be released is not a leak. */
 Obj *rt_alloc_immortal(size_t size, const TypeInfo *ty);
 
-int64_t rt_len(Obj *o);
+/* A `str`'s length in bytes. Inline: a scanner asks for it once per call,
+ * and the call cost more than the load. */
+static inline int64_t rt_len(Obj *o) {
+    return ((const Str *)o)->len;
+}
+
 Obj    *rt_concat(Obj *a, Obj *b);
 bool    rt_str_eq(Obj *a, Obj *b);
 

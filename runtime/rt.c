@@ -469,10 +469,6 @@ Obj *rt_alloc(size_t size, const TypeInfo *ty) {
     return o;
 }
 
-int64_t rt_len(Obj *o) {
-    return ((Str *)o)->len;
-}
-
 Obj *rt_concat(Obj *a, Obj *b) {
     const Str *x = (const Str *)a;
     const Str *y = (const Str *)b;

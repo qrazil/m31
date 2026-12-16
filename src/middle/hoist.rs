@@ -47,8 +47,13 @@
 //! and every `str` read with `byte_at`, with an object defined outside the
 //! loop gets its data pointer and length read once, in a new block spliced
 //! in before the loop, and every access inside the loop is rewritten to use
-//! those two values directly. A `str` never changes at all, so for it the
-//! eligibility rules are more than it needs; it shares them to keep one rule.
+//! those two values directly.
+//!
+//! A `str` never changes at all, so it needs only the single back edge: a
+//! `str` read with `byte_at` is hoisted even out of a loop with an opaque
+//! call in it, and in such a loop it is the only thing hoisted. The `Value`
+//! is live wherever the loop reads it, and SSA puts its definition ahead of
+//! the preheader, so the preheader's two loads read a live object.
 
 use crate::middle::ir::{Block, BlockId, Func, Inst, IrTy, Module, Term, Value};
 use std::collections::{HashMap, HashSet};
@@ -247,11 +252,13 @@ fn try_hoist_loop(
     preds: &HashMap<BlockId, Vec<BlockId>>,
     defs: &HashMap<Value, BlockId>,
 ) -> bool {
-    for b in &f.blocks {
-        if set.contains(&b.id) && b.insts.iter().any(is_opaque) {
-            return false;
-        }
-    }
+    // An opaque instruction leaves the loop's `str`s alone: a `str` never
+    // changes, whatever runs, so its pointer and length stay right across
+    // any call. Only the `Array`/`List`/`bytes` hoist needs a clean loop.
+    let opaque = f
+        .blocks
+        .iter()
+        .any(|b| set.contains(&b.id) && b.insts.iter().any(is_opaque));
 
     // Loop-invariant: this IR is SSA, so a `Value` is written exactly once,
     // ever. If that one write is outside the loop (or it is a function
@@ -273,12 +280,12 @@ fn try_hoist_loop(
             };
             match func.as_str() {
                 "rt_index_get" | "rt_index_set"
-                    if invariant(args[0]) && !seq.contains(&args[0]) =>
+                    if !opaque && invariant(args[0]) && !seq.contains(&args[0]) =>
                 {
                     seq.push(args[0]);
                 }
                 "rt_bytes_get" | "rt_bytes_set"
-                    if invariant(args[0]) && !bytes.contains(&args[0]) =>
+                    if !opaque && invariant(args[0]) && !bytes.contains(&args[0]) =>
                 {
                     bytes.push(args[0]);
                 }
