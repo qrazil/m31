@@ -1,0 +1,19 @@
+// join() returns a new str even when the list has one part: sending its
+// result to another thread must not trap while the list still holds the
+// part. A one-part join that handed back the part itself made the sent str
+// shared, and the thread-boundary check refused it. The parts list is still
+// used after the send, so it is alive when the str crosses.
+void producer(Chan<str> out, Chan<int> sizes) {
+    List<str> parts = ["x" + "y"];
+    str s = parts.join(",");
+    send(out, s);
+    send(sizes, parts.size());
+}
+
+Chan<str> c = Chan<str>(1);
+Chan<int> sizes = Chan<int>(1);
+spawn producer(c, sizes);
+str r = recv(c);
+int n = recv(sizes);
+print(n);
+print(r);
