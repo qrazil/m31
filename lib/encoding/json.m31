@@ -575,17 +575,42 @@ Result<str, Error> string(Parser parser) {
     str text = parser.text;
     int text_length = text.size();
     parser.position = parser.position + 1;
+    int from = parser.position;
+    while (parser.position < text_length) {
+        int octet = text.byte_at(parser.position);
+        /* Every byte that stops the run is ASCII, and UTF-8 never uses an
+         * ASCII byte inside a character, so the run ends on a character
+         * boundary and the substr below cannot cut one. The text needs no
+         * UTF-8 check: it is a `str`, so it is valid. */
+        if (octet == '"' || octet == '\\' || octet < ' ') {
+            break;
+        }
+        parser.position = parser.position + 1;
+    }
+    /* No escape before the closing quote -- nearly every key and value: the
+     * run is the whole string, one substr, with no list and no join. */
+    if (parser.position < text_length && text.byte_at(parser.position) == '"') {
+        int closing = parser.position;
+        parser.position = parser.position + 1;
+        return Result<str, Error>.Ok(text.substr(from, closing));
+    }
+    return escaped_string(parser, from);
+}
+
+/* The rest of a string literal that `string` stopped in, at an escape, a
+ * control character or the end of the text, with its first run starting at
+ * `first`: runs and decoded escapes collected and joined once at the end. */
+Result<str, Error> escaped_string(Parser parser, int first) {
+    str text = parser.text;
+    int text_length = text.size();
     List<str> parts = [];
+    int from = first;
     while (true) {
-        /* Copy the longest run that needs no decoding in one go -- the whole
-         * string, for nearly every key and value. */
-        int from = parser.position;
+        /* Copy the longest run that needs no decoding in one go. The first
+         * time round `string` has already scanned it. */
         while (parser.position < text_length) {
             int octet = text.byte_at(parser.position);
-            /* Every byte that stops the run is ASCII, and UTF-8 never uses
-             * an ASCII byte inside a character, so the run ends on a
-             * character boundary and the substr below cannot cut one. The
-             * text needs no UTF-8 check: it is a `str`, so it is valid. */
+            // Run boundaries as in `string`.
             if (octet == '"' || octet == '\\' || octet < ' ') {
                 break;
             }
@@ -607,6 +632,7 @@ Result<str, Error> string(Parser parser) {
         } else {
             return Result<str, Error>.Err(Error.Syntax);
         }
+        from = parser.position;
     }
 }
 

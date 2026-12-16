@@ -725,6 +725,14 @@ Obj *rt_str_join(Obj *parts, Obj *sep) {
     int64_t n = rt_len_of(parts);
     int64_t *el = slots(parts);
 
+    /* One part is the result as it stands, separator or not: a str never
+     * changes, so the part is shared rather than copied. */
+    if (n == 1) {
+        Obj *only = (Obj *)(intptr_t)el[0];
+        rc_inc(only);
+        return only;
+    }
+
     int64_t total = 0;
     for (int64_t i = 0; i < n; i++) {
         const Str *p = (const Str *)(intptr_t)el[i];
