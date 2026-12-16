@@ -307,7 +307,7 @@ rows between the tables.
 | resopt_opt_str | 10.15x | boxed `Option<str>`: 0.88 allocs, 0.88 `rc_inc` and 1.88 `rc_dec` per call; 32.20 against 3.17 ns/op | all knobs together 16%, largest static-fns +6%; the other 84% is the box (malloc + free is about 93% of the gap by the JSON audit's unit cost) | pending JF3 | reference-payload value enums, `{tag, pointer}` or a niche `Option<ref>` | JSON plan JF3 | `docs/decisions/parity-ref-payload-enums.md` |
 | sha256 | 6.01x | the probe on 1.43G `rotr` calls; then no 32-bit word: a mask after every add and a 35-instruction rotate with two shift-range checks, against one `ror` | nostackcheck +65% (F3, approved), nobounds +15%, nooverflow +13%; the C twin with m31's masked int64 words is 1.49x its `uint32_t` twin (0.37 of the 5.01 gap, about 10%), and is the floor without a language change | pending a decision on `rotr32`/`rotl32` | `rotr32`/`rotl32` int methods: the rot64 twin is 1.11x u32 (recovers 77% of the masking cost); a `u32` type would close the rest and is not proposed | the language owner; a future run | `docs/decisions/parity-rotl32-u32.md` |
 | spectral | 6.13x | the checked `+` and `*` in `entry(row, column)` in a 3000 x 3000 loop, and the probe in the non-inlined `entry` | nooverflow +46%, nostackcheck +44% (F3), static-fns +13% (F1) | pending JF2 (L1), after F1 and F3 | overflow-check elimination from loop range facts; part may fold in gcc once F1 inlines `entry` | JSON plan JF2 | `docs/decisions/parity-bce-overflow.md` |
-| nbody | 10.16x | 336M probe calls, 120M `rc_inc`/`rc_dec` (every `bodies[i]` retains), and software `math.sqrt` (54 ns against 2.2 ns in the benchmark repo), which no knob isolates | nostackcheck +18% (F3), inline-rc +12% (F2); 53% unexplained by the knobs, mostly `sqrt` | pending S1 and F2/F3, re-measured at M9; an array of value structs is permanent (language-level, not proposed) | S1 (`sqrt` as a compiler built-in), F2, F3 | this run (S1, F2, F3 approved) | - |
+| nbody | 10.16x | 336M probe calls, 120M `rc_inc`/`rc_dec` (every `bodies[i]` retains), and software `math.sqrt` (54 ns against 2.2 ns in the benchmark repo), which no knob isolates | nostackcheck +18% (F3), inline-rc +12% (F2); 53% unexplained by the knobs, mostly `sqrt` | pending S1 and F3, re-measured at M9; F2 measured +9.2% and not landed (Q3, see Fix order); an array of value structs is permanent (language-level, not proposed) | S1 (`sqrt` as a compiler built-in), F3; F2 if it clears 10% after F3 | this run (S1, F2, F3 approved) | - |
 | trees | 3.05x | 10.5M `rt_alloc`, 21.0M `rc_inc`, 41.9M `rc_dec` per run; the allocation and release path and a 2x larger node (RSS 19.4 against 9.8 MiB) | 84% unexplained by any knob; largest nostackcheck +9%, inline-rc +6% | pending a decision (allocator or node layout, not in this plan) | a size-class allocator or a smaller node header; needs its own measurement | the owner | - |
 | hashmap | 1.18x | every map operation is a call into the runtime TU, and `match (m.get(k))` lowers to `rt_map_has` then `rt_map_get`, two probes per hit | 95% unexplained by any knob; largest inline-rc +4% | pending a decision (single-probe `get` lowering, not in this plan) | one lookup for `match (m.get(k))` | the owner | - |
 | fannkuch | 1.52x | `rt_check_mutable` on every `Array<int>` store in the flip loop | nofrozen +67% (reproduced); nooverflow -49% is a layout side effect (reproduced) | pending L3 | frozen-check hoisting by loop versioning, with the `const` block as a barrier (a compiler pass, no language change) | a future run (or JF2) | `docs/decisions/parity-bce-overflow.md` |
@@ -343,7 +343,7 @@ whatever is left over 1.10x then moves to Exceptions with its reason.
 | workload | m31/C | cause (measured) | share of the gap | status | expected to close by | decision doc |
 |---|---:|---|---|---|---|---|
 | fib | 3.62x | 597.2M probe calls (20 x `fib(35)`); the `-` and `+` overflow checks | nostackcheck +89% (F3), nooverflow +20%; static-fns -13% (static `fib` loses gcc's split leaf test) | pending F3, re-measured at M9 | F3; F1 must not regress it | - |
-| dyncall | 3.23x | 202.4M vtable calls, each with a probe and an `rc_inc`/`rc_dec` pair | inline-rc +35% (F2), nostackcheck +29% (F3), nooverflow +14% | pending F2 and F3, re-measured at M9 | F2, F3; the overflow share is L1 (JF2) | `docs/decisions/parity-bce-overflow.md` |
+| dyncall | 3.23x | 202.4M vtable calls, each with a probe and an `rc_inc`/`rc_dec` pair | inline-rc +35% (F2), nostackcheck +29% (F3), nooverflow +14% | pending F3, re-measured at M9; F2 measured +23.7% but not landed (Q3: one workload >= 10%, see Fix order) | F3; F2 if re-measured >= 10% on 2 workloads after F3; the overflow share is L1 (JF2) | `docs/decisions/parity-bce-overflow.md` |
 | resopt_opt_int | 1.21x | call overhead around a scalar `Option`: extern `take`, the probe, the checked LCG | nostackcheck +182%, static-fns +164%, nooverflow +156% (each alone closes it) | pending F1 and F3, re-measured at M9 | F1, F3 | - |
 | resopt_res16 | 2.02x | the same call overhead; 16-byte Result in registers, 0 allocations | static-fns +63% (F1), nooverflow +47% | pending F1, re-measured at M9 | F1; the overflow share is L1 (JF2) | `docs/decisions/parity-bce-overflow.md` |
 | resopt_res32 | 3.28x | the same call overhead, plus a 32-byte nested layout returned through memory | static-fns +97% (F1), nostackcheck +23% (F3); C twin nested32 -> merged24 -23.8% (F4) | pending F1, F3 and F4, re-measured at M9 | F1, F3, F4; narrower ints (flat16, a further -4%) are language-level and not proposed | - |
@@ -468,6 +468,39 @@ spread <= 6.8%, no NOISY row. Recheck the recursion exception after F3.
 - **F2. GO**: dyncall +24% and nbody +11% meet ">= 10% on >= 2". The
   geometric mean is small (+4%) because most workloads move no references
   in their loop.
+
+**F2, measured and not landed (Q3 rule).** The fix: `rc_inc` and the
+fast path of `rc_dec` (immortal test, count update) `static inline` in
+`rt.h`, the release path (`rc_dec_last`: busy trap, release queue, drop,
+`free`) out of line in `rt.c`, and the `gates.sh` rule reworded to "the
+free path is out of line". It compiled clean under gcc and clang with no
+`-Wfree-nonheap-object`, the reworded gate failed when `-flto` was added or
+the release path was made inline, the full `./gates.sh` passed and the
+`RT_COUNT_OPS` counts were unchanged (checked on the pre-F1 base, 971dfe5). Measured on 274c156 with
+`bench/parity/ab.sh -n 11 --all`
+(`results/2026-12-16-ab-f2-tip-{before,after,direct}.txt`; load average
+1.5 to 2.1, spread <= 4.8%, no NOISY row). Win = 1 - after/before:
+
+| workload | m31/C before | m31/C after | ratio win | m31 direct win |
+|---|---:|---:|---:|---:|
+| dyncall | 3.247x | 2.477x | +23.7% | +24.7% |
+| nbody | 9.792x | 8.894x | +9.2% | +9.1% |
+| fannkuch | 1.561x | 1.482x | +5.1% | +4.8% |
+| trees | 3.013x | 2.903x | +3.7% | +5.2% |
+| hashmap | 1.200x | 1.189x | +0.9% | +0.6% |
+| other 8 | | | -2.9% to +2.8% | -3.9% to +1.8% |
+
+Only dyncall clears 10%. nbody sits just under it, both here and in four
+earlier runs on the pre-F1 base (+9.7% to +17.8%, median about +10%), so
+">= 10% on >= 2 workloads" is not met, and trees and hashmap do not move
+beyond the noise band. F2 is therefore **not landed**: the design law
+(`rc_inc`/`rc_dec` out of line in `rt.c`) stands, and its cost is recorded
+under Exceptions (nbody) and Remaining gaps (dyncall). Re-measure after
+F3: with the probe gone, the refcount share of nbody's and dyncall's time
+grows, and the same patch may then clear the bar: it is kept as
+`bench/parity/patches/f2-inline-rc.patch`, so
+`bench/parity/ab.sh -p bench/parity/patches/f2-inline-rc.patch -n 11 --all`
+re-measures it.
 - **F3. GO**: 7 workloads >= 10%. The largest single win in the table: fib
   +65%, sha256 +54%, spectral +37%, resopt_opt_int +31%. The plan's leaf
   elision removes only part of the probe calls. nostackcheck removes every

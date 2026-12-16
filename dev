@@ -43,6 +43,9 @@ Parity (m31 vs C, see docs/c-parity.md once it exists):
   parity-verdicts ARGS bench/parity/verdicts.sh [-l label] [--doc file]
                        (every row over 1.10x is in Exceptions or Remaining
                        gaps; not heavy)
+  parity-ab ARGS       bench/parity/ab.sh -p <patch> [-b rev] [-n N] <workload|--all>
+                       (before/after of one change in a private worktree;
+                       heavy per step, inside the script)
   counters ARGS        bench/parity/counters.sh <file.m31|dir|workload>
                        (RT_COUNT_OPS dynamic counts)
   parity-check         scripts/parity-check.sh (regression guard;
@@ -106,6 +109,10 @@ case $verb in
     ablate)
         need bench/parity/ablate.sh ablate
         heavy_run 2G bash bench/parity/ablate.sh "$@"
+        ;;
+    parity-ab)
+        need bench/parity/ab.sh parity-ab
+        exec bash bench/parity/ab.sh "$@"
         ;;
     counters)
         need bench/parity/counters.sh counters
