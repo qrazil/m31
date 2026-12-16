@@ -1,12 +1,14 @@
 /* Runtime implementation.
  *
- * Compiled separately from emitted code and linked. Do NOT make rc_dec a
- * static inline in rt.h, and do NOT build with -flto: either lets the C
- * compiler see a free() whose argument is a static string literal object, and
- * it warns -- correctly, as far as it can tell -- with -Wfree-nonheap-object.
- * The RC_IMMORTAL guard makes that path unreachable at runtime, but the
- * compiler cannot prove it. Keeping the runtime in its own translation unit
- * is what hides the static objects from that analysis.
+ * Compiled separately from emitted code and linked. Do NOT move anything that
+ * can reach free() into rt.h -- rc_dec's release (rc_release_last), a
+ * channel's (rt_chan_release) -- and do NOT build with -flto: either lets the
+ * C compiler see a free() whose argument is a static string literal object,
+ * and it warns -- correctly, as far as it can tell -- with
+ * -Wfree-nonheap-object. The RC_IMMORTAL guard makes that path unreachable at
+ * runtime, but the compiler cannot prove it. Keeping the runtime in its own
+ * translation unit is what hides the static objects from that analysis.
+ * rc_inc and rc_dec's decrement are inline in rt.h: they never free.
  *
  * Measured 2026-09-18: separate TU is clean under gcc and clang at -O0 and
  * -O2 with -Wall -Wextra; -flto reintroduces the warning.
@@ -125,18 +127,10 @@ static inline bool hw_watching(void) {
  * says RC_IMMORTAL -- every walk, freeze, copy and uniqueness check already
  * treats it as shared and leaves its header alone -- and its real count is a
  * separate ATOMIC field of the Chan (rt_chan_new). Only the immortal branch
- * of rc_inc/rc_dec looks at the type, so an ordinary object pays nothing. */
-static const TypeInfo rt_chan_type;
-static void chan_retain(Obj *o);
-static void chan_release(Obj *o);
-
-void rc_inc(Obj *o) {
-    if (o->rc == RC_IMMORTAL) {
-        if (__builtin_expect(o->ty == &rt_chan_type, 0)) chan_retain(o);
-        return;
-    }
-    o->rc++;
-}
+ * of rc_inc/rc_dec looks at the type, so an ordinary object pays nothing.
+ *
+ * rc_inc and rc_dec themselves are inline in rt.h; what follows here is
+ * everything of theirs that can free (rc_release_last, rt_chan_release). */
 
 /* --- releasing a graph, without recursing ------------------------------
  *
@@ -272,16 +266,17 @@ __attribute__((cold)) static _Noreturn void rt_busy_gone_trap(long rc) {
             "`hash` or `eq` dropped the very map being looked in");
 }
 
-void rc_dec(Obj *o) {
-    if (o->rc == RC_IMMORTAL) {
-        if (__builtin_expect(o->ty == &rt_chan_type, 0)) chan_release(o);
-        return;
-    }
-    RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
-    /* The flags and heap watch's fields sit above the count (rt.h), so the
-     * count is the low bits alone: a frozen object is freed like any other
-     * when its last reference goes. */
-    if ((--o->rc & RC_COUNT) != 0) return;
+/* -DRC_DEBUG builds of emitted code check the count before a decrement
+ * (rt.h, rc_dec) and land here, out of line, so the report goes through the
+ * runtime's own output buffer as RC_ASSERT's does. */
+_Noreturn void rc_underflow_trap(void) {
+    rt_out_flush();
+    fprintf(stderr, "rc violation: decrement below zero\n");
+    abort();
+}
+
+/* The slow half of rc_dec (rt.h): the count of `o` has just reached zero. */
+void rc_release_last(Obj *o) {
     /* Letting go of the last reference to a collection the runtime is in the
      * middle of sorting or probing would free the buffer under it. The
      * callback that did it -- dropping the field the receiver was read from,
@@ -2471,7 +2466,7 @@ struct Chan {
  * them now. A sent object has a count the uniqueness check proved private,
  * so it is released here, on whichever thread let the channel go -- the
  * same as an object a thread drops after `recv`. The acquire half of the
- * decrement in chan_release makes every sender's writes visible first. */
+ * decrement in rt_chan_release makes every sender's writes visible first. */
 static void chan_free(Chan *c) {
     RC_ASSERT(c->recv_waiters.head == NULL && c->send_waiters.head == NULL,
               "a channel was freed with a thread still waiting on it");
@@ -2494,11 +2489,11 @@ static void chan_free(Chan *c) {
     free(buf);
 }
 
-static void chan_retain(Obj *o) {
+void rt_chan_retain(Obj *o) {
     __atomic_add_fetch(&((Chan *)o)->refs, 1, __ATOMIC_RELAXED);
 }
 
-static void chan_release(Obj *o) {
+void rt_chan_release(Obj *o) {
     Chan *c = (Chan *)o;
     int64_t left = __atomic_sub_fetch(&c->refs, 1, __ATOMIC_ACQ_REL);
     RC_ASSERT(left >= 0, "channel decrement below zero");
@@ -2507,9 +2502,9 @@ static void chan_release(Obj *o) {
 
 /* No drop function: rc_release never sees a channel, whose header count is
  * RC_IMMORTAL; chan_free is its release. */
-static const TypeInfo rt_chan_type = { NULL, NULL, NULL, NULL, NULL,
-                                       NULL, NULL, NULL,
-                                       &rt_chan_type, 0, 0, "Chan", NULL, 0 };
+const TypeInfo rt_chan_type = { NULL, NULL, NULL, NULL, NULL,
+                                NULL, NULL, NULL,
+                                &rt_chan_type, 0, 0, "Chan", NULL, 0 };
 
 Chan *rt_chan_new(int64_t capacity, bool holds_refs) {
     if (capacity < 1) rt_trap("channel capacity must be at least 1");
@@ -2520,7 +2515,7 @@ Chan *rt_chan_new(int64_t capacity, bool holds_refs) {
      * if it were the ordinary non-atomic one. So the header keeps
      * RC_IMMORTAL, which every walk, copy, freeze and uniqueness check
      * already skips, and the real count is `refs`, changed atomically by
-     * rc_inc/rc_dec (chan_retain, chan_release above). The last reference
+     * rc_inc/rc_dec (rt_chan_retain, rt_chan_release above). The last reference
      * frees it (chan_free). Until 0.14 a channel was never freed at all. */
     RC_TRACK_ALLOC();
     c->refs = 1;

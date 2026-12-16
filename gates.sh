@@ -90,7 +90,9 @@ run "no unsafe" bash -c '
     fi'
 
 # The runtime must stay a separate translation unit and must not be built with
-# LTO -- docs/ir-v0.md §7.1. Both would reintroduce -Wfree-nonheap-object.
+# LTO, and nothing in rt.h may reach free() -- docs/ir-v0.md §7.1. Any of them
+# would reintroduce -Wfree-nonheap-object. rc_inc and rc_dec's decrement are
+# inline in rt.h; rc_dec's release (rc_release_last) must stay in rt.c.
 run "runtime stays separate TU" bash -c '
     # Only run.sh, and only real code: this check kept matching prose about
     # itself -- first this script own source, then run.sh comment explaining
@@ -99,8 +101,14 @@ run "runtime stays separate TU" bash -c '
         echo "LTO must not be enabled: it reintroduces -Wfree-nonheap-object"
         exit 1
     fi
-    if grep -qE "^static inline (void )?rc_(inc|dec)" runtime/rt.h; then
-        echo "rc_inc/rc_dec must stay out-of-line in rt.c, not inline in rt.h"
+    # Comments stripped first: rt.h explains in prose why free is not there.
+    code=$(sed -e "s:/\*.*\*/::g" -e "/\/\*/,/\*\//d" runtime/rt.h)
+    if printf "%s\n" "$code" | grep -qE "\b(free|realloc)[[:space:]]*\("; then
+        echo "free must stay out of line: rt.h calls free/realloc"
+        exit 1
+    fi
+    if printf "%s\n" "$code" | grep -qE "^static inline (void )?rc_release"; then
+        echo "rc_release_last must stay out of line in rt.c, not inline in rt.h"
         exit 1
     fi'
 

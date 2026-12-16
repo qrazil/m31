@@ -381,11 +381,24 @@ instead. Moving the runtime into its own translation unit hides the static
 objects from that analysis and is clean under `-O0` and `-O2` with
 `-Wall -Wextra`.
 
+So the rule is: **`free` must stay out of line.** Nothing in `rt.h` may
+reach it. The refcount fast path is inline all the same (2026-12-16,
+`feat/json-fast` JF1): `rc_inc`, and `rc_dec`'s check for an immortal object
+and its decrement, are `static inline` in `rt.h`, and the release once the
+count reaches zero is `rc_release_last` in `rt.c` (a channel's atomic count
+is `rt_chan_retain`/`rt_chan_release` there too). gcc inlines the decrement,
+sees a call into the other translation unit and nothing it can call `free`
+on, and stays quiet at `-O0` and `-O2` under gcc and clang. `gates.sh`
+("runtime stays separate TU") refuses a `free` or `realloc` call in `rt.h`'s
+code and an inline `rc_release*`.
+
 `-flto` reintroduces the warning, so LTO is deliberately not used. If LTO
 ever becomes worth having, the alternative is to **drop immortality and
 heap-allocate literals once at startup**, so no static `Obj` exists at all —
 it costs a little startup time and removes the special case in §5.4
 entirely.
+
+The v0 shape, before the fast path moved into `rt.h`:
 
 ```c
 /* rt.h — included by emitted code */

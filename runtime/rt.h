@@ -5,10 +5,12 @@
  * load-bearing, not stylistic: it is what keeps the C compiler from seeing a
  * free() whose argument is a static string literal object.
  *
- * The exception is checked arithmetic, which is inline here on purpose.
+ * The exceptions are inline here on purpose: checked arithmetic, the hot
+ * accessors, and the refcount fast path (rc_inc, and rc_dec's decrement).
  * Arithmetic is the hottest thing in the language and a call per add would be
  * indefensible; the separate-TU rule exists only to hide static objects from
- * free(), which does not apply to integers.
+ * free(), and nothing inline here can reach free() -- rc_dec's release is the
+ * out-of-line rc_release_last.
  */
 #ifndef RT_H
 #define RT_H
@@ -296,8 +298,47 @@ typedef struct {
     const char *data;
 } Str;
 
-void rc_inc(Obj *o);
-void rc_dec(Obj *o);
+/* --- the refcount fast path ----------------------------------------------
+ *
+ * rc_inc and the decrement half of rc_dec are inline, so emitted code pays a
+ * load, an add and a store for a retain or a release that does not free,
+ * not a call. Everything that can free -- the last reference going, a
+ * channel's atomic count -- is out of line in rt.c (rc_release_last,
+ * rt_chan_retain, rt_chan_release). That is the rule docs/ir-v0.md §7.1
+ * keeps: `free` must stay out of line, or gcc sees it called on a static
+ * literal and warns with -Wfree-nonheap-object. The decrement cannot reach
+ * it here, so this header never names `free` at all. */
+extern const TypeInfo rt_chan_type;
+void rt_chan_retain(Obj *o);
+void rt_chan_release(Obj *o);
+/* The count of `o` has just reached zero: release it (rt.c). */
+void rc_release_last(Obj *o);
+/* -DRC_DEBUG: a decrement found the count already at zero (rt.c). */
+_Noreturn void rc_underflow_trap(void);
+
+static inline void rc_inc(Obj *o) {
+    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) {
+        /* Immortal: a literal, an interned value, or a channel, whose real
+         * count is a separate atomic field. */
+        if (__builtin_expect(o->ty == &rt_chan_type, 0)) rt_chan_retain(o);
+        return;
+    }
+    o->rc++;
+}
+
+static inline void rc_dec(Obj *o) {
+    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) {
+        if (__builtin_expect(o->ty == &rt_chan_type, 0)) rt_chan_release(o);
+        return;
+    }
+#ifdef RC_DEBUG
+    if ((o->rc & RC_COUNT) <= 0) rc_underflow_trap();
+#endif
+    /* The flags and heap watch's fields sit above the count, so the count is
+     * the low bits alone: a frozen object is freed like any other when its
+     * last reference goes. */
+    if (__builtin_expect((--o->rc & RC_COUNT) == 0, 0)) rc_release_last(o);
+}
 
 /* The queue `rc_dec` releases a graph with, saved across a destructor's body
  * (runtime/rt.c, "a destructor's body is top-level code"). Emitted code
