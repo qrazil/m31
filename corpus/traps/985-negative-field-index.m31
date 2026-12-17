@@ -1,0 +1,20 @@
+// A field the program sets negative is not proven non-negative anywhere, so
+// the scan's first read still checks it and traps.
+type Cursor {
+    str text;
+    int at = 0;
+}
+
+void skip_spaces(Cursor c) {
+    while (c.at < c.text.size()) {
+        if (c.text.byte_at(c.at) != ' ') {
+            return;
+        }
+        c.at = c.at + 1;
+    }
+}
+
+Cursor c = Cursor("  x");
+c.at = -1;
+skip_spaces(c);
+print(c.at);

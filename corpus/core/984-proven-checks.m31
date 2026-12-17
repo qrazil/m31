@@ -1,0 +1,55 @@
+// src/middle/prove.rs drops a check only where the program's own
+// comparisons show it can never fire; every answer here is the same as
+// with the checks.
+type Cursor {
+    str text;
+    int at = 0;
+}
+
+int spaces(Cursor c) {
+    int n = 0;
+    while (c.at < c.text.size()) {
+        if (c.text.byte_at(c.at) != ' ') {
+            break;
+        }
+        c.at = c.at + 1;
+        n = n + 1;
+    }
+    return n;
+}
+
+int sum_bytes(str s) {
+    int total = 0;
+    int i = 0;
+    while (i < s.size()) {
+        total = total + s.byte_at(i);
+        i = i + 1;
+    }
+    return total;
+}
+
+int count_down(int from) {
+    int steps = 0;
+    int k = from;
+    while (k > 0) {
+        k = k - 1;
+        steps = steps + 1;
+    }
+    return steps;
+}
+
+Cursor c = Cursor("    ab");
+print(spaces(c));
+print(c.at);
+print(sum_bytes("abc"));
+print(sum_bytes(""));
+print(count_down(5));
+print(count_down(-3));
+// The largest int still steps up to the limit without trapping: `i < max`
+// guards every `i + 1`.
+int max = 9223372036854775807;
+int i = max - 3;
+while (i < max) {
+    i = i + 1;
+}
+print(i == max);

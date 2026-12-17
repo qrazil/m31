@@ -1,0 +1,11 @@
+// Inside the loop `i < max` shows `i + 1` cannot overflow, and the C
+// compiler may drop that check; the add after the loop has no such guard
+// and still traps.
+int max = 9223372036854775807;
+int i = max - 2;
+while (i < max) {
+    i = i + 1;
+}
+print(i);
+i = i + 1;
+print(i);

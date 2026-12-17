@@ -1,0 +1,70 @@
+// A scanner's position lives in a field, and its loop is the shape
+// src/middle/promote.rs keeps in a register: the field is read before the
+// loop, written back on every way out, and only when the loop stored to it.
+type Scan {
+    str text;
+    int at = 0;
+    int stores = 0;
+}
+
+void skip_spaces(Scan s) {
+    str text = s.text;
+    while (s.at < text.size()) {
+        if (text.byte_at(s.at) != ' ') {
+            return;
+        }
+        s.at = s.at + 1;
+    }
+}
+
+int count_digits(Scan s) {
+    int n = 0;
+    while (s.at < s.text.size() && is_digit(s.text.byte_at(s.at))) {
+        s.at = s.at + 1;
+        n = n + 1;
+    }
+    return n;
+}
+
+bool is_digit(int c) {
+    return c >= '0' && c <= '9';
+}
+
+// Two fields, one stored on only some iterations.
+void tally(Scan s, int limit) {
+    for (int i in 0 .. limit) {
+        if (i % 3 == 0) {
+            s.stores = s.stores + i;
+        }
+        s.at = s.at + 1;
+    }
+}
+
+Scan a = Scan("   123x");
+skip_spaces(a);
+print(a.at);
+print(count_digits(a));
+print(a.at);
+skip_spaces(a);
+print(a.at);
+Scan b = Scan("");
+skip_spaces(b);
+print(b.at);
+tally(b, 10);
+print(b.at);
+print(b.stores);
+
+// A loop that never stores leaves a frozen object alone: the write-back
+// only happens after a store, and a store would have trapped first.
+void read_only_while_frozen() {
+    Scan c = Scan("x");
+    const c {
+        skip_spaces(c);
+    }
+    print(c.at);
+    const c {
+        print(count_digits(c));
+    }
+}
+
+read_only_while_frozen();

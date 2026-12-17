@@ -669,7 +669,18 @@ pub fn lower_program(p: &Program) -> Result<ir::Module, Diag> {
                 // that does nothing opaque to it. Pure IR-to-IR, after
                 // lowering and before `verify`, so `verify` checks this
                 // pass's output too.
+                // The loop passes of JF2 (compiler_opt_audit.md items B
+                // and G, perf-board item 2) run around it.
+                // Before the hoist: run a copy of a loop without its frozen
+                // checks when nothing in it can freeze anything, then keep
+                // its loop-carried fields in registers, so the hoist sees
+                // the loop without its field traffic.
+                crate::middle::unswitch::unswitch_frozen_checks(&mut m);
+                crate::middle::promote::promote_loop_fields(&mut m);
                 crate::middle::hoist::hoist_seq_metadata(&mut m);
+                // After it: remove the bounds checks the program's own
+                // comparisons prove, once every access has its final shape.
+                crate::middle::prove::prove(&mut m);
                 m.verify();
                 return Ok(m);
             }

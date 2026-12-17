@@ -416,6 +416,13 @@ RT_ACCESSOR void rt_check_mutable(Obj *o) {
     if (__builtin_expect((o->rc & RC_FLAGS) != 0, 0)) rt_frozen_trap(o->rc);
 }
 
+/* Whether rt_check_mutable(o) would pass, without trapping: asked once
+ * before a loop that cannot change the answer, so a copy of the loop
+ * without the per-store check can run (src/middle/unswitch.rs). */
+RT_ACCESSOR bool rt_is_mutable(Obj *o) {
+    return (o->rc & RC_FLAGS) == 0;
+}
+
 /* A `const` BLOCK's runtime half (docs/const-decision.md, "`const` is also a
  * block" and "The third decision"): freeze `o` and everything reachable from
  * it for a lexical region rather than for good. Every object this freezes
@@ -865,6 +872,13 @@ RT_ACCESSOR int64_t rt_str_data_addr(Obj *o) {
 
 RT_ACCESSOR int64_t rt_str_byte_at_ptr(int64_t ptr, int64_t len, int64_t i) {
     if (i < 0 || i >= len) rt_trap("byte index out of range");
+    return ((const unsigned char *)(intptr_t)ptr)[i];
+}
+
+/* rt_str_byte_at_ptr with the bounds check proven away: src/middle/prove.rs
+ * emits it only where the program's own comparisons already show
+ * 0 <= i < len on every execution. */
+RT_ACCESSOR int64_t rt_str_byte_at_raw(int64_t ptr, int64_t i) {
     return ((const unsigned char *)(intptr_t)ptr)[i];
 }
 

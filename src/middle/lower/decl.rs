@@ -652,6 +652,7 @@ impl Lowerer {
             blocks,
             types: self.types.clone(),
             entry,
+            frozen_params: self.const_params.clone(),
         })
     }
 }

@@ -47,6 +47,7 @@ mod init;
 mod interfaces;
 mod lambdas;
 mod lexer;
+mod loops;
 mod methods;
 mod native;
 mod parser;

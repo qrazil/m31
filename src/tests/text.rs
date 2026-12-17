@@ -83,7 +83,9 @@ fn byte_at_in_a_plain_loop_is_hoisted() {
                   while (i < s.size()) { if (s.byte_at(i) == 32) { n = n + 1; } i = i + 1; } \
                   return n; }\nprint(count(\"a b c\"));");
     assert!(out.contains("call rt_str_data_addr("), "{out}");
-    assert!(out.contains("call rt_str_byte_at_ptr("), "{out}");
+    // `i < s.size()` and `i` counting up from 0 prove the read in range, so
+    // src/middle/prove.rs leaves no check at all.
+    assert!(out.contains("call rt_str_byte_at_raw("), "{out}");
     assert!(!out.contains("call rt_str_byte_at("), "{out}");
 }
 
@@ -103,12 +105,12 @@ fn byte_at_in_a_loop_storing_a_field_is_hoisted() {
 /// stop its `byte_at` from being hoisted; it still stops the `List`'s.
 #[test]
 fn byte_at_in_a_loop_with_a_call_is_hoisted_and_the_list_is_not() {
-    let out = ir("int bump(int x) { return x + 1; }\n\
+    let out = ir("int bump(int x) { print(x); return x + 1; }\n\
                   int count(str s, List<int> l) { int n = 0; int i = 0; \
                   while (i < s.size()) { n = bump(n) + l[0]; if (s.byte_at(i) == 32) { n = n + 1; } i = i + 1; } \
                   return n; }\nprint(count(\"a b\", [1]));");
     let f = out.split("func $main").next().unwrap();
-    assert!(f.contains("call rt_str_byte_at_ptr("), "{f}");
+    assert!(f.contains("call rt_str_byte_at_raw("), "{f}");
     assert!(!f.contains("call rt_str_byte_at("), "{f}");
     assert!(f.contains("call rt_index_get("), "{f}");
     assert!(!f.contains("call rt_index_get_at("), "{f}");

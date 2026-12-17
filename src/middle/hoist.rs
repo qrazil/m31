@@ -38,10 +38,13 @@
 //!     call (dynamic dispatch can run anything), a spawn, a refcount
 //!     decrement (can run an arbitrary destructor), or a call to any
 //!     runtime function other than the handful this pass already knows only
-//!     ever touch the one object named in their first argument. Any of
-//!     these disqualifies the WHOLE loop, conservatively -- reasoning about
-//!     a call this pass cannot see into is `const`'s job (item 2), not this
-//!     pass's, and out of scope here by design (docs/perf-board.md item 1).
+//!     ever touch the one object named in their first argument, or to a
+//!     function of the program that does more than compute
+//!     (`transparent_funcs`). Any of these disqualifies the WHOLE loop,
+//!     conservatively -- except for an object that is frozen for the whole
+//!     loop (`frozen_across`: a module constant, a `const` local or
+//!     parameter, an enclosing `const` block), which no call can change:
+//!     that is `const`'s half of the job (docs/perf-board.md item 2).
 //!
 //! When eligible, every `Array`/`List` and every `bytes` accessed by index,
 //! and every `str` read with `byte_at`, with an object defined outside the
@@ -56,6 +59,9 @@
 //! the preheader, so the preheader's two loads read a live object.
 
 use crate::middle::ir::{Block, BlockId, Func, Inst, IrTy, Module, Term, Value};
+use crate::middle::loops::{
+    def_blocks, loop_headers, natural_loop, predecessors, redirect, successors, Doms,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Runtime functions this pass already knows are safe inside a loop it is
@@ -64,7 +70,7 @@ use std::collections::{HashMap, HashSet};
 /// program. Includes the `_at`/`_data_addr` helpers this pass itself
 /// introduces, so a loop nested inside another one this pass already
 /// rewrote still sees a safe loop rather than an unrecognised call.
-const SAFE_CALLS: &[&str] = &[
+pub const SAFE_CALLS: &[&str] = &[
     "rt_index_get",
     "rt_index_set",
     "rt_bytes_get",
@@ -81,18 +87,75 @@ const SAFE_CALLS: &[&str] = &[
     "rt_str_byte_at",
     "rt_str_data_addr",
     "rt_str_byte_at_ptr",
+    // What src/middle/prove.rs leaves of a `byte_at` it proved in range.
+    "rt_str_byte_at_raw",
     // The frozen check ahead of a field store (`p.at = p.at + 1` in a
     // scanner's loop): it reads one flag word and traps, nothing else.
     "rt_check_mutable",
+    // Its non-trapping twin, which src/middle/unswitch.rs asks before a
+    // loop: it reads the same flag word.
+    "rt_is_mutable",
 ];
 
-pub fn hoist_seq_metadata(m: &mut Module) {
-    for f in &mut m.funcs {
-        hoist_in_func(f);
+/// The program's own functions a loop may call without that call counting
+/// as opaque: each one only computes. Its body holds constants,
+/// arithmetic, comparisons, enum reads, the `SAFE_CALLS` and calls to other
+/// such functions -- no field read or write, no refcount operation, no
+/// allocation, no dispatch, no spawn. `is_digit(int)` is the shape this is
+/// for: a scanner's loop that asks it about every byte would otherwise lose
+/// every loop optimisation to one call that cannot touch anything.
+///
+/// A callee can still trap, and a trap ends the process without running
+/// anything else (runtime/rt.c, `rt_trap`: no destructor, no atexit), so a
+/// value a loop pass is keeping in a register instead of in its field is
+/// never observed stale. Recursion is never transparent: the set grows
+/// from functions whose callees are already in it, so a cycle never enters.
+pub fn transparent_funcs(m: &Module) -> HashSet<String> {
+    let mut set: HashSet<String> = HashSet::new();
+    loop {
+        let before = set.len();
+        for f in &m.funcs {
+            if set.contains(&f.name) {
+                continue;
+            }
+            let ok = f.blocks.iter().all(|b| {
+                b.insts.iter().all(|i| match i {
+                    Inst::IConst { .. }
+                    | Inst::FConst { .. }
+                    | Inst::BConst { .. }
+                    | Inst::SConst { .. }
+                    | Inst::KConst { .. }
+                    | Inst::Arith { .. }
+                    | Inst::ICmp { .. }
+                    | Inst::Not { .. }
+                    | Inst::BitCount { .. }
+                    | Inst::EnumTag { .. }
+                    | Inst::EnumPayload { .. }
+                    | Inst::Site { .. } => true,
+                    Inst::Call { func, .. } => {
+                        SAFE_CALLS.contains(&func.as_str()) || set.contains(func)
+                    }
+                    _ => false,
+                })
+            });
+            if ok {
+                set.insert(f.name.clone());
+            }
+        }
+        if set.len() == before {
+            return set;
+        }
     }
 }
 
-fn hoist_in_func(f: &mut Func) {
+pub fn hoist_seq_metadata(m: &mut Module) {
+    let transparent = transparent_funcs(m);
+    for f in &mut m.funcs {
+        hoist_in_func(f, &transparent);
+    }
+}
+
+fn hoist_in_func(f: &mut Func, transparent: &HashSet<String>) {
     // Applying one loop's hoist only ever APPENDS a block and edits existing
     // `Call` instructions in place -- it never removes or renumbers a block
     // -- so every OTHER loop's back edge, discovered from the structure
@@ -104,28 +167,19 @@ fn hoist_in_func(f: &mut Func) {
     loop {
         let preds = predecessors(f);
         let defs = def_blocks(f);
-        let mut headers: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
-        for b in &f.blocks {
-            for t in successors(&b.term) {
-                if t.0 <= b.id.0 {
-                    headers.entry(t).or_default().push(b.id);
-                }
-            }
-        }
-        let mut order: Vec<BlockId> = headers.keys().copied().collect();
-        order.sort_by_key(|h| h.0);
-
+        let doms = Doms::new(f);
         let mut applied = false;
-        for h in order {
-            let latches = &headers[&h];
+        for (h, latches) in loop_headers(f, &doms) {
             // More than one back edge into the same header: a loop with an
             // extra `continue`-shaped latch, most likely. Left alone -- see
-            // the file comment.
-            if latches.len() != 1 {
+            // the file comment. A loop headed by the entry block has no
+            // edge from outside to put a preheader on.
+            if latches.len() != 1 || h == f.entry {
                 continue;
             }
             let set = natural_loop(&preds, h, latches[0]);
-            if try_hoist_loop(f, h, &set, &preds, &defs) {
+            let frozen = frozen_across(f, h, &set, &doms);
+            if try_hoist_loop(f, h, &set, &preds, &defs, transparent, &frozen) {
                 applied = true;
                 break;
             }
@@ -136,113 +190,139 @@ fn hoist_in_func(f: &mut Func) {
     }
 }
 
-fn successors(t: &Term) -> Vec<BlockId> {
-    match t {
-        Term::Jump { to, .. } => vec![*to],
-        Term::Brif { then, els, .. } => vec![*then, *els],
-        Term::Ret { .. } => vec![],
-    }
-}
-
-fn predecessors(f: &Func) -> HashMap<BlockId, Vec<BlockId>> {
-    let mut m: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
-    for b in &f.blocks {
-        for t in successors(&b.term) {
-            m.entry(t).or_default().push(b.id);
-        }
-    }
-    m
-}
-
-/// Every block that can reach `latch` without going through `header` --
-/// the standard natural-loop definition for a single back edge
-/// `latch -> header` -- plus `header` and `latch` themselves.
-fn natural_loop(
-    preds: &HashMap<BlockId, Vec<BlockId>>,
-    header: BlockId,
-    latch: BlockId,
-) -> HashSet<BlockId> {
-    let mut set = HashSet::new();
-    set.insert(header);
-    set.insert(latch);
-    let mut stack = vec![latch];
-    while let Some(n) = stack.pop() {
-        if n == header {
-            continue;
-        }
-        if let Some(ps) = preds.get(&n) {
-            for &p in ps {
-                if set.insert(p) {
-                    stack.push(p);
-                }
-            }
-        }
-    }
-    set
-}
-
-/// The block that defines every `Value` in `f`: an instruction's result, or
-/// a block parameter. A function parameter lives on the entry block's
-/// parameter list, so it falls out of the same map with no special case.
-fn def_blocks(f: &Func) -> HashMap<Value, BlockId> {
-    let mut m = HashMap::new();
-    for b in &f.blocks {
-        for &p in &b.params {
-            m.insert(p, b.id);
-        }
-        for i in &b.insts {
-            for d in inst_dsts(i) {
-                m.insert(d, b.id);
-            }
-        }
-    }
-    m
-}
-
-fn inst_dsts(i: &Inst) -> Vec<Value> {
-    use Inst::*;
-    match i {
-        IConst { dst, .. }
-        | FConst { dst, .. }
-        | BConst { dst, .. }
-        | SConst { dst, .. }
-        | KConst { dst, .. }
-        | Arith { dst, .. }
-        | ICmp { dst, .. }
-        | Not { dst, .. }
-        | BitCount { dst, .. }
-        | Alloc { dst, .. }
-        | EnumPack { dst, .. }
-        | EnumTag { dst, .. }
-        | EnumPayload { dst, .. }
-        | EnumClone { dst, .. }
-        | LoadField { dst, .. } => vec![*dst],
-        Call { dst, .. } | CallIface { dst, .. } => dst.iter().copied().collect(),
-        ParseInto { ok, dst, .. } => vec![*ok, *dst],
-        EnumTake { .. }
-        | StoreField { .. }
-        | Spawn { .. }
-        | RcInc { .. }
-        | RcDec { .. }
-        | Site { .. } => {
-            vec![]
-        }
-    }
-}
-
 /// Whether this instruction's effect on some OTHER object might not be
 /// nothing -- specifically, whether it could reallocate or replace an
-/// `Array`/`List`/`bytes`' storage in a way this pass has not accounted for.
-/// `true` disqualifies the whole loop it is found in.
-fn is_opaque(i: &Inst) -> bool {
+/// `Array`/`List`/`bytes`' storage, or write a field, in a way the loop
+/// passes have not accounted for. `true` disqualifies the whole loop it is
+/// found in, for everything but a `str` and a frozen object.
+pub fn is_opaque(i: &Inst, transparent: &HashSet<String>) -> bool {
     match i {
         Inst::CallIface { .. }
         | Inst::Spawn { .. }
         | Inst::RcDec { .. }
         | Inst::ParseInto { .. } => true,
-        Inst::Call { func, .. } => !SAFE_CALLS.contains(&func.as_str()),
+        Inst::Call { func, .. } => {
+            !SAFE_CALLS.contains(&func.as_str()) && !transparent.contains(func)
+        }
         _ => false,
     }
+}
+
+/// The objects that are frozen for the whole of the loop `set` headed by
+/// `header`, so that no call it makes can change them (perf-board item 2,
+/// docs/const-decision.md): a module constant (`KConst`, immortal), a
+/// `const` local (`rt_snapshot`'s result, frozen for good), a `const`
+/// parameter (frozen for at least the call), and an object a `const` block
+/// froze, when the block's `rt_freeze_enter` dominates the loop and no path
+/// from it to the loop passes its `rt_freeze_leave`. A loop that itself
+/// enters or leaves a `const` block gets no block roots at all: that is the
+/// barrier const-decision.md "Interaction with check hoisting" asks for.
+///
+/// Every freeze is deep, so whatever a `Ref` field or a `List` element of a
+/// frozen object holds is frozen as long as the object is; those join the
+/// set too.
+pub fn frozen_across(
+    f: &Func,
+    header: BlockId,
+    set: &HashSet<BlockId>,
+    doms: &Doms,
+) -> HashSet<Value> {
+    let mut frozen: HashSet<Value> = f.frozen_params.iter().copied().collect();
+    let crosses_block = f.blocks.iter().any(|b| {
+        set.contains(&b.id)
+            && b.insts.iter().any(|i| {
+                matches!(i, Inst::Call { func, .. }
+                    if func == "rt_freeze_enter" || func == "rt_freeze_leave")
+            })
+    });
+    for b in &f.blocks {
+        for (k, i) in b.insts.iter().enumerate() {
+            match i {
+                Inst::KConst { dst, .. } => {
+                    frozen.insert(*dst);
+                }
+                Inst::Call {
+                    dst: Some(d), func, ..
+                } if func == "rt_snapshot" => {
+                    frozen.insert(*d);
+                }
+                Inst::Call {
+                    dst: Some(took),
+                    func,
+                    args,
+                } if func == "rt_freeze_enter"
+                    && !crosses_block
+                    && !set.contains(&b.id)
+                    && doms.dominates(b.id, header)
+                    && region_reaches(f, b.id, k, *took, header) =>
+                {
+                    frozen.insert(args[0]);
+                }
+                _ => {}
+            }
+        }
+    }
+    // Close over what a frozen object holds.
+    loop {
+        let before = frozen.len();
+        for b in &f.blocks {
+            for i in &b.insts {
+                match i {
+                    Inst::LoadField { dst, obj, .. }
+                        if frozen.contains(obj) && f.ty_of(*dst) == IrTy::Ref =>
+                    {
+                        frozen.insert(*dst);
+                    }
+                    Inst::Call {
+                        dst: Some(d),
+                        func,
+                        args,
+                    } if func == "rt_index_get"
+                        && frozen.contains(&args[0])
+                        && f.ty_of(*d) == IrTy::Ref =>
+                    {
+                        frozen.insert(*d);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if frozen.len() == before {
+            return frozen;
+        }
+    }
+}
+
+/// Whether `header` is reached from instruction `k` of block `from` (an
+/// `rt_freeze_enter` whose result is `took`) only along paths that do not
+/// pass the `rt_freeze_leave(took)` closing it. `from` dominates `header`,
+/// so every path to it starts at the enter.
+fn region_reaches(f: &Func, from: BlockId, k: usize, took: Value, header: BlockId) -> bool {
+    let leaves = |b: &Block, skip: usize| {
+        b.insts.iter().skip(skip).any(|i| {
+            matches!(i, Inst::Call { func, args, .. } if func == "rt_freeze_leave" && args.first() == Some(&took))
+        })
+    };
+    if leaves(&f.blocks[from.0 as usize], k + 1) {
+        return false;
+    }
+    let mut seen: HashSet<BlockId> = HashSet::new();
+    let mut stack: Vec<BlockId> = successors(&f.blocks[from.0 as usize].term);
+    let mut found = false;
+    while let Some(b) = stack.pop() {
+        if !seen.insert(b) {
+            continue;
+        }
+        if b == header {
+            found = true;
+            continue;
+        }
+        if b == from || leaves(&f.blocks[b.0 as usize], 0) {
+            continue;
+        }
+        stack.extend(successors(&f.blocks[b.0 as usize].term));
+    }
+    found
 }
 
 fn try_hoist_loop(
@@ -251,6 +331,8 @@ fn try_hoist_loop(
     set: &HashSet<BlockId>,
     preds: &HashMap<BlockId, Vec<BlockId>>,
     defs: &HashMap<Value, BlockId>,
+    transparent: &HashSet<String>,
+    frozen: &HashSet<Value>,
 ) -> bool {
     // An opaque instruction leaves the loop's `str`s alone: a `str` never
     // changes, whatever runs, so its pointer and length stay right across
@@ -258,14 +340,32 @@ fn try_hoist_loop(
     let opaque = f
         .blocks
         .iter()
-        .any(|b| set.contains(&b.id) && b.insts.iter().any(is_opaque));
+        .any(|b| set.contains(&b.id) && b.insts.iter().any(|i| is_opaque(i, transparent)));
+    // A frozen object cannot change either, whatever runs, for as long as
+    // the freeze lasts -- and `frozen_across` only names objects frozen for
+    // the whole loop.
+    let steady = |o: Value| !opaque || frozen.contains(&o);
 
     // Loop-invariant: this IR is SSA, so a `Value` is written exactly once,
     // ever. If that one write is outside the loop (or it is a function
     // parameter, which lives on the entry block and is never "inside" a
     // loop unless the whole function is one), the value cannot change
     // between iterations, full stop -- no aliasing question to ask.
-    let invariant = |o: Value| defs.get(&o).is_none_or(|bl| !set.contains(bl));
+    //
+    // A module constant is read with a `KConst` where it is used, which can
+    // be inside the loop: a fresh `Value` every iteration, but always the
+    // same immortal static object, so it counts as invariant too, and the
+    // preheader reads its own `KConst` of it.
+    let mut kin: HashMap<Value, u32> = HashMap::new();
+    for b in f.blocks.iter().filter(|b| set.contains(&b.id)) {
+        for i in &b.insts {
+            if let Inst::KConst { dst, idx } = i {
+                kin.insert(*dst, *idx);
+            }
+        }
+    }
+    let invariant =
+        |o: Value| kin.contains_key(&o) || defs.get(&o).is_none_or(|bl| !set.contains(bl));
 
     let mut seq: Vec<Value> = Vec::new();
     let mut bytes: Vec<Value> = Vec::new();
@@ -280,12 +380,12 @@ fn try_hoist_loop(
             };
             match func.as_str() {
                 "rt_index_get" | "rt_index_set"
-                    if !opaque && invariant(args[0]) && !seq.contains(&args[0]) =>
+                    if steady(args[0]) && invariant(args[0]) && !seq.contains(&args[0]) =>
                 {
                     seq.push(args[0]);
                 }
                 "rt_bytes_get" | "rt_bytes_set"
-                    if !opaque && invariant(args[0]) && !bytes.contains(&args[0]) =>
+                    if steady(args[0]) && invariant(args[0]) && !bytes.contains(&args[0]) =>
                 {
                     bytes.push(args[0]);
                 }
@@ -320,37 +420,39 @@ fn try_hoist_loop(
     let mut ph_insts = Vec::new();
     let mut seq_map: HashMap<Value, (Value, Value)> = HashMap::new();
     for &o in &seq {
+        let src = ph_object(f, &mut ph_insts, &kin, o);
         let ptr = Value(f.types.len() as u32);
         f.types.push(IrTy::I64);
         ph_insts.push(Inst::Call {
             dst: Some(ptr),
             func: "rt_seq_data_addr".to_string(),
-            args: vec![o],
+            args: vec![src],
         });
         let len = Value(f.types.len() as u32);
         f.types.push(IrTy::I64);
         ph_insts.push(Inst::Call {
             dst: Some(len),
             func: "rt_len_of".to_string(),
-            args: vec![o],
+            args: vec![src],
         });
         seq_map.insert(o, (ptr, len));
     }
     let mut bytes_map: HashMap<Value, (Value, Value)> = HashMap::new();
     for &o in &bytes {
+        let src = ph_object(f, &mut ph_insts, &kin, o);
         let ptr = Value(f.types.len() as u32);
         f.types.push(IrTy::I64);
         ph_insts.push(Inst::Call {
             dst: Some(ptr),
             func: "rt_bytes_data_addr".to_string(),
-            args: vec![o],
+            args: vec![src],
         });
         let len = Value(f.types.len() as u32);
         f.types.push(IrTy::I64);
         ph_insts.push(Inst::Call {
             dst: Some(len),
             func: "rt_bytes_len".to_string(),
-            args: vec![o],
+            args: vec![src],
         });
         bytes_map.insert(o, (ptr, len));
     }
@@ -449,17 +551,15 @@ fn try_hoist_loop(
     true
 }
 
-fn redirect(t: &mut Term, from: BlockId, to: BlockId) {
-    match t {
-        Term::Jump { to: tgt, .. } if *tgt == from => *tgt = to,
-        Term::Brif { then, els, .. } => {
-            if *then == from {
-                *then = to;
-            }
-            if *els == from {
-                *els = to;
-            }
+/// The object the preheader reads `o`'s metadata from: `o` itself, or for
+/// a module constant read inside the loop, a `KConst` of the same static.
+fn ph_object(f: &mut Func, ph: &mut Vec<Inst>, kin: &HashMap<Value, u32>, o: Value) -> Value {
+    match kin.get(&o) {
+        Some(&idx) => {
+            let v = crate::middle::loops::new_value(f, IrTy::Ref);
+            ph.push(Inst::KConst { dst: v, idx });
+            v
         }
-        _ => {}
+        None => o,
     }
 }

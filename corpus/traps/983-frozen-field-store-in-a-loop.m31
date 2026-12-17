@@ -1,0 +1,25 @@
+// The loop keeps `s.at` in a register, but each store's frozen check stays
+// where the store was: the first store into a frozen object still traps.
+type Scan {
+    str text;
+    int at = 0;
+}
+
+void skip_spaces(Scan s) {
+    while (s.at < s.text.size()) {
+        if (s.text.byte_at(s.at) != ' ') {
+            return;
+        }
+        s.at = s.at + 1;
+    }
+}
+
+void frozen_scan() {
+    Scan c = Scan("  x");
+    const c {
+        skip_spaces(c);
+    }
+    print(c.at);
+}
+
+frozen_scan();

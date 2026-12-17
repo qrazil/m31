@@ -1,0 +1,56 @@
+// A frozen List cannot change, whatever a call does, so src/middle/hoist.rs
+// reads its data pointer and length once even in a loop that calls out:
+// a module constant, a `const` local, a `const` parameter, and a `const`
+// block around the loop.
+const List<int> TABLE = [3, 1, 4, 1, 5, 9, 2, 6];
+
+// Allocates, so the loop passes cannot see that it leaves the List alone.
+int bump(int x) {
+    List<int> scratch = [x];
+    return scratch[0] + 1;
+}
+
+int weigh(const List<int> xs) {
+    int total = 0;
+    for (int i in 0 .. xs.size()) {
+        total = bump(total) + xs[i];
+    }
+    return total;
+}
+
+int from_table() {
+    int total = 0;
+    for (int i in 0 .. 8) {
+        total = bump(total) + TABLE[i];
+    }
+    return total;
+}
+
+print(from_table());
+const List<int> frozen = [1, 2, 3];
+print(weigh(frozen));
+int t = 0;
+for (int i in 0 .. frozen.size()) {
+    t = bump(t) + frozen[i];
+}
+print(t);
+
+int around(List<int> buf) {
+    int u = 0;
+    const buf {
+        for (int i in 0 .. buf.size()) {
+            u = bump(u) + buf[i];
+        }
+    }
+    return u;
+}
+
+List<int> buf = [10, 20, 30];
+print(around(buf));
+// Mutable again after the block, and the next loop sees the new length.
+buf.push(40);
+int w = 0;
+for (int i in 0 .. buf.size()) {
+    w = bump(w) + buf[i];
+}
+print(w);

@@ -2,5 +2,9 @@
 
 pub mod hoist;
 pub mod ir;
+pub mod loops;
 pub mod lower;
 pub mod mono;
+pub mod promote;
+pub mod prove;
+pub mod unswitch;

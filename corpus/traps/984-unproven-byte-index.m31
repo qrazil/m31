@@ -1,0 +1,13 @@
+// `<=` is not `<`: the last read is one past the end, nothing proves it in
+// range, and it traps as before.
+int sum_bytes(str s) {
+    int total = 0;
+    int i = 0;
+    while (i <= s.size()) {
+        total = total + s.byte_at(i);
+        i = i + 1;
+    }
+    return total;
+}
+
+print(sum_bytes("abc"));

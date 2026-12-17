@@ -58,7 +58,7 @@ impl fmt::Display for BlockId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cmp {
     Eq,
     Ne,
@@ -590,6 +590,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_str_eq",
         "rt_str_byte_at",
         "rt_str_byte_at_ptr",
+        "rt_str_byte_at_raw",
         "rt_str_data_addr",
         "rt_str_find",
         "rt_str_starts_with",
@@ -635,6 +636,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         // ints pushed into a List or bytes written into a buffer the
         // caller made -- never an object of their own.
         "rt_check_mutable",
+        "rt_is_mutable",
         "rt_i2f",
         "rt_f2i",
         "rt_open",
@@ -760,6 +762,12 @@ pub struct Func {
     /// Type of every value the function defines, indexed by `Value.0`.
     pub types: Vec<IrTy>,
     pub entry: BlockId,
+    /// The parameters declared `const`: each argument is frozen for at
+    /// least the call (docs/const-decision.md, "`const` parameters, as
+    /// implemented"), so nothing the callee runs can change it, and the loop
+    /// passes may read its metadata once across any call
+    /// (src/middle/hoist.rs).
+    pub frozen_params: Vec<Value>,
 }
 
 impl Func {
