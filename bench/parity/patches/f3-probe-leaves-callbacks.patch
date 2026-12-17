@@ -1,0 +1,372 @@
+diff --git a/runtime/greenthread.h b/runtime/greenthread.h
+index 4ff1cc3..b7054c6 100644
+--- a/runtime/greenthread.h
++++ b/runtime/greenthread.h
+@@ -185,6 +185,21 @@ void *__tsan_get_current_fiber(void);
+ #define RT_STACK_SIZE  ((size_t)1024 * 1024)           /* 1 MiB per stack, if LANG_STACK_SIZE is unset */
+ #define RT_SLAB_STACKS 1024                           /* stacks per slab */
+ 
++/* The guard zone: the bottom RT_STACK_GUARD bytes of every green-thread
++ * stack, which no probe lets m31 code reach. The scheduler sets a running
++ * thread's rt_stack_limit (rt.h) to base + RT_STACK_GUARD, not to base, so a
++ * probe that passes promises at least this much room below the probing
++ * frame. That room is what unprobed code runs in: every runtime helper an
++ * m31 function calls (rt_trap and the probe's own slow path among them),
++ * and the probe leaves src/middle/probe.rs lets skip the probe entirely.
++ * The invariant, stated in rt.h beside rt_stack_check, is
++ *     leaf frame bound + runtime helper margin < RT_STACK_GUARD.
++ * Stacks are contiguous in a slab with no guard page between them, so
++ * without this zone a helper called right above the limit would write into
++ * the neighbouring stack. A LANG_STACK_SIZE at or below this size leaves no
++ * usable stack: the first probe traps "stack overflow". */
++#define RT_STACK_GUARD ((size_t)32 * 1024)
++
+ /* The resolved stack size for this process: `LANG_STACK_SIZE` if it names a
+  * valid positive integer of bytes, RT_STACK_SIZE otherwise -- read and
+  * cached ONCE, via `pthread_once` (the same idiom rt.c's own
+diff --git a/runtime/rt.h b/runtime/rt.h
+index 31a7b22..5ead27c 100644
+--- a/runtime/rt.h
++++ b/runtime/rt.h
+@@ -955,8 +955,10 @@ void rt_check_unique(Obj *o);
+  * `rt_stack_limit` holds the lowest valid address of the stack belonging to
+  * whichever green thread is currently running on THIS carrier OS thread --
+  * thread-local because one OS thread runs one green thread's code at a
+- * time. src/back/emit_c/mod.rs (emit_func) opens every emitted function with a call
+- * to `rt_stack_check()`, below.
++ * time -- plus the guard zone: the scheduler sets it to the stack's base +
++ * RT_STACK_GUARD (runtime/greenthread.h). src/back/emit_c/func.rs
++ * (emit_func) opens every emitted function with a call to
++ * `rt_stack_check()`, below, except a probe leaf (see the invariant there).
+  *
+  * THAT CALL MUST STAY A REAL, OUT-OF-LINE CALL -- not the inlined
+  * `{ int local; if (&local < rt_stack_limit) ... }` text this probe used to
+@@ -1017,8 +1019,29 @@ extern _Thread_local uintptr_t rt_stack_limit;
+  * probe's own call site in emit_c.rs ever needing to change again. */
+ #define RT_STACK_LIMIT_POISON (~(uintptr_t)0)
+ 
+-/* The probe itself -- src/back/emit_c/mod.rs calls this at the top of every emitted
+- * function. `__attribute__((noinline))` is load-bearing, not defensive
++/* The probe itself -- src/back/emit_c/func.rs calls this at the top of every
++ * emitted function except a probe leaf.
++ *
++ * PROBE-LEAF INVARIANT (src/middle/probe.rs):
++ *     leaf frame bound + runtime helper margin < RT_STACK_GUARD
++ * A probe leaf calls no m31 function, cannot park, and declares at most
++ * LEAF_FRAME_MAX (512) bytes of C locals; it skips this call. It is
++ * entered from a probed function, or from a runtime helper such a function
++ * or leaf called, whose passing probe promised
++ * RT_STACK_GUARD (32 KiB, greenthread.h) of room below it. The leaf's own
++ * frame (a small multiple of 512 bytes even at -O0) and every runtime helper
++ * it or any probed function calls (rt_trap, malloc, snprintf: a few KiB)
++ * must fit in that room together. Raising LEAF_FRAME_MAX, or letting a leaf
++ * call a helper with deep or unbounded stack use, needs this guard raised to
++ * match.
++ * Recursion can also run through the runtime: rt_sort_obj and the map
++ * probes call TypeInfo cmp/hash/eq, rc_dec can run a destructor. So a
++ * function the runtime enters through a pointer (vtable entry, lambda body,
++ * destructor, cmp/hash/eq, spawn target) is a probe leaf only if it reaches
++ * no runtime code at all (probe.rs, `is_pure`). Every cycle of calls then
++ * holds a probed frame, and the deepest unprobed run below a passing probe
++ * is leaf -> runtime helper -> callback leaf -> rt_trap.
++ * `__attribute__((noinline))` is load-bearing, not defensive
+  * styling: see rt_stack_limit's own comment above for exactly which bug
+  * re-inlining this reintroduces. `-flto` is already off project-wide, so
+  * cross-TU inlining could not happen anyway; the attribute documents the
+diff --git a/runtime/scheduler.c b/runtime/scheduler.c
+index 305b349..73cdddd 100644
+--- a/runtime/scheduler.c
++++ b/runtime/scheduler.c
+@@ -1258,7 +1258,8 @@ static void carrier_dispatch(rt_carrier_t *c, rt_green_t *g) {
+      * identity back to tls_carrier_tsan_fiber first. */
+     __tsan_switch_to_fiber(g->stack.tsan_fiber, 0);
+ #endif
+-    rt_fiber_switch(&loop_ctx, &g->ctx, (uintptr_t)g->stack.base);
++    rt_fiber_switch(&loop_ctx, &g->ctx,
++                    (uintptr_t)g->stack.base + RT_STACK_GUARD);
+ 
+     /* Released the instant this carrier is provably done directly driving
+      * g's context for this dispatch episode -- before anything below could
+diff --git a/runtime/tests/greenthread_test.sh b/runtime/tests/greenthread_test.sh
+index f7d4479..904bb9f 100755
+--- a/runtime/tests/greenthread_test.sh
++++ b/runtime/tests/greenthread_test.sh
+@@ -138,14 +138,20 @@ fi
+ # found and fixed (rt_stack_limit's own comment in rt.h has the account).
+ LANGC="./target/debug/$LANG_BIN"
+ if [ -x "$LANGC" ]; then
+-    printf 'int f() { return 1; }\n' >"$WORK/probe_fn.$LANG_EXT"
++    # `g` is a probe leaf (src/middle/probe.rs: calls nothing, cannot park,
++    # small frame) and must have no probe; `f` calls `g` and must keep it.
++    printf 'int g() { return 1; }\nint f() { return g() + 1; }\nprint(f());\n' \
++        >"$WORK/probe_fn.$LANG_EXT"
+     if "$LANGC" -emit-c "$WORK/probe_fn.$LANG_EXT" --out "$WORK/probe_fn.c" 2>"$WORK/m31c.err"; then
+-        if grep -qF 'rt_stack_check();' \
+-                "$WORK/probe_fn.c"; then
+-            note "emit_c.rs probe text" "ok (exact text found in emitted C)"
++        # The body of one emitted function: from its definition line (the
++        # one ending in `{`) to the closing `}` in column 0.
++        body_of() { awk -v fn="$1" '$0 ~ fn"\\(" && /\{$/ { on = 1 } on { print } on && /^}/ { exit }' "$WORK/probe_fn.c"; }
++        if body_of '____f' | grep -qF 'rt_stack_check();' \
++                && ! body_of '____g' | grep -qF 'rt_stack_check'; then
++            note "emit_c.rs probe text" "ok (probe in the caller, none in the leaf)"
+         else
+             note "emit_c.rs probe text" FAILED
+-            echo "    expected probe text not found verbatim in emitted C"
++            echo "    expected rt_stack_check(); in f and no probe in the leaf g"
+             fail=1
+         fi
+         # And it must still build warning-free, exactly like every other
+diff --git a/src/back/emit_c/func.rs b/src/back/emit_c/func.rs
+index 8c49d76..e0ecdfe 100644
+--- a/src/back/emit_c/func.rs
++++ b/src/back/emit_c/func.rs
+@@ -104,6 +104,7 @@ pub(super) fn emit_spawn_trampolines(o: &mut String, m: &Module) {
+ }
+ 
+ pub(super) fn emit_functions(o: &mut String, m: &Module, sites: &heapwatch::Sites) {
++    let leaves = crate::middle::probe::probe_leaves(m);
+     for f in &m.funcs {
+         emit_func(
+             o,
+@@ -114,6 +115,7 @@ pub(super) fn emit_functions(o: &mut String, m: &Module, sites: &heapwatch::Site
+                 natives: &m.natives,
+             },
+             sites,
++            !leaves.contains(&f.name),
+         );
+         o.push('\n');
+     }
+@@ -125,6 +127,7 @@ pub(super) fn emit_func(
+     types: &[TypeDef],
+     ffi: &Ffi,
+     sites: &heapwatch::Sites,
++    probe: bool,
+ ) {
+     // Blocks are emitted in order and control falls into the first one, so
+     // the entry block must be first or the function starts in the wrong place.
+@@ -146,13 +149,15 @@ pub(super) fn emit_func(
+     // rt.h for the full account. `rt_stack_check` (runtime/rt.h/.c) is
+     // `noinline` specifically so every call site gets its own fresh read.
+     //
+-    // Always correct, always emitted -- Phase 1 deliberately skips the
+-    // "primitives/leaf functions don't need it" optimisation the design
+-    // allows, to get the simple version right first. rt_stack_limit is 0 on
+-    // any thread that has never run a green thread (runtime/rt.c), and an
+-    // address is never 0, so this is a dead compare-and-branch for every
+-    // program until something starts switching into green threads.
+-    writeln!(o, "    rt_stack_check();").unwrap();
++    // Emitted in every function except a probe leaf (src/middle/probe.rs):
++    // one that calls no function of the program, cannot park, and has a
++    // frame small enough to fit in the guard zone that a passing probe in
++    // its caller already promised (RT_STACK_GUARD, runtime/greenthread.h;
++    // the invariant is stated beside rt_stack_check in rt.h). The probe is
++    // never inlined, leaf or not.
++    if probe {
++        writeln!(o, "    rt_stack_check();").unwrap();
++    }
+ 
+     // A block parameter is allowed to be dead: a merge point carries every
+     // variable the arms disagree about, and nothing is obliged to read them
+diff --git a/src/middle/mod.rs b/src/middle/mod.rs
+index d9d5b5c..5a344d7 100644
+--- a/src/middle/mod.rs
++++ b/src/middle/mod.rs
+@@ -4,3 +4,4 @@ pub mod hoist;
+ pub mod ir;
+ pub mod lower;
+ pub mod mono;
++pub mod probe;
+diff --git a/src/middle/probe.rs b/src/middle/probe.rs
+new file mode 100644
+index 0000000..7905dc2
+--- /dev/null
++++ b/src/middle/probe.rs
+@@ -0,0 +1,187 @@
++//! Which emitted functions may skip the stack probe (`rt_stack_check`).
++//!
++//! Every emitted function used to open with a call to `rt_stack_check`
++//! (runtime/rt.h). On call-heavy code that call is the largest single cost
++//! against C (docs/c-parity.md, the `nostackcheck` ablation): a `rotr` helper
++//! that is three instructions of work pays a whole out-of-line call to check
++//! a stack it cannot overflow.
++//!
++//! A function may skip the probe when it is a **probe leaf**:
++//!
++//!   - it calls no function of the program: no direct `Call` to an m31
++//!     function, no `CallIface`, no `Spawn`. Runtime helpers are allowed,
++//!     because their stack use is the same whether the caller probed or not
++//!     and is already covered by the guard zone (below);
++//!   - it cannot park: no call to a `prim` (every `prim` may block or wait on
++//!     I/O), no `prim "c"` native, and none of the runtime functions in
++//!     `PARKS`, which wait on a channel, a file descriptor or a process;
++//!   - its own frame is small: the C locals the emitter declares for it (one
++//!     per IR value, at its C size) add up to at most `LEAF_FRAME_MAX` bytes;
++//!   - if the runtime can enter it through a pointer (a **callback target**:
++//!     a vtable entry, which includes every lambda body, a destructor, a
++//!     TypeInfo `cmp`/`hash`/`eq`, or a `Spawn` target), it reaches no
++//!     runtime code at all: every instruction is in `PURE`. No call of any
++//!     kind, and no `RcDec`/`StoreField`, which can run a destructor.
++//!
++//! The last rule closes recursion through the runtime. `rt_sort_obj`, the
++//! map and set probes and `rc_dec` call back into program code (TypeInfo
++//! `cmp`/`hash`/`eq`, a drop function running a destructor). Without it,
++//! `int Item.cmp(Item o) { sub.sort(); ... }` calls no program function, so
++//! it would be a leaf, and cmp -> rt_sort_obj -> cmp recursion would have no
++//! probe anywhere on the cycle: it ran 2M deep, past the 1 MiB green stack
++//! into the neighbouring slab stacks, with no trap
++//! (corpus/traps/984-stack-overflow-through-cmp-callback). A cycle with no
++//! probe must leave every leaf on it through the runtime and come back
++//! through a callback target; a callback target that is a leaf reaches no
++//! runtime code, so no such cycle exists, and the deepest unprobed chain is
++//! probed frame -> leaf -> runtime helper -> callback leaf -> `rt_trap`.
++//!
++//! Why that is safe. `rt_stack_limit` is not the bottom of the stack: the
++//! scheduler sets it `RT_STACK_GUARD` bytes above it (runtime/greenthread.h),
++//! and a probe that passes therefore promises that much room below the
++//! probing frame. A probe leaf is entered from a probed function, or from a
++//! runtime helper below one (the chain above), so it runs inside that room:
++//! its own frame (at most `LEAF_FRAME_MAX` bytes of locals, a small multiple
++//! of that even unoptimised) plus whatever runtime helper it calls.
++//! The invariant, stated in rt.h beside `rt_stack_check`, is
++//! `leaf frame bound + runtime helper margin < RT_STACK_GUARD`.
++//! Every cycle of calls, direct or through the runtime, holds a probed
++//! function, so deep recursion still traps cleanly.
++//!
++//! The probe itself is untouched everywhere else: still a real, `noinline`,
++//! out-of-line call (rt.h explains the clang TLS-caching bug that inlining it
++//! reintroduces).
++
++use crate::middle::ir::{Func, Inst, IrTy, Module, TypeDef};
++use std::collections::{BTreeSet, HashSet};
++
++/// The most bytes of declared C locals a probe leaf may have. Small against
++/// `RT_STACK_GUARD` (runtime/greenthread.h) on purpose: an unoptimised build
++/// gives every local its own slot and adds temporaries, so the real frame is
++/// some multiple of this, and the rest of the guard is the runtime helpers'.
++pub const LEAF_FRAME_MAX: u64 = 512;
++
++/// Runtime functions that can park the calling green thread (a channel, a
++/// file descriptor, a child process) or end it. A function that calls one
++/// keeps its probe. Every `prim` target is excluded separately.
++const PARKS: &[&str] = &[
++    "rt_chan_send",
++    "rt_chan_recv",
++    "rt_chan_close",
++    "rt_wait_io",
++    "rt_wait_io_timeout",
++    "rt_proc_wait",
++    "rt_poll",
++    "rt_exit",
++];
++
++/// The names of every function that may skip the probe.
++pub fn probe_leaves(m: &Module) -> BTreeSet<String> {
++    let program: HashSet<&str> = m.funcs.iter().map(|f| f.name.as_str()).collect();
++    let callbacks = callback_targets(m);
++    m.funcs
++        .iter()
++        .filter(|f| {
++            is_probe_leaf(f, m, &program)
++                && (!callbacks.contains(f.name.as_str()) || is_pure(f))
++        })
++        .map(|f| f.name.clone())
++        .collect()
++}
++
++/// Every function the runtime can enter through a pointer rather than a
++/// direct call from the program: vtable entries (interface methods and
++/// lambda bodies), destructors, the reserved `cmp`/`hash`/`eq` methods a
++/// TypeInfo carries, and spawn targets. The emitted C reaches the program
++/// from the runtime in no other way (src/back/emit_c/mod.rs, "nothing
++/// outside it names an `fn_*`").
++pub fn callback_targets(m: &Module) -> HashSet<&str> {
++    let mut out: HashSet<&str> = HashSet::new();
++    for t in &m.types {
++        out.extend(t.vtable.iter().flatten().map(String::as_str));
++        for s in [&t.destructor, &t.cmp, &t.hash, &t.eq].into_iter().flatten() {
++            out.insert(s.as_str());
++        }
++    }
++    for f in &m.funcs {
++        for i in f.blocks.iter().flat_map(|b| &b.insts) {
++            if let Inst::Spawn { func, .. } = i {
++                out.insert(func.as_str());
++            }
++        }
++    }
++    out
++}
++
++/// Whether `f` can reach no runtime code that may call back into the
++/// program. An allowlist: a new instruction kind is impure until someone
++/// shows otherwise. `Arith` may call `rt_trap`, which never returns.
++/// `RcInc` only counts up; `RcDec` and `StoreField` (which releases the old
++/// value) can free an object and so run its destructor.
++fn is_pure(f: &Func) -> bool {
++    f.blocks.iter().flat_map(|b| &b.insts).all(|i| {
++        matches!(
++            i,
++            Inst::IConst { .. }
++                | Inst::FConst { .. }
++                | Inst::BConst { .. }
++                | Inst::SConst { .. }
++                | Inst::KConst { .. }
++                | Inst::Arith { .. }
++                | Inst::ICmp { .. }
++                | Inst::Not { .. }
++                | Inst::EnumTag { .. }
++                | Inst::EnumPayload { .. }
++                | Inst::LoadField { .. }
++                | Inst::RcInc { .. }
++                | Inst::Site { .. }
++        )
++    })
++}
++
++fn is_probe_leaf(f: &Func, m: &Module, program: &HashSet<&str>) -> bool {
++    let calls_ok = f.blocks.iter().flat_map(|b| &b.insts).all(|i| match i {
++        Inst::CallIface { .. } | Inst::Spawn { .. } => false,
++        Inst::Call { func, .. } => {
++            !program.contains(func.as_str())
++                && func.starts_with("rt_")
++                && !m.prim_targets.contains(func.as_str())
++                && !m.natives.contains_key(func.as_str())
++                && !PARKS.contains(&func.as_str())
++        }
++        _ => true,
++    });
++    calls_ok && frame_estimate(f, &m.types) <= LEAF_FRAME_MAX
++}
++
++/// The bytes of C locals the emitter declares for `f`: one per IR value.
++pub fn frame_estimate(f: &Func, types: &[TypeDef]) -> u64 {
++    f.types
++        .iter()
++        .fold(0u64, |acc, t| acc.saturating_add(c_size(*t, types, 0)))
++}
++
++/// An upper bound on the C size of a value of type `t`. A value enum is a
++/// tag and a union; summing every variant's payload over-counts the union,
++/// which only makes the estimate more conservative.
++fn c_size(t: IrTy, types: &[TypeDef], depth: u32) -> u64 {
++    match t {
++        IrTy::I64 | IrTy::F64 | IrTy::Ref => 8,
++        IrTy::I1 => 1,
++        IrTy::Val(i) => {
++            // Value enums cannot contain themselves; the depth cap only
++            // keeps a malformed module from recursing forever.
++            if depth > 16 {
++                return u64::MAX;
++            }
++            let payload: u64 = types[i as usize]
++                .variants
++                .iter()
++                .flat_map(|v| &v.payload)
++                .fold(0u64, |acc, p| {
++                    acc.saturating_add(c_size(*p, types, depth + 1))
++                });
++            payload.saturating_add(8)
++        }
++    }
++}
