@@ -1025,15 +1025,23 @@ extern _Thread_local uintptr_t rt_stack_limit;
  * PROBE-LEAF INVARIANT (src/middle/probe.rs):
  *     leaf frame bound + runtime helper margin < RT_STACK_GUARD
  * A probe leaf calls no m31 function, cannot park, and declares at most
- * LEAF_FRAME_MAX (512) bytes of C locals; it skips this call. It is only
- * ever entered from a probed function, whose passing probe promised
+ * LEAF_FRAME_MAX (512) bytes of C locals; it skips this call. It is
+ * entered from a probed function, or from a runtime helper such a function
+ * or leaf called, whose passing probe promised
  * RT_STACK_GUARD (32 KiB, greenthread.h) of room below it. The leaf's own
  * frame (a small multiple of 512 bytes even at -O0) and every runtime helper
  * it or any probed function calls (rt_trap, malloc, snprintf: a few KiB)
  * must fit in that room together. Raising LEAF_FRAME_MAX, or letting a leaf
  * call a helper with deep or unbounded stack use, needs this guard raised to
- * match. Recursion always passes through a function that calls something,
- * and every such function keeps its probe. `__attribute__((noinline))` is load-bearing, not defensive
+ * match.
+ * Recursion can also run through the runtime: rt_sort_obj and the map
+ * probes call TypeInfo cmp/hash/eq, rc_dec can run a destructor. So a
+ * function the runtime enters through a pointer (vtable entry, lambda body,
+ * destructor, cmp/hash/eq, spawn target) is a probe leaf only if it reaches
+ * no runtime code at all (probe.rs, `is_pure`). Every cycle of calls then
+ * holds a probed frame, and the deepest unprobed run below a passing probe
+ * is leaf -> runtime helper -> callback leaf -> rt_trap.
+ * `__attribute__((noinline))` is load-bearing, not defensive
  * styling: see rt_stack_limit's own comment above for exactly which bug
  * re-inlining this reintroduces. `-flto` is already off project-wide, so
  * cross-TU inlining could not happen anyway; the attribute documents the

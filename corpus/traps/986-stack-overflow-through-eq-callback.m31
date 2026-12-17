@@ -1,0 +1,43 @@
+// corpus/traps/984 through `eq`: every Key's map holds its child, and
+// Key.eq asks that map whether it holds a shared probe key with the same
+// hash. The map compares its stored child with the probe through the
+// child's eq, which asks the child's map, and so on. eq calls no program
+// function directly, only the runtime map probe, which calls eq again
+// through the TypeInfo. eq is a callback target, so it keeps its stack
+// probe (src/middle/probe.rs) and the overflow traps cleanly.
+
+type Key {
+    int k;
+    List<Key> kids;
+    Map<Key, int> m;
+}
+
+int Key.hash() {
+    return 7;
+}
+
+bool Key.eq(Key o) {
+    if (kids.size() > 1) {
+        if (m.contains(kids[1])) {
+            return true;
+        }
+    }
+    return k == o.k;
+}
+
+Key probe = Key(-1, [], {});
+Key root = Key(0, [], {});
+Key cur = root;
+int i = 0;
+while (i < 2000000) {
+    Key nxt = Key(i + 1, [], {});
+    cur.kids.push(nxt);
+    cur.kids.push(probe);
+    // Into an empty map: hashed, never compared, so building is flat.
+    cur.m.set(nxt, 0);
+    cur = nxt;
+    i = i + 1;
+}
+Map<Key, int> top = {};
+top.set(root, 0);
+print(top.contains(probe));

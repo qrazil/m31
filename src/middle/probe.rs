@@ -16,19 +16,37 @@
 //!     I/O), no `prim "c"` native, and none of the runtime functions in
 //!     `PARKS`, which wait on a channel, a file descriptor or a process;
 //!   - its own frame is small: the C locals the emitter declares for it (one
-//!     per IR value, at its C size) add up to at most `LEAF_FRAME_MAX` bytes.
+//!     per IR value, at its C size) add up to at most `LEAF_FRAME_MAX` bytes;
+//!   - if the runtime can enter it through a pointer (a **callback target**:
+//!     a vtable entry, which includes every lambda body, a destructor, a
+//!     TypeInfo `cmp`/`hash`/`eq`, or a `Spawn` target), it reaches no
+//!     runtime code at all: every instruction is in `PURE`. No call of any
+//!     kind, and no `RcDec`/`StoreField`, which can run a destructor.
+//!
+//! The last rule closes recursion through the runtime. `rt_sort_obj`, the
+//! map and set probes and `rc_dec` call back into program code (TypeInfo
+//! `cmp`/`hash`/`eq`, a drop function running a destructor). Without it,
+//! `int Item.cmp(Item o) { sub.sort(); ... }` calls no program function, so
+//! it would be a leaf, and cmp -> rt_sort_obj -> cmp recursion would have no
+//! probe anywhere on the cycle: it ran 2M deep, past the 1 MiB green stack
+//! into the neighbouring slab stacks, with no trap
+//! (corpus/traps/984-stack-overflow-through-cmp-callback). A cycle with no
+//! probe must leave every leaf on it through the runtime and come back
+//! through a callback target; a callback target that is a leaf reaches no
+//! runtime code, so no such cycle exists, and the deepest unprobed chain is
+//! probed frame -> leaf -> runtime helper -> callback leaf -> `rt_trap`.
 //!
 //! Why that is safe. `rt_stack_limit` is not the bottom of the stack: the
 //! scheduler sets it `RT_STACK_GUARD` bytes above it (runtime/greenthread.h),
 //! and a probe that passes therefore promises that much room below the
-//! probing frame. A probe leaf is entered only from a probed function (it
-//! calls nothing that could recurse back into itself), so it runs inside that
-//! room: its own frame (at most `LEAF_FRAME_MAX` bytes of locals, a small
-//! multiple of that even unoptimised) plus whatever runtime helper it calls.
+//! probing frame. A probe leaf is entered from a probed function, or from a
+//! runtime helper below one (the chain above), so it runs inside that room:
+//! its own frame (at most `LEAF_FRAME_MAX` bytes of locals, a small multiple
+//! of that even unoptimised) plus whatever runtime helper it calls.
 //! The invariant, stated in rt.h beside `rt_stack_check`, is
 //! `leaf frame bound + runtime helper margin < RT_STACK_GUARD`.
-//! Recursion always goes through a function that calls something, and every
-//! such function keeps its probe, so deep recursion still traps cleanly.
+//! Every cycle of calls, direct or through the runtime, holds a probed
+//! function, so deep recursion still traps cleanly.
 //!
 //! The probe itself is untouched everywhere else: still a real, `noinline`,
 //! out-of-line call (rt.h explains the clang TLS-caching bug that inlining it
@@ -60,11 +78,67 @@ const PARKS: &[&str] = &[
 /// The names of every function that may skip the probe.
 pub fn probe_leaves(m: &Module) -> BTreeSet<String> {
     let program: HashSet<&str> = m.funcs.iter().map(|f| f.name.as_str()).collect();
+    let callbacks = callback_targets(m);
     m.funcs
         .iter()
-        .filter(|f| is_probe_leaf(f, m, &program))
+        .filter(|f| {
+            is_probe_leaf(f, m, &program) && (!callbacks.contains(f.name.as_str()) || is_pure(f))
+        })
         .map(|f| f.name.clone())
         .collect()
+}
+
+/// Every function the runtime can enter through a pointer rather than a
+/// direct call from the program: vtable entries (interface methods and
+/// lambda bodies), destructors, the reserved `cmp`/`hash`/`eq` methods a
+/// TypeInfo carries, and spawn targets. The emitted C reaches the program
+/// from the runtime in no other way (src/back/emit_c/mod.rs, "nothing
+/// outside it names an `fn_*`").
+pub fn callback_targets(m: &Module) -> HashSet<&str> {
+    let mut out: HashSet<&str> = HashSet::new();
+    for t in &m.types {
+        out.extend(t.vtable.iter().flatten().map(String::as_str));
+        for s in [&t.destructor, &t.cmp, &t.hash, &t.eq]
+            .into_iter()
+            .flatten()
+        {
+            out.insert(s.as_str());
+        }
+    }
+    for f in &m.funcs {
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            if let Inst::Spawn { func, .. } = i {
+                out.insert(func.as_str());
+            }
+        }
+    }
+    out
+}
+
+/// Whether `f` can reach no runtime code that may call back into the
+/// program. An allowlist: a new instruction kind is impure until someone
+/// shows otherwise. `Arith` may call `rt_trap`, which never returns.
+/// `RcInc` only counts up; `RcDec` and `StoreField` (which releases the old
+/// value) can free an object and so run its destructor.
+fn is_pure(f: &Func) -> bool {
+    f.blocks.iter().flat_map(|b| &b.insts).all(|i| {
+        matches!(
+            i,
+            Inst::IConst { .. }
+                | Inst::FConst { .. }
+                | Inst::BConst { .. }
+                | Inst::SConst { .. }
+                | Inst::KConst { .. }
+                | Inst::Arith { .. }
+                | Inst::ICmp { .. }
+                | Inst::Not { .. }
+                | Inst::EnumTag { .. }
+                | Inst::EnumPayload { .. }
+                | Inst::LoadField { .. }
+                | Inst::RcInc { .. }
+                | Inst::Site { .. }
+        )
+    })
 }
 
 fn is_probe_leaf(f: &Func, m: &Module, program: &HashSet<&str>) -> bool {

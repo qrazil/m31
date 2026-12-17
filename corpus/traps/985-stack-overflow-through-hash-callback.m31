@@ -1,0 +1,42 @@
+// corpus/traps/984 through `hash` instead of `cmp`: Key.hash asks its own
+// map whether it holds its child, which hashes the child, whose hash asks
+// its map about its child, and so on. hash calls no program function
+// directly, only the runtime map probe, which calls hash again through the
+// TypeInfo. hash is a callback target, so it keeps its stack probe
+// (src/middle/probe.rs) and the overflow traps cleanly.
+
+type Key {
+    int k;
+    List<Key> kids;
+    Map<Key, int> m;
+}
+
+int Key.hash() {
+    if (kids.size() > 0) {
+        if (m.contains(kids[0])) {
+            return k + 1;
+        }
+    }
+    return k;
+}
+
+bool Key.eq(Key o) {
+    return k == o.k;
+}
+
+// Every map holds this one key, so a lookup is never answered by an empty
+// table before it hashes. Its hash is flat: it has no kids.
+Key filler = Key(-1, [], {});
+Key root = Key(0, [], {});
+Key cur = root;
+int i = 0;
+while (i < 2000000) {
+    Key nxt = Key(i + 1, [], {});
+    cur.kids.push(nxt);
+    cur.m.set(filler, 0);
+    cur = nxt;
+    i = i + 1;
+}
+Map<Key, int> top = {};
+top.set(filler, 0);
+print(top.contains(root));
