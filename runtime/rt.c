@@ -1852,6 +1852,12 @@ static bool utf8_valid(const uint8_t *p, int64_t n) {
     return true;
 }
 
+/* Aligned to 64 so the ASCII loop of utf8_valid, inlined here, sits at the
+ * same place in a cache line whatever code comes before it. At 32 bytes past
+ * a 64-byte boundary it measured 45% slower on the book list (118 against
+ * 172 us, same machine code; bench/json/results/jf1.md, "Fix round"), and
+ * any change earlier in the program could put it there. */
+__attribute__((aligned(64)))
 bool rt_bytes_utf8(Obj *o, Obj **out) {
     const Bytes *b = (const Bytes *)o;
     *out = NULL;
