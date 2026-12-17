@@ -55,6 +55,21 @@ call the compiler cannot see into. Two parts:
 Note the barrier this creates for the check-hoisting pass — see that record's
 "Interaction with check hoisting".
 
+**Status (JF2): the hoisting half is built** — src/middle/hoist.rs
+`frozen_across` treats a module constant, a `const` local, a `const`
+parameter and an object inside an enclosing `const` block as unchanged
+across any call, with a loop that enters or leaves a block as the barrier
+(docs/const-decision.md, "Hoisting across calls, as implemented"). The
+required-`const` gate is still not built. Three passes beside it came from
+the compiler audit (compiler_opt_audit.md items B and G):
+src/middle/promote.rs keeps a loop-carried scalar field in a register,
+src/middle/unswitch.rs runs a copy of a loop without its frozen checks when
+every checked object is mutable, and src/middle/prove.rs removes a `str`
+byte read's bounds check and a `+ 1`/`- 1` overflow check that the
+program's own comparisons prove. A function that only computes
+(`is_digit`) no longer counts as an opaque call for any of them
+(`transparent_funcs`). Numbers: "JF2 measurements" below.
+
 ## 3. Errors are an id — **language change**
 
 Recorded in `docs/errors-decision.md` §4. One 64-bit id, no payload, static
@@ -93,6 +108,56 @@ Largely subsumed by item 3 for errors specifically; kept because it applies
 to every enum, not only error enums.
 
 ---
+
+## JF2 measurements
+
+i7-8750H, core 2, gcc 14.2 -O2; A is 34af09d (JF1), B is the JF2 tree, both
+built by their own release m31c and runtime. Evidence and scripts:
+`.scratch/json/agents2/build-JF2/`.
+
+**The scan loop** (the audit's probe shape written in m31: a whitespace
+skip that keeps its position in an object field, over 16 MiB of spaces).
+Per byte: A 0.96 ns, B 0.76 ns with gcc's JCC-erratum padding
+(`-Wa,-mbranches-within-32B-boundaries`). Without the padding the same
+machine code measured anywhere from 0.70 to 1.10 ns depending on where the
+linker put the loop, and A 1.05-1.19: on this CPU a jump that crosses or
+ends on a 32-byte boundary leaves the uop cache, so placement decides.
+What the passes did to the loop: the field load, store and frozen check
+are gone from it (promote.rs, unswitch.rs) and so is the byte read's
+bounds check (prove.rs); gcc then drops the `+ 1`'s overflow check
+itself. Turning that `+ 1` into a wrapping add in the IR as well was
+measured and dropped: the loop's code was identical, and sha1 lost 11%
+to loop counters gcc could no longer treat as signed counters that never
+overflow (1.112x with it, 1.015x without, same build otherwise).
+
+**JSON** (bench/json/run.py, 7 reps, MB/s medians, A -> B): parse from str
+twitter 107 -> 112, citm 127 -> 136, catalog 121 -> 125, booklist 131 ->
+139, canada 37.4 -> 36.6 (ranges overlap; an earlier run had 37.5 -> 38.0).
+Parse from bytes +3% to +6% on the same four. Stringify unchanged (canada
+22.9 -> 22.5, the rest within 1%). Book-list stages (bench.m31
+--booklist, median us of 15 rounds): parse 1149 -> 1090, stringify 393 ->
+394, utf8 118 -> 117.
+
+**Programs** (11 interleaved runs, B/A of medians, outputs identical):
+
+| program | default build | with JCC padding |
+|---|---:|---:|
+| trees | 1.015 | 1.009 |
+| valenum-result | 1.008 | 1.002 |
+| valenum-option | 1.042 | 1.002 |
+| zlib | 0.997 | 1.012 |
+| sha1 | 0.990 | 1.000 |
+| sha256 | **1.106** | 1.006 |
+| scan | 0.949 | 0.835 |
+
+sha256's default-build 1.106 is placement, not code: `Hasher.block`, where
+it spends its time, is the same emitted C in A and B, and starts at 32 mod
+64 in A and 16 mod 64 in B (code before it grew: `run_blocks` has
+read-only field loops the passes rewrote). With the padding the two agree,
+and with `-falign-functions=64` the order flips (A 0.305 s, B 0.281 s).
+The same padding makes A itself faster across the board (sha1 0.49 ->
+0.42 s, zlib 0.57 -> 0.51 s): a build-flag question for later, not this
+pass.
 
 ## Later, with a decision attached
 

@@ -762,9 +762,52 @@ and that is intended, not a gap.
 
 ---
 
+## Hoisting across calls, as implemented (JF2)
+
+The hoisting this record promised (perf-board item 2) is in
+src/middle/hoist.rs, `frozen_across`. A loop's `Array`, `List` or `bytes`
+gets its data pointer and length read once before the loop even when the
+loop calls something the pass cannot see into, if the object is frozen for
+the whole loop:
+
+  - a module constant (`KConst`): immortal and frozen. A constant is read
+    where it is used, often inside the loop, so the preheader reads its
+    own `KConst` of the same static;
+  - a `const` local: `rt_snapshot`'s result is frozen for good;
+  - a `const` parameter: frozen for at least the call. The lowering
+    records them on the IR function (`ir::Func::frozen_params`);
+  - an object a `const` block froze, when the block's `rt_freeze_enter`
+    dominates the loop header and no path from it to the header passes
+    its `rt_freeze_leave`;
+  - whatever a `Ref` field or a `List` element of one of those holds, since
+    every freeze is deep.
+
+**The barrier.** A loop that itself contains an `rt_freeze_enter` or
+`rt_freeze_leave` gets no `const`-block roots at all, which is the barrier
+"Interaction with check hoisting" above asks for: nothing computed under
+"this cannot change" survives past the end of the region, because the
+whole loop sits inside it.
+
+**The frozen check.** The check-hoisting half of the "Cost, measured"
+proposal is done differently, and needs no `const`: src/middle/unswitch.rs
+versions a loop that does nothing opaque, asking `rt_is_mutable` once per
+checked object before it and running a copy without the per-store
+`rt_check_mutable` when every object is mutable. The answer cannot change
+during such a loop (no freeze, snapshot, sort or probe can run in it), and
+the original loop, checks and all, runs otherwise, so a store into a frozen
+object traps on the same iteration as before (corpus/traps/983).
+
+**Not done: `const` in json.m31.** The JSON hot loops read a `str`, which
+is hoisted without `const` (a `str` never changes), and keep their position
+in a field, which src/middle/promote.rs keeps in a register without `const`
+(docs/perf-board.md, "JF2 measurements"). The one place a `const` block could add
+something, stringify's walk over the caller's document, would have to
+freeze the whole tree in place first (the freeze is deep: a walk of every
+node) on every call, against per-iteration metadata loads it would save.
+Not attempted.
+
 ## What is open
 
-  - The hoisting above, now with the `const`-block barrier it needs.
   - A `const` enum, and an enum module constant: what `match` taking a
     payload out of a frozen or immortal enum means.
   - `static_ty` cannot see a call's result type, so `f(make().p)` into a

@@ -5,6 +5,51 @@ change landed on master.
 
 ## Unreleased (local branch feat/neo-reader-libs)
 
+### Changed (feat/json-fast JF2: loop fields in registers, const-aware hoisting, bounds checks)
+
+- **A loop-carried field lives in a register** (src/middle/promote.rs).
+  In a loop that calls nothing opaque, a scalar field the loop reads and
+  writes through one object (`p.at = p.at + 1`) is loaded once before the
+  loop and written back on the way out, only if the loop stored to it. A
+  field the loop only reads is loaded once, whatever its type. Each
+  store's frozen check stays where it was.
+- **A loop runs without its frozen checks when nothing can freeze**
+  (src/middle/unswitch.rs). Before such a loop, `rt_is_mutable` (new in
+  rt.h) is asked once per object the loop checks; when all are mutable a
+  copy of the loop without the per-store `rt_check_mutable` runs, and
+  otherwise the original does, trapping where it always did
+  (corpus/traps/983).
+- **`const` makes hoisting legal across calls** (perf-board item 2,
+  src/middle/hoist.rs `frozen_across`). An `Array`, `List` or `bytes` that
+  is a module constant, a `const` local, a `const` parameter or inside an
+  enclosing `const` block has its data pointer and length read once even
+  in a loop that calls out; a loop that enters or leaves a `const` block
+  is the barrier. `ir::Func` records its `const` parameters
+  (`frozen_params`). corpus/core/985.
+- **A function that only computes is not an opaque call**
+  (`transparent_funcs`): `is_digit(c)` in a loop no longer stops any of
+  the loop passes.
+- **Proven `str` reads have no bounds check** (src/middle/prove.rs).
+  `s.byte_at(i)` where the program has already checked `i < s.size()` and
+  `i` cannot be negative becomes `rt_str_byte_at_raw` (new in rt.h), a
+  plain load. Non-negative covers constants, lengths, bytes, checked sums
+  of those, loop counters fed only by them, and an `int` field every store
+  of the whole program writes such a value to. Everything not proven traps
+  as before (corpus/traps/984, 985, 986). Overflow checks are left to gcc,
+  which drops the scan loop's own once the field is in a register; a
+  wrapping add in the IR cost sha1 11%.
+- Loop headers are found by dominance (src/middle/loops.rs), not block
+  order, so a preheader one pass adds is not mistaken for a second latch
+  by the next.
+- Against 34af09d: the whitespace scan 0.96 -> 0.76 ns/byte (with gcc's
+  JCC-erratum padding; 0.70-1.10 without it, by placement); json.parse
+  from str +3% to +7% (twitter, citm, catalog, booklist), canada within
+  noise; book-list parse stage 1149 -> 1090 us; stringify unchanged.
+  Programs at parity with the padding; in the default build sha256 is
+  1.106x, from where `Hasher.block` (identical C) lands mod 64
+  (docs/perf-board.md, "JF2 measurements"). json.m31 is unchanged: its
+  loops need no `const` (docs/const-decision.md).
+
 ### Changed (feat/json-fast JF1: runtime and library fast paths)
 
 - **json.parse returns an unescaped string as one substr.** `string()`
