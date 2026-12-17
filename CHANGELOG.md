@@ -9,8 +9,10 @@ change landed on master.
 
 - **json.parse returns an unescaped string as one substr.** `string()`
   makes no List and no join unless the string has an escape
-  (`escaped_string()` takes over then). `rt_str_join` of one part returns
-  the part. Errors and output unchanged.
+  (`escaped_string()` takes over then). Errors and output unchanged.
+  `rt_str_join` still returns a new str for one part: sharing the part
+  made a joined str that is sent to another thread trap
+  (corpus/core/982).
 - **`str.size()` is inline** (`rt_len` in rt.h), and src/middle/hoist.rs
   hoists a `str` read with `byte_at` out of a loop even when the loop
   calls something: a `str` never changes. Array, List and bytes still need
@@ -21,12 +23,22 @@ change landed on master.
   `rt_chan_retain`/`rt_chan_release`. docs/ir-v0.md §7.1's rule is now
   "`free` must stay out of line", and the gates.sh check "runtime stays
   separate TU" refuses a `free`/`realloc` call in rt.h. LTO stays off.
-- Together, parse from bytes is 1.08x to 1.61x faster and stringify up
-  to 1.15x (canada unchanged); the book-list parse stage drops from 1988
-  to 1155 us. trees is 7.6% faster, and no other program is slower
-  beyond the run spread (bench/json/results/jf1.md). Emitting functions
-  `static` (audit item 5a) was measured and left out: sha1 and sha256
-  were 2-5% slower with it.
+- **The rt.h element and size accessors are `always_inline`, and
+  `rt_chan_retain`/`rt_chan_release` are cold.** With the refcount fast
+  path inline, gcc had stopped inlining `rt_bytes_get`, `rt_index_get`
+  and `rt_check_mutable` in large functions, and sha1 was 1-3% slower.
+  Now sha1 is 0.947x and sha256 0.914x of cb450fb.
+- **`rt_bytes_utf8` is aligned to 64 bytes**, so where the linker puts
+  it no longer decides whether `bytes.utf8` runs at 118 or 172 us on the
+  book list.
+- Together, against cb450fb: parse from bytes 1.10x to 1.60x faster,
+  stringify up to 1.15x (canada unchanged), the book-list parse stage
+  1988 -> 1175 us. trees 0.927x, zlib 0.967x, sha1 0.947x, sha256
+  0.914x, valenum-result 0.994x. valenum-option measures 1.02-1.04x; its
+  loop is the same machine code at a different address, and stage 3
+  padded to that address is as slow (bench/json/results/jf1.md, "Fix
+  round"). Emitting functions `static` (audit item 5a) was measured and
+  left out: sha1 and sha256 were 2-5% slower with it.
 
 ### Added (feat/json-fast J7: scalar levers)
 
