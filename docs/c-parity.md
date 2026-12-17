@@ -279,6 +279,8 @@ flat16 needs narrower ints and is a bound only. In m31's own time that
 difference is about 7% (0.71 of 9.85 ns). Once F1 lets gcc inline `take`,
 the layout may never reach memory in this loop. F4 therefore has to be
 measured after F1, with a callee that stays out of line.
+Measured after F1 and F3, F4 won 1.0% on resopt_res32, so it was not landed
+(see "F4, measured and not landed" under Fix order).
 
 `Option<str>` is the expensive case. A reference payload makes the Option a
 heap box: 0.88 allocations, 0.88 `rc_inc` and 1.88 `rc_dec` per call
@@ -346,7 +348,7 @@ whatever is left over 1.10x then moves to Exceptions with its reason.
 | dyncall | 3.23x | 202.4M vtable calls, each with a probe and an `rc_inc`/`rc_dec` pair | inline-rc +35% (F2), nostackcheck +29% (F3), nooverflow +14% | pending F3, re-measured at M9; F2 measured +23.7% but not landed (Q3: one workload >= 10%, see Fix order) | F3; F2 if re-measured >= 10% on 2 workloads after F3; the overflow share is L1 (JF2) | `docs/decisions/parity-bce-overflow.md` |
 | resopt_opt_int | 1.21x | call overhead around a scalar `Option`: extern `take`, the probe, the checked LCG | nostackcheck +182%, static-fns +164%, nooverflow +156% (each alone closes it) | pending F1 and F3, re-measured at M9 | F1, F3 | - |
 | resopt_res16 | 2.02x | the same call overhead; 16-byte Result in registers, 0 allocations | static-fns +63% (F1), nooverflow +47% | pending F1, re-measured at M9 | F1; the overflow share is L1 (JF2) | `docs/decisions/parity-bce-overflow.md` |
-| resopt_res32 | 3.28x | the same call overhead, plus a 32-byte nested layout returned through memory | static-fns +97% (F1), nostackcheck +23% (F3); C twin nested32 -> merged24 -23.8% (F4) | pending F1, F3 and F4, re-measured at M9 | F1, F3, F4; narrower ints (flat16, a further -4%) are language-level and not proposed | - |
+| resopt_res32 | 3.28x | the same call overhead, plus a 32-byte nested layout returned through memory | static-fns +97% (F1), nostackcheck +23% (F3); C twin nested32 -> merged24 -23.8% (F4) | pending F1 and F3, re-measured at M9; F4 measured -1.0% after F1 and not landed (Q3, see Fix order) | F1, F3; narrower ints (flat16, a further -4%) are language-level and not proposed | - |
 
 ## Next
 
@@ -511,6 +513,59 @@ re-measures it.
   place, but whether it is kept is decided by measuring after F1. If
   resopt_res32 does not gain >= 10%, F4 is reverted and recorded as an
   exception with that number.
+
+**F4, measured and not landed (Q3 rule).** The fix: a value enum whose
+variant carries one value enum with a union stores one tag word for both
+levels. The merged variant `k` of an `n`-variant enum stores `n + inner_tag`,
+its union arm is the inner enum's union (every value enum's union is named
+`T{i}u`), `EnumTag` emits `tag >= n ? k : tag` and `EnumPayload` rebuilds
+the inner value as `{tag - n, u.v{k}}`. The merge happens only when it makes
+the enum smaller, so the 16-byte `Result<int, E>` of resopt_res16 is left
+alone. The IR is unchanged. The change touches only `src/back/emit_c/types.rs`
+and `inst.rs`. With it, the emitted C for resopt_res32 passes
+`_Static_assert(sizeof(Result) <= 24)` (24 bytes, down from 32) and prints
+`expected.txt`. The full `./gates.sh`, including sanitize.sh and both
+corpora, passed with "all gates passed" (load 1.7 at start, 2.3 at end).
+The new cases `corpus/core/1520-nested-tag-merge-result` and
+`1521-nested-tag-merge-layers` cover construction and nested match, `?`,
+`is_ok`, `Option.or`, a struct field, a boxed enum around a merged one,
+`clone`, a three-level `Option<Result<int, Error>>`, a merged first
+variant, float and bool payloads, and an enum that does not merge.
+
+Measured on 78be17f (F1 and F3 landed) with
+`bench/parity/ab.sh -p bench/parity/patches/f4-tag-merge.patch -b 78be17f
+-n 11 --all` (`results/2026-12-17-ab-f4-{before,after}.txt`; load average
+1.6 to 3.8, every output OK, one NOISY row, bytescan):
+
+| workload | m31 before (s) | m31 after (s) | m31 delta | m31/C before | m31/C after | ratio delta |
+|---|---:|---:|---:|---:|---:|---:|
+| resopt_res32 | 0.3356 | 0.3323 | -1.0% | 0.552x | 0.557x | +0.9% |
+| resopt_res16 | 0.5175 | 0.5127 | -0.9% | 0.918x | 0.889x | -3.2% |
+| resopt_opt_int | 0.8532 | 0.8496 | -0.4% | 0.632x | 0.635x | +0.5% |
+| other 10 | | | -2.1% to +2.2% | | | -3.2% to +2.8% |
+
+resopt_res32 gains 1.0%, well under Q3's 10%, so F4 is **not landed**. The
+source change is reverted, and the patch is kept as
+`bench/parity/patches/f4-tag-merge.patch` (it applies to 78be17f). The two
+corpus cases stay: they pass on the shipping nested layout too, and they
+guard any later layout change.
+
+The reason is F1, as predicted above. With `take` static, gcc inlines it
+into the loop (the emitted assembly for resopt_res32 has no call to
+`take`), and scalar replacement keeps the tag and payload in registers.
+The Result never reaches memory, so its size does not matter. m31 is
+already at 0.55x of the C twin, whose `take` is `noinline` to keep the
+layout in memory. The 24% C-side delta shows only for a callee that stays
+out of line. No workload measures that case, and none crosses the 10% bar
+with F1 in place.
+
+**F4 exception** (no scoreboard row, because resopt_res32 is at parity):
+the nested 32-byte layout stays. It costs 24% only when a function that
+returns `Result<int, E>` with a two-word `E` stays out of line (C twins:
+2.99 against 2.28 ns/op). In this suite that is 0% (resopt_res32 -1.0%).
+Re-measure with the patch above if a real program shows such a hot,
+non-inlined callee, for example `apps/git` zlib (`bench/value-enums.md`
+§4).
 - **C1** (new, from this checkpoint): make `rt_str_byte_at` a static inline
   in rt.h, like `rt_bytes_get`. It wins +29% on bytescan and nothing
   elsewhere, which is below Q3's ">= 2 workloads" bar, and it is not

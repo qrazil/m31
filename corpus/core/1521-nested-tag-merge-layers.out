@@ -1,0 +1,19 @@
+none
+some err B0/1
+some err T1
+some ok 20
+some err B3/4
+some err T4
+some ok 50
+true
+true
+framed ints 1 -2
+framed mixed 2.5 true
+framed nothing
+dot
+line 42
+big 6
+inner B4/5
+ok ints 3 9
+ok nothing
+err T-4

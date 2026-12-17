@@ -1,0 +1,119 @@
+// Tag merging stacks and picks the right variant (docs/value-enums.md §3a):
+//  - `Option<Result<int, Error>>` merges the Result into the Option, and the
+//    Result already holds the Error's tag, so one word of tag serves all three;
+//  - a merged variant need not be the last one (`Shape.Framed` is first);
+//  - an enum where another arm is as wide as the nested one does not merge,
+//    and must behave the same anyway (`Wide`);
+//  - float and bool payloads ride in the merged union unchanged;
+//  - `Result<Pair, Error>`: both sides are value enums, one is chosen.
+
+enum Error {
+    Truncated(int);
+    BadCode(int, int);
+}
+
+enum Pair {
+    Ints(int, int);
+    Mixed(float, bool);
+    Nothing;
+}
+
+str Error.to_str() {
+    match (this) {
+        case Truncated(int at): { return "T" + str(at); }
+        case BadCode(int at, int code): { return "B" + str(at) + "/" + str(code); }
+    }
+}
+
+str Pair.to_str() {
+    match (this) {
+        case Ints(int a, int b): { return "ints " + str(a) + " " + str(b); }
+        case Mixed(float f, bool b): { return "mixed " + str(f) + " " + str(b); }
+        case Nothing: { return "nothing"; }
+    }
+}
+
+Option<Result<int, Error>> look(int n) {
+    if (n < 0) {
+        return Option<Result<int, Error>>.None;
+    }
+    if (n % 3 == 0) {
+        return Option<Result<int, Error>>.Some(Result<int, Error>.Err(Error.BadCode(n, n + 1)));
+    }
+    if (n % 3 == 1) {
+        return Option<Result<int, Error>>.Some(Result<int, Error>.Err(Error.Truncated(n)));
+    }
+    return Option<Result<int, Error>>.Some(Result<int, Error>.Ok(n * 10));
+}
+
+str seen(Option<Result<int, Error>> o) {
+    match (o) {
+        case None: { return "none"; }
+        case Some(Result<int, Error> r): {
+            match (r) {
+                case Ok(int v): { return "some ok " + str(v); }
+                case Err(Error e): { return "some err " + e.to_str(); }
+            }
+        }
+    }
+}
+
+List<int> probes = [-1, 0, 1, 2, 3, 4, 5];
+for (int n in probes) {
+    print(seen(look(n)));
+}
+print(look(2).or(Result<int, Error>.Ok(-1)).is_ok());
+print(look(-5).or(Result<int, Error>.Err(Error.Truncated(77))).is_err());
+
+enum Shape {
+    Framed(Pair);
+    Dot;
+    Line(int);
+}
+
+str shape(Shape s) {
+    match (s) {
+        case Framed(Pair p): { return "framed " + p.to_str(); }
+        case Dot: { return "dot"; }
+        case Line(int n): { return "line " + str(n); }
+    }
+}
+
+print(shape(Shape.Framed(Pair.Ints(1, -2))));
+print(shape(Shape.Framed(Pair.Mixed(2.5, true))));
+print(shape(Shape.Framed(Pair.Nothing)));
+print(shape(Shape.Dot));
+print(shape(Shape.Line(42)));
+
+// Another arm is as wide as the nested Error: no merge, same answers.
+enum Wide {
+    Big(int, int, int);
+    Inner(Error);
+}
+
+str wide(Wide w) {
+    match (w) {
+        case Big(int a, int b, int c): { return "big " + str(a + b + c); }
+        case Inner(Error e): { return "inner " + e.to_str(); }
+    }
+}
+print(wide(Wide.Big(1, 2, 3)));
+print(wide(Wide.Inner(Error.BadCode(4, 5))));
+
+Result<Pair, Error> both(int n) {
+    if (n > 0) {
+        return Result<Pair, Error>.Ok(Pair.Ints(n, n * n));
+    }
+    if (n == 0) {
+        return Result<Pair, Error>.Ok(Pair.Nothing);
+    }
+    return Result<Pair, Error>.Err(Error.Truncated(n));
+}
+
+List<int> sides = [3, 0, -4];
+for (int n in sides) {
+    match (both(n)) {
+        case Ok(Pair p): { print("ok " + p.to_str()); }
+        case Err(Error e): { print("err " + e.to_str()); }
+    }
+}

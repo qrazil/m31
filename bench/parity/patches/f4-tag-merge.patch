@@ -1,0 +1,249 @@
+diff --git a/src/back/emit_c/inst.rs b/src/back/emit_c/inst.rs
+index 5e45b39..65cc518 100644
+--- a/src/back/emit_c/inst.rs
++++ b/src/back/emit_c/inst.rs
+@@ -1,6 +1,6 @@
+ //! Instructions: one IR instruction to C, and the jumps between blocks.
+ 
+-use super::types::{emit_enum_slot_switch_on, from_slot, to_slot};
++use super::types::{emit_enum_slot_switch_on, from_slot, merged_variant, to_slot};
+ use super::*;
+ 
+ pub(super) fn emit_inst(
+@@ -238,6 +238,18 @@ pub(super) fn emit_inst(
+                     .unwrap();
+                     return;
+                 }
++                // The merged variant (`merged_variant`, docs/value-enums.md
++                // §3a): the inner enum's tag moves into this one's tag word,
++                // offset by the variant count, and its union is the arm.
++                if let Some((k, _)) = merged_variant(types, *tid as usize) {
++                    if k == *tag {
++                        let n = types[*tid as usize].variants.len();
++                        let a = &args[0];
++                        writeln!(o, "    {dst}.tag = {n} + {a}.tag;").unwrap();
++                        writeln!(o, "    {dst}.u.v{tag} = {a}.u;").unwrap();
++                        return;
++                    }
++                }
+                 writeln!(o, "    {dst}.tag = {tag};").unwrap();
+                 for (k, a) in args.iter().enumerate() {
+                     writeln!(o, "    {dst}.u.v{tag}.p{k} = {a};").unwrap();
+@@ -275,6 +287,13 @@ pub(super) fn emit_inst(
+         }
+         Inst::EnumTag { dst, obj, tid } => {
+             if types[*tid as usize].is_value {
++                // A merged enum stores the inner variants as `n + inner_tag`;
++                // all of them are variant `k` to anything that asks.
++                if let Some((k, _)) = merged_variant(types, *tid as usize) {
++                    let n = types[*tid as usize].variants.len();
++                    writeln!(o, "    {dst} = {obj}.tag >= {n} ? {k} : {obj}.tag;").unwrap();
++                    return;
++                }
+                 writeln!(o, "    {dst} = {obj}.tag;").unwrap();
+                 return;
+             }
+@@ -298,6 +317,19 @@ pub(super) fn emit_inst(
+                     writeln!(o, "    {dst} = {obj}.tag & INT64_C(0xFFFFFFFF);").unwrap();
+                     return;
+                 }
++                // The merged variant's payload is the inner enum, rebuilt
++                // from the outer tag and the arm that is its union.
++                if let Some((k, j)) = merged_variant(types, *tid as usize) {
++                    if k == *tag {
++                        let n = types[*tid as usize].variants.len();
++                        writeln!(
++                            o,
++                            "    {dst} = (T{j}v){{ .tag = {obj}.tag - {n}, .u = {obj}.u.v{tag} }};"
++                        )
++                        .unwrap();
++                        return;
++                    }
++                }
+                 writeln!(o, "    {dst} = {obj}.u.v{tag}.p{idx};").unwrap();
+                 return;
+             }
+diff --git a/src/back/emit_c/types.rs b/src/back/emit_c/types.rs
+index e52197a..cfe5709 100644
+--- a/src/back/emit_c/types.rs
++++ b/src/back/emit_c/types.rs
+@@ -325,10 +325,30 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
+                 }
+             }
+         }
++        // The union gets a name of its own (`T{i}u`), so that an enum which
++        // merges this one's tag into its own (`merged_variant`) can hold
++        // exactly this union as one of its arms.
++        let members = value_union_members(m, i);
+         writeln!(o, "/* {} -- a value: a tag and a union, by copy */", t.name).unwrap();
+-        writeln!(o, "typedef struct {{").unwrap();
+-        emit_enum_body(o, t);
+-        writeln!(o, "}} T{i}v;").unwrap();
++        if let Some((k, j)) = merged_variant(&m.types, i) {
++            writeln!(
++                o,
++                "/* tag merge: variant {k} carries T{j}v's tag as {n} + its tag (docs/value-enums.md §3a) */",
++                n = t.variants.len()
++            )
++            .unwrap();
++        }
++        if !members.is_empty() {
++            writeln!(o, "typedef union {{").unwrap();
++            for mem in &members {
++                writeln!(o, "    {mem}").unwrap();
++            }
++            writeln!(o, "}} T{i}u;").unwrap();
++            writeln!(o, "typedef struct {{ int64_t tag; T{i}u u; }} T{i}v;").unwrap();
++        } else {
++            // a union with no members is not C
++            writeln!(o, "typedef struct {{ int64_t tag; }} T{i}v;").unwrap();
++        }
+     }
+ 
+     let mut seen = vec![false; m.types.len()];
+@@ -342,6 +362,145 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
+     }
+ }
+ 
++/// The union arms of value enum `i`, one C member declaration per variant
++/// that has a union member. The same arms `emit_enum_body` writes, except for
++/// the merged variant (`merged_variant`), whose arm is the inner enum's
++/// union by itself: its tag has moved into this enum's tag word.
++fn value_union_members(m: &Module, i: usize) -> Vec<String> {
++    let t = &m.types[i];
++    let merged = merged_variant(&m.types, i);
++    let mut out = Vec::new();
++    for (tag, v) in t.variants.iter().enumerate() {
++        if v.payload.is_empty() || t.os_errno_variant(tag) {
++            continue;
++        }
++        if let Some((k, j)) = merged {
++            if k as usize == tag {
++                out.push(format!("T{j}u v{tag};"));
++                continue;
++            }
++        }
++        let members: Vec<String> = v
++            .payload
++            .iter()
++            .enumerate()
++            .map(|(k, p)| {
++                let c = p.c_name();
++                let sep = if c.ends_with('*') { "" } else { " " };
++                format!("{c}{sep}p{k};")
++            })
++            .collect();
++        out.push(format!("struct {{ {} }} v{tag};", members.join(" ")));
++    }
++    out
++}
++
++/// **Nested tag merge** (docs/value-enums.md §3a). For a value enum `tid`,
++/// the variant `k` whose single payload is another value enum `j` and whose
++/// tag is folded into this enum's own tag word, if there is one.
++///
++/// Merged, variant `k` stores no inner tag: the outer tag word holds
++/// `n + inner_tag` (with `n` the outer variant count; slot `k` itself is
++/// never stored), and the union arm `v{k}` is `j`'s union, verbatim. So
++/// `Result<int, E>` with `E = Truncated(int) | BadCode(int, int)` goes from
++/// `{tag, {etag, {a, b}}}` = 32 bytes to `{tag, {a, b}}` = 24.
++///
++/// The declaration-index view never changes: `EnumTag` maps every stored
++/// tag `>= n` back to `k`, and `EnumPayload` rebuilds `j` as
++/// `{tag - n, u.v{k}}`. Because only one variant merges, "`>= n`" needs no
++/// upper bound, and the inner enum may itself be merged -- its stored tag
++/// travels unchanged.
++///
++/// Merged only when it makes the enum strictly smaller: if another variant
++/// is already as wide as the nested one, the merge would save nothing and
++/// still cost a compare on every tag read (so `Result<int, E>` with a
++/// payload-free `E`, 16 bytes either way, is left alone). Excluded: an enum
++/// with an OS-errno variant on either side (its tag is a packed errno, not
++/// an index, `TypeDef::os_errno_variant`), and an inner enum with no union
++/// (only its tag would move, and the outer union is no smaller).
++pub(super) fn merged_variant(types: &[TypeDef], tid: usize) -> Option<(u32, u32)> {
++    let t = &types[tid];
++    if !t.is_value || !t.is_enum || (0..t.variants.len()).any(|v| t.os_errno_variant(v)) {
++        return None;
++    }
++    let mut best: Option<(u32, u32, usize)> = None;
++    for (k, v) in t.variants.iter().enumerate() {
++        let IrTy::Val(j) = (match v.payload.as_slice() {
++            [p] => *p,
++            _ => continue,
++        }) else {
++            continue;
++        };
++        let inner = &types[j as usize];
++        if !inner.is_value || (0..inner.variants.len()).any(|w| inner.os_errno_variant(w)) {
++            continue;
++        }
++        let (inner_union, _) = value_union_layout(types, j as usize);
++        if inner_union == 0 {
++            continue;
++        }
++        // The union's size with variant k nested (a whole `T{j}v`) and with
++        // it merged (only `T{j}u`); every other arm is the same either way.
++        let others = t
++            .variants
++            .iter()
++            .enumerate()
++            .filter(|&(w, _)| w != k && !t.os_errno_variant(w))
++            .map(|(_, w)| payload_layout(types, &w.payload).0)
++            .max()
++            .unwrap_or(0);
++        let nested = others.max(value_size(types, j as usize));
++        let merged = others.max(inner_union);
++        if merged < nested && best.is_none_or(|(_, _, s)| merged < s) {
++            best = Some((k as u32, j, merged));
++        }
++    }
++    best.map(|(k, j, _)| (k, j))
++}
++
++/// `sizeof(T{tid}v)`: an 8-byte tag and the union, rounded up to 8.
++fn value_size(types: &[TypeDef], tid: usize) -> usize {
++    let (u, _) = value_union_layout(types, tid);
++    (8 + u).next_multiple_of(8)
++}
++
++/// `(sizeof, _Alignof)` of `T{tid}u`, `(0, 1)` when the enum has no union.
++fn value_union_layout(types: &[TypeDef], tid: usize) -> (usize, usize) {
++    let t = &types[tid];
++    let merged = merged_variant(types, tid);
++    let mut size = 0;
++    let mut align = 1;
++    for (tag, v) in t.variants.iter().enumerate() {
++        if v.payload.is_empty() || t.os_errno_variant(tag) {
++            continue;
++        }
++        let (s, a) = match merged {
++            Some((k, j)) if k as usize == tag => value_union_layout(types, j as usize),
++            _ => payload_layout(types, &v.payload),
++        };
++        size = size.max(s);
++        align = align.max(a);
++    }
++    (size.next_multiple_of(align), align)
++}
++
++/// `(sizeof, _Alignof)` of a variant's payload struct under the System V
++/// rules: each member at its own alignment, the whole padded to the largest.
++fn payload_layout(types: &[TypeDef], payload: &[IrTy]) -> (usize, usize) {
++    let mut off = 0usize;
++    let mut align = 1usize;
++    for p in payload {
++        let (s, a) = match p {
++            IrTy::I64 | IrTy::F64 | IrTy::Ref => (8, 8),
++            IrTy::I1 => (1, 1),
++            IrTy::Val(j) => (value_size(types, *j as usize), 8),
++        };
++        off = off.next_multiple_of(a) + s;
++        align = align.max(a);
++    }
++    (off.next_multiple_of(align), align)
++}
++
+ /// An enum's tag and payload union -- the same for a value enum and a boxed
+ /// one, which is the point: the only difference between the two is the `Obj`
+ /// header a boxed one carries and the heap it lives on.
