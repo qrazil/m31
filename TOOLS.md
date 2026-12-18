@@ -22,6 +22,7 @@ same outputs.
 | `json-diff` | `tests/json/diff.py` | `--build OUT ... [--simd=scalar]`, `--old/--new [--doc]`, `--oracle python` |
 | `json-bench` | `bench/json/run.py --scratch $M31_JSON_SCRATCH` | `--check`, `--verify`, `--variant simd\|scalar`, `--m31-env K=V` |
 | `simd-equiv` | `tests/simd/equiv.sh` | exits 2 until the harness exists |
+| `ab` | `bench/ab/ab.sh OUT A_ROOT B_ROOT RUNS [PROGRAM...]` | program-wide A/B; each side built as its root's build.sh builds (placement flags from its runtime/arch.sh); `XCFLAGS` adds to both; outputs compared; prints B/A medians and the scan probe's ns/byte |
 | `g6` | `$M31_NEO_READER/tests/perf/rounds.py` | book-list rounds against Rust |
 | `nr-build` | `scripts/nr-build.sh` | neo_reader at `--rev` linked against each `NAME=TREE` runtime; one emit, binaries in `target/nr-build/nr-NAME` |
 
@@ -50,4 +51,5 @@ same outputs.
     M31_JSON_SCRATCH=S ./dev json-bench --variant simd --reps 7 --pin 2 --out S/results/x.json
     python3 -I bench/json/table.py --bars S/results/x.json
     python3 -I bench/json/table.py S/results/baseline.json S/results/x.json S/results/y.json
+    ./dev ab target/tmp/ab S/new/jf1-5 . 11            # A root, B root, runs
     M31_NEO_READER=~/homelab/repo-extractions/neo_reader ./dev nr-build --rev 1979e79 base=../neo-reader-libs head=.

@@ -51,6 +51,6 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # runtime both: without it a build has none of its code (rt.h, RT_HEAPWATCH).
 # --simd=scalar forces the portable scalar lowering of the vector helpers
 # m31c emits into out.c (docs/simd-decision.md).
-"$CC" -O2 -pthread $hw $simd -I runtime -o "$out" "$tmp/out.c" \
+"$CC" -O2 -pthread $RT_PLACE_CFLAGS $hw $simd -I runtime -o "$out" "$tmp/out.c" \
     runtime/rt.c runtime/scheduler.c "$RT_REACTOR_C" "$RT_CTX_ASM"
 echo "$out"

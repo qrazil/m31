@@ -1,0 +1,50 @@
+/* bench/ab/ab.sh program: the JSON parser's whitespace scan (a str read
+ * with byte_at, the position kept in a field) over 16 MiB of spaces. Prints
+ * the best of 9 runs in picoseconds per byte (compiler_opt_audit.md probe 1). */
+import os;
+import timer;
+
+type Parser {
+    str text;
+    int position = 0;
+}
+
+void skip_ws(Parser parser) {
+    str text = parser.text;
+    int text_length = text.size();
+    while (parser.position < text_length) {
+        int octet = text.byte_at(parser.position);
+        if (octet != ' ' && octet != '\t' && octet != '\n' && octet != '\r') {
+            return;
+        }
+        parser.position = parser.position + 1;
+    }
+}
+
+List<str> pieces = [];
+for (int i in 0 .. 1024) {
+    pieces.push("                ");
+}
+str block = pieces.join("");
+List<str> big = [];
+for (int i in 0 .. 1024) {
+    big.push(block);
+}
+big.push("x");
+str text = big.join("");
+int scanned = text.size() - 1;
+Parser parser = Parser(text);
+int best = 1000000000000;
+for (int run in 0 .. 9) {
+    parser.position = 0;
+    int started = timer.monotonic_ns();
+    skip_ws(parser);
+    int stopped = timer.monotonic_ns();
+    if (parser.position != scanned) {
+        os.exit(9);
+    }
+    if (stopped - started < best) {
+        best = stopped - started;
+    }
+}
+print(best * 1000 / scanned);

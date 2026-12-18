@@ -47,7 +47,7 @@ for spec in "$@"; do
     (
         cd "$tree"
         . runtime/arch.sh
-        cc -O2 -pthread -I runtime -o "$OUT/nr-$name" "$OUT/out.c" \
+        cc -O2 -pthread $RT_PLACE_CFLAGS -I runtime -o "$OUT/nr-$name" "$OUT/out.c" \
             runtime/rt.c runtime/scheduler.c "$RT_REACTOR_C" "$RT_CTX_ASM"
     )
     echo "built $OUT/nr-$name (neo_reader $REV, runtime $tree)"

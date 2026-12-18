@@ -54,6 +54,12 @@ if [ ${#CCS[@]} -lt 4 ]; then
   echo "note: only one C compiler present — the gcc/clang UB differential is off"
 fi
 echo "matrix: ${CCS[*]}"
+# Each compiler's code-placement flags (runtime/arch.sh, rt_place_cflags):
+# the corpus builds programs the way build.sh ships them.
+declare -A PLACE=()
+for entry in "${CCS[@]}"; do
+  PLACE[${entry%%:*}]=$(rt_place_cflags "${entry%%:*}")
+done
 
 # Extra flags for compiling the runtime, and the way to pick its sys-layer
 # backend: `RT_CFLAGS=-DRT_SYS_RAW bash run.sh` runs the whole corpus on raw
@@ -104,7 +110,7 @@ for entry in "${CCS[@]}"; do
     n=0
     for rtsrc in runtime/rt.c runtime/scheduler.c "$RT_REACTOR_C" "$RT_CTX_ASM"; do
       n=$((n + 1))
-      if ! "$cc" "$opt" -ffp-contract=off -Wall -Wextra -DRC_DEBUG $hw $RT_CFLAGS -I runtime \
+      if ! "$cc" "$opt" ${PLACE[$cc]} -ffp-contract=off -Wall -Wextra -DRC_DEBUG $hw $RT_CFLAGS -I runtime \
            -pthread -c "$rtsrc" -o "$d/$n.o" 2>"$d/cc"; then
         echo "the runtime does not compile [$cc $opt $hw]: $rtsrc" >&2
         head -10 "$d/cc" >&2
@@ -169,7 +175,7 @@ run_one() {
     # context switch they share, alongside rt.c.
     hw=$(hw_flag "$opt" "$src")
     # shellcheck disable=SC2046 # one word per object, none with spaces
-    if ! "$cc" "$opt" -ffp-contract=off -Wall -Wextra -DRC_DEBUG $hw $RT_CFLAGS -I runtime \
+    if ! "$cc" "$opt" ${PLACE[$cc]} -ffp-contract=off -Wall -Wextra -DRC_DEBUG $hw $RT_CFLAGS -I runtime \
          -pthread -o "$bin" "$WORK/$base.c" $(rt_objs "$cc" "$opt" "$hw") \
          2>"$WORK/$base.cc"; then
       fail_test "$label [$cc $opt]" "C compiler rejected emitted code: $(head -1 "$WORK/$base.cc")"
@@ -332,7 +338,7 @@ for src in corpus/traps/*."$LANG_EXT"; do
     bin="$WORK/$base.t.$cc$opt"
     hw=$(hw_flag "$opt" "$src")
     # shellcheck disable=SC2046 # one word per object, none with spaces
-    if ! "$cc" "$opt" -ffp-contract=off -Wall -Wextra -DRC_DEBUG $hw $RT_CFLAGS -I runtime \
+    if ! "$cc" "$opt" ${PLACE[$cc]} -ffp-contract=off -Wall -Wextra -DRC_DEBUG $hw $RT_CFLAGS -I runtime \
          -pthread -o "$bin" "$WORK/$base.c" $(rt_objs "$cc" "$opt" "$hw") \
          2>"$WORK/$base.tcc"; then
       fail_test "$label [$cc $opt]" "C compiler rejected emitted code"

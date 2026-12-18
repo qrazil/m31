@@ -1,0 +1,28 @@
+/* bench/ab/ab.sh program: deflate then inflate 1 MB of semi-random text,
+ * ROUNDS times. Prints a checksum so the work cannot be dropped. */
+import compress.zlib;
+
+bytes data = [];
+int seed = 12345;
+for (int i in 0 .. 1000000) {
+    seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF;
+    int roll = seed >> 16;
+    if (roll % 7 == 0) {
+        data.push(32);
+    } else {
+        data.push(97 + roll % 13);
+    }
+}
+int sum = 0;
+for (int round in 0 .. 4) {
+    bytes packed = zlib.deflate(data);
+    match (zlib.inflate(packed)) {
+        case Ok(bytes out): {
+            sum = sum + out.size() + packed.size();
+        }
+        case Err(_): {
+            trap("inflate failed");
+        }
+    }
+}
+print(sum);

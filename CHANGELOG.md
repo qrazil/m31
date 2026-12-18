@@ -25,7 +25,30 @@ change landed on master.
   enclosing `const` block has its data pointer and length read once even
   in a loop that calls out; a loop that enters or leaves a `const` block
   is the barrier. `ir::Func` records its `const` parameters
-  (`frozen_params`). corpus/core/985.
+  (`frozen_params`). corpus/core/985. What an object under a `const`
+  block holds counts as frozen only when it is loaded inside the block: a
+  `Ref` read from it before the block may since have been replaced, so the
+  block never froze it (corpus/core/987; the first version hoisted it and
+  read freed memory when the loop grew it).
+- **A loop is guarded by a copy of its test** (src/middle/invert.rs). When
+  a loop's header only computes its test, a copy of it runs first and
+  skips the loop, so the mutability check, the field loads and the hoisted
+  lengths the other passes put ahead of a loop run only when it does.
+  zlib's `Bits.take`, called per bit and mostly looping zero times, had
+  made zlib 2-3% slower without it. corpus/core/988, traps/987.
+- **Programs are built with gcc's JCC-erratum padding on x86-64**
+  (runtime/arch.sh `rt_place_cflags`, used by build.sh, apps/build.sh,
+  scripts/run.sh, scripts/nr-build.sh and bench/json/run.py;
+  `-Wa,-mbranches-within-32B-boundaries` for gcc,
+  `-mbranches-within-32B-boundaries` for clang, nothing elsewhere). On
+  Skylake-class cores a jump that crosses or ends on a 32-byte boundary
+  leaves the uop cache, so where code happened to land swung hot loops by
+  10% or more: identical C measured 1.106x slower for sha256 in JF2. With
+  the padding timings follow the code, and every program measured is
+  faster than without it. neo_reader's scripts/build.sh needs
+  `$RT_PLACE_CFLAGS` added to its cc line to get the same (J15 pin patch).
+- **`./dev ab`** (bench/ab/ab.sh): the program-wide A/B of two m31 roots,
+  each side built the way its own root ships.
 - **A function that only computes is not an opaque call**
   (`transparent_funcs`): `is_digit(c)` in a loop no longer stops any of
   the loop passes.
@@ -41,12 +64,12 @@ change landed on master.
 - Loop headers are found by dominance (src/middle/loops.rs), not block
   order, so a preheader one pass adds is not mistaken for a second latch
   by the next.
-- Against 34af09d: the whitespace scan 0.96 -> 0.76 ns/byte (with gcc's
-  JCC-erratum padding; 0.70-1.10 without it, by placement); json.parse
-  from str +3% to +7% (twitter, citm, catalog, booklist), canada within
-  noise; book-list parse stage 1149 -> 1090 us; stringify unchanged.
-  Programs at parity with the padding; in the default build sha256 is
-  1.106x, from where `Hasher.block` (identical C) lands mod 64
+- Against 34af09d as shipped: the whitespace scan 1.07 -> 0.72 ns/byte
+  (0.90 -> 0.72 with A padded too); json.parse from str +2% to +8% on
+  all five files; book-list parse stage 1157 -> 1096 us; stringify equal
+  or faster except canada 23.2 -> 22.9 MB/s, within its range. Programs:
+  zlib 0.88x, sha1 0.89x, sha256 0.91x, the rest 0.99-1.005x; code
+  against code (both padded) every program is at 0.98-1.01x
   (docs/perf-board.md, "JF2 measurements"). json.m31 is unchanged: its
   loops need no `const` (docs/const-decision.md).
 

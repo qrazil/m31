@@ -65,8 +65,11 @@ the compiler audit (compiler_opt_audit.md items B and G):
 src/middle/promote.rs keeps a loop-carried scalar field in a register,
 src/middle/unswitch.rs runs a copy of a loop without its frozen checks when
 every checked object is mutable, and src/middle/prove.rs removes a `str`
-byte read's bounds check and a `+ 1`/`- 1` overflow check that the
-program's own comparisons prove. A function that only computes
+byte read's bounds check that the program's own comparisons prove (the
+overflow half was built, measured and dropped; see below).
+src/middle/invert.rs runs first: it guards each loop with a copy of its
+test, so what the others put ahead of a loop runs only when the loop
+does. A function that only computes
 (`is_digit`) no longer counts as an opaque call for any of them
 (`transparent_funcs`). Numbers: "JF2 measurements" below.
 
@@ -111,53 +114,66 @@ to every enum, not only error enums.
 
 ## JF2 measurements
 
-i7-8750H, core 2, gcc 14.2 -O2; A is 34af09d (JF1), B is the JF2 tree, both
-built by their own release m31c and runtime. Evidence and scripts:
-`.scratch/json/agents2/build-JF2/`.
+i7-8750H, core 2, gcc 14.2 -O2. A is 34af09d (JF1), B is the JF2 tree
+after its fix round, both built by their own release m31c and runtime
+(`./dev ab`, bench/ab/ab.sh). Evidence: `.scratch/json/agents2/build-JF2/`
+(first round) and `.scratch/json/agents2/fix-JF2-1/` (fix round).
 
-**The scan loop** (the audit's probe shape written in m31: a whitespace
-skip that keeps its position in an object field, over 16 MiB of spaces).
-Per byte: A 0.96 ns, B 0.76 ns with gcc's JCC-erratum padding
-(`-Wa,-mbranches-within-32B-boundaries`). Without the padding the same
-machine code measured anywhere from 0.70 to 1.10 ns depending on where the
-linker put the loop, and A 1.05-1.19: on this CPU a jump that crosses or
-ends on a 32-byte boundary leaves the uop cache, so placement decides.
-What the passes did to the loop: the field load, store and frozen check
-are gone from it (promote.rs, unswitch.rs) and so is the byte read's
-bounds check (prove.rs); gcc then drops the `+ 1`'s overflow check
+**Code placement first.** On this CPU a jump that crosses or ends on a
+32-byte boundary leaves the uop cache (Intel's JCC-erratum microcode fix),
+so where the linker puts a hot loop decides 10% or more of its speed. The
+first JF2 round measured sha256 1.106x slower with `Hasher.block` the same
+emitted C in A and B, only starting at 32 mod 64 in A and 16 mod 64 in B;
+JF1 had hit the same with `rt_bytes_utf8`. Programs are now built with
+gcc's padding for it (runtime/arch.sh `rt_place_cflags`,
+`-Wa,-mbranches-within-32B-boundaries`; clang's driver option of the same
+name), which keeps branches off those boundaries. It made A itself faster
+or equal on every program (sha1 0.47 -> 0.42 s, zlib 0.58 -> 0.50 s, sha256 0.27
+-> 0.25 s), and A/B timings now follow the code rather than the layout.
+So there are two comparisons: as shipped (A without the padding, which it
+did not have; B with it) and code against code (both padded).
+
+**The scan loop** (the audit's probe shape written in m31, bench/ab/scan.m31:
+a whitespace skip that keeps its position in an object field, over 16 MiB
+of spaces; best of 9 per run, median of 11 runs). As shipped: A 1.07 ns
+per byte, B 0.72. Both padded: A 0.90, B 0.72. The target was 0.8 from the
+audit's 1.42. What the passes did to the loop: the field load, store and
+frozen check are gone from it (promote.rs, unswitch.rs) and so is the byte
+read's bounds check (prove.rs); gcc then drops the `+ 1`'s overflow check
 itself. Turning that `+ 1` into a wrapping add in the IR as well was
-measured and dropped: the loop's code was identical, and sha1 lost 11%
-to loop counters gcc could no longer treat as signed counters that never
+measured and dropped: the loop's code was identical, and sha1 lost 11% to
+loop counters gcc could no longer treat as signed counters that never
 overflow (1.112x with it, 1.015x without, same build otherwise).
 
-**JSON** (bench/json/run.py, 7 reps, MB/s medians, A -> B): parse from str
-twitter 107 -> 112, citm 127 -> 136, catalog 121 -> 125, booklist 131 ->
-139, canada 37.4 -> 36.6 (ranges overlap; an earlier run had 37.5 -> 38.0).
-Parse from bytes +3% to +6% on the same four. Stringify unchanged (canada
-22.9 -> 22.5, the rest within 1%). Book-list stages (bench.m31
---booklist, median us of 15 rounds): parse 1149 -> 1090, stringify 393 ->
-394, utf8 118 -> 117.
+**Loops that do not run.** zlib measured 1.03x code against code in the
+fix round's first pass. The cause was `Bits.take`, called once per bit of
+every Huffman code, whose refill loop mostly runs zero times: promote.rs
+loaded four fields and unswitch.rs asked `rt_is_mutable` ahead of a loop
+that was then skipped (with promote.rs off zlib was at 1.00). invert.rs
+now guards such a loop with a copy of its test, and zlib is at 0.99.
+
+**JSON** (bench/json/run.py, 7 reps, MB/s medians, A -> B, each as
+shipped): parse from str twitter 105 -> 112, citm 127 -> 137, catalog 120
+-> 127, booklist 131 -> 142, canada 36.7 -> 37.3; from bytes +2% to +8%
+on all five. Stringify: twitter 94.8 -> 99.1, catalog 281 -> 293,
+booklist 388 -> 411, citm 156 -> 156, canada 23.2 -> 22.9 (ranges
+overlap). Book-list stages (bench.m31 --booklist, median us of 15
+rounds): parse 1157 -> 1096, stringify 396 -> 385, utf8 118 -> 117.
 
 **Programs** (11 interleaved runs, B/A of medians, outputs identical):
 
-| program | default build | with JCC padding |
+| program | as shipped | both padded |
 |---|---:|---:|
-| trees | 1.015 | 1.009 |
-| valenum-result | 1.008 | 1.002 |
-| valenum-option | 1.042 | 1.002 |
-| zlib | 0.997 | 1.012 |
-| sha1 | 0.990 | 1.000 |
-| sha256 | **1.106** | 1.006 |
-| scan | 0.949 | 0.835 |
+| trees | 1.005 | 1.004 |
+| valenum-result | 0.990 | 1.001 |
+| valenum-option | 0.998 | 0.979 |
+| zlib | 0.882 | 0.990 |
+| sha1 | 0.893 | 0.992 |
+| sha256 | 0.905 | 1.061 * |
+| scan | 0.724 | 0.840 |
 
-sha256's default-build 1.106 is placement, not code: `Hasher.block`, where
-it spends its time, is the same emitted C in A and B, and starts at 32 mod
-64 in A and 16 mod 64 in B (code before it grew: `run_blocks` has
-read-only field loops the passes rewrote). With the padding the two agree,
-and with `-falign-functions=64` the order flips (A 0.305 s, B 0.281 s).
-The same padding makes A itself faster across the board (sha1 0.49 ->
-0.42 s, zlib 0.57 -> 0.51 s): a build-flag question for later, not this
-pass.
+\* sha256's both-padded run had equal minimums (0.240 s each) and a
+bimodal A; rerun at 21 runs: 1.000 (minimums 1.003), and trees 1.009.
 
 ## Later, with a decision attached
 

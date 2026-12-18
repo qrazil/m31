@@ -65,3 +65,33 @@ case "$(uname -s)" in
     Darwin) case " ${RT_CFLAGS:-} " in *" -DRT_DARWIN_KERNELS "*) ;; *) RT_KERNELS=0 ;; esac ;;
 esac
 case " ${RT_CFLAGS:-} " in *" -DRT_HAVE_KERNELS=0 "*) RT_KERNELS=0 ;; esac
+
+# Code placement on x86-64. A hot loop's speed there can swing by 10% or
+# more with nothing changed but where its branches fall relative to a
+# 32-byte boundary: Intel's JCC-erratum microcode fix (Skylake through
+# Cascade Lake) turns off the uop cache for a 32-byte block that a jump ends
+# in or crosses. Any change to the program or the runtime moves code, so
+# without this an A/B of identical machine code can read as a 10% slowdown
+# (rt_bytes_utf8 in JF1, Hasher.block in JF2; bench/json/results/jf2.md).
+# Padding branches away from those boundaries keeps the timing stable, and
+# measured faster on every program tried. It costs a little code size and
+# nothing on other x86-64 cores. gcc hands it to the assembler; clang's
+# integrated assembler takes it as a driver option.
+#
+# rt_place_cflags CC: the flags for CC, on one line (none on other CPUs, or
+# when CC's assembler does not know them). Every script that builds a
+# program adds them; $RT_PLACE_CFLAGS is the same for ${CC:-cc}.
+rt_place_cflags() {
+    case "$(uname -m)" in
+        x86_64 | amd64) ;;
+        *) return 0 ;;
+    esac
+    local f=-Wa,-mbranches-within-32B-boundaries
+    if "$1" --version 2>/dev/null | grep -q clang; then
+        f=-mbranches-within-32B-boundaries
+    fi
+    if "$1" "$f" -c -x assembler -o /dev/null /dev/null 2>/dev/null; then
+        echo "$f"
+    fi
+}
+RT_PLACE_CFLAGS=$(rt_place_cflags "${CC:-cc}")

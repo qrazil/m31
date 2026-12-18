@@ -38,6 +38,8 @@ usage: ./dev <verb> [args...]
                        [--check|--verify] [--variant simd|scalar] [--m31-env K=V]
                        then: python3 -I bench/json/table.py [--bars] RESULTS
   simd-equiv [ARGS]    vector-op equivalence across lowerings: tests/simd/equiv.sh
+  ab OUT A B RUNS [P]  program-wide A/B of two m31 roots: bench/ab/ab.sh
+                       (trees valenum-result valenum-option zlib sha1 sha256 scan)
   g6 ARGS              neo_reader book-list rounds: $M31_NEO_READER/tests/perf/rounds.py
   nr-build ARGS        neo_reader against m31 runtime trees: scripts/nr-build.sh
                        [--rev REV] [--out DIR] [--m31c PATH] NAME=TREE...
@@ -69,6 +71,7 @@ case $verb in
     gates) heavy_run 2G env RUST_TEST_THREADS=1 bash gates.sh "$@" ;;
     gates-quick) heavy_run 2G env RUST_TEST_THREADS=1 bash gates.sh --quick ;;
     corpus) heavy_run 1G bash scripts/run.sh "$@" ;;
+    ab) heavy_run 2G bash bench/ab/ab.sh "$@" ;;
     json-suite) heavy_run 1G bash tests/json/suite.sh "$@" ;;
     json-diff) heavy_run 1G python3 -I tests/json/diff.py "$@" ;;
     json-bench)
