@@ -539,9 +539,172 @@ bool    rt_str_parse_int(Obj *o, int64_t *out);
 Obj    *rt_int_to_str(int64_t n);
 Obj    *rt_bool_to_str(bool b);
 
-/* int <-> float, both explicit in the source. */
-double  rt_i2f_val(int64_t n);
-int64_t rt_f2i_checked(double x);
+/* int <-> float, both explicit in the source. Inline: lib/math.m31 converts
+ * in its inner loops, and an out-of-line call for one cvtsi2sd was most of
+ * the cost of `float(term)`. Only the trap stays out of line. */
+static inline double rt_i2f_val(int64_t n) {
+    return (double)n;
+}
+
+/* Truncates toward zero. Casting a NaN, or a value outside the integer
+ * range, is UNDEFINED in C -- so it is checked here rather than left to
+ * whatever the target happens to do. The bound is written as a double on
+ * purpose: INT64_MAX is not representable, and comparing against it after
+ * conversion would be the same undefined cast again. */
+__attribute__((cold)) _Noreturn void rt_f2i_trap(double x);
+static inline int64_t rt_f2i_checked(double x) {
+    if (__builtin_expect(!(x >= -9223372036854775808.0 && x < 9223372036854775808.0), 0)) {
+        rt_f2i_trap(x);
+    }
+    return (int64_t)x;
+}
+
+/* ---- float built-ins ----------------------------------------------------
+ *
+ * The bodies of lib/math.m31's sqrt, trunc, floor, ceil, round, fabs,
+ * copysign and fma: the compiler replaces each of those functions' bodies
+ * with one call to the helper below (src/middle/lower/mathbuiltin.rs).
+ * Every one is an exactly rounded IEEE operation, like `/`, so the answers
+ * are the same bits as the m31 code they replace, which stays in
+ * lib/math.m31 as the specification.
+ *
+ * They are CPU instructions, not libm: a `__builtin_sqrt` or `__builtin_floor`
+ * the C compiler cannot inline becomes a call to libm's `sqrt`, which no
+ * build links (clang at any level, gcc for `round` and `fma`). So:
+ *   - x86-64: sqrtsd through the SSE2 intrinsic (baseline on every x86-64);
+ *     roundsd for trunc/floor/ceil when the target has SSE4.1, otherwise a
+ *     cvttsd2si round trip, exact below 2^52; vfmadd when the target has
+ *     FMA, otherwise a runtime CPU check and the exact software fma in
+ *     rt.c.
+ *   - aarch64: fsqrt, frintz, frintm, frintp, frinta and fmadd, one
+ *     instruction each.
+ *   - fabs and copysign are bit operations, which `__builtin_fabs` and
+ *     `__builtin_copysign` always inline.
+ *   - anything else: the __builtin_* forms, which may need -lm there.
+ * Every path is exact, so all give the same bits. -ffp-contract=off does
+ * not touch any of them. */
+#if defined(__x86_64__) || defined(__amd64__)
+#include <emmintrin.h>
+#if defined(__SSE4_1__)
+#include <smmintrin.h>
+#endif
+#if defined(__FMA__)
+#include <immintrin.h>
+#endif
+#endif
+
+static inline double rt_ffabs(double x) {
+    return __builtin_fabs(x);
+}
+
+static inline double rt_fcopysign(double x, double sign) {
+    return __builtin_copysign(x, sign);
+}
+
+static inline double rt_fsqrt(double x) {
+#if defined(__x86_64__) || defined(__amd64__)
+    __m128d v = _mm_set_sd(x);
+    return _mm_cvtsd_f64(_mm_sqrt_sd(v, v));
+#elif defined(__aarch64__)
+    double r;
+    __asm__("fsqrt %d0, %d1" : "=w"(r) : "w"(x));
+    return r;
+#else
+    return __builtin_sqrt(x);
+#endif
+}
+
+static inline double rt_ftrunc(double x) {
+#if (defined(__x86_64__) || defined(__amd64__)) && defined(__SSE4_1__)
+    __m128d v = _mm_set_sd(x);
+    return _mm_cvtsd_f64(_mm_round_sd(v, v, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC));
+#elif defined(__aarch64__)
+    double r;
+    __asm__("frintz %d0, %d1" : "=w"(r) : "w"(x));
+    return r;
+#elif defined(__x86_64__) || defined(__amd64__)
+    /* At or above 2^52 every double is whole, and NaN fails the test too.
+     * Below it the int64 round trip is exact; copysign keeps -0.0 for a
+     * negative fraction, as C's trunc does. */
+    if (!(__builtin_fabs(x) < 4503599627370496.0)) return x;
+    return __builtin_copysign((double)(int64_t)x, x);
+#else
+    return __builtin_trunc(x);
+#endif
+}
+
+static inline double rt_ffloor(double x) {
+#if (defined(__x86_64__) || defined(__amd64__)) && defined(__SSE4_1__)
+    __m128d v = _mm_set_sd(x);
+    return _mm_cvtsd_f64(_mm_round_sd(v, v, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC));
+#elif defined(__aarch64__)
+    double r;
+    __asm__("frintm %d0, %d1" : "=w"(r) : "w"(x));
+    return r;
+#elif defined(__x86_64__) || defined(__amd64__)
+    double t = rt_ftrunc(x);
+    return t > x ? t - 1.0 : t;
+#else
+    return __builtin_floor(x);
+#endif
+}
+
+static inline double rt_fceil(double x) {
+#if (defined(__x86_64__) || defined(__amd64__)) && defined(__SSE4_1__)
+    __m128d v = _mm_set_sd(x);
+    return _mm_cvtsd_f64(_mm_round_sd(v, v, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC));
+#elif defined(__aarch64__)
+    double r;
+    __asm__("frintp %d0, %d1" : "=w"(r) : "w"(x));
+    return r;
+#elif defined(__x86_64__) || defined(__amd64__)
+    /* t < x only for a positive fraction, so the +1 never makes a zero and
+     * ceil(-0.5) keeps trunc's -0.0. */
+    double t = rt_ftrunc(x);
+    return t < x ? t + 1.0 : t;
+#else
+    return __builtin_ceil(x);
+#endif
+}
+
+/* Halves away from zero, C's round. x86 has no such rounding mode, so it is
+ * trunc and the exact fraction x - trunc(x) (exact below 2^52, and 0 above
+ * it), as lib/math.m31's own `round` does it. */
+static inline double rt_fround(double x) {
+#if defined(__aarch64__)
+    double r;
+    __asm__("frinta %d0, %d1" : "=w"(r) : "w"(x));
+    return r;
+#else
+    double t = rt_ftrunc(x);
+    double frac = x - t;
+    if (frac >= 0.5) return t + 1.0;
+    if (frac <= -0.5) return t - 1.0;
+    return t;
+#endif
+}
+
+/* x * y + z with one rounding. */
+double rt_fma_soft(double x, double y, double z);
+#if (defined(__x86_64__) || defined(__amd64__)) && !defined(__FMA__) && \
+    (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("fma"))) double rt_fma_hw(double x, double y, double z);
+#endif
+static inline double rt_ffma(double x, double y, double z) {
+#if (defined(__x86_64__) || defined(__amd64__)) && defined(__FMA__)
+    return _mm_cvtsd_f64(_mm_fmadd_sd(_mm_set_sd(x), _mm_set_sd(y), _mm_set_sd(z)));
+#elif defined(__aarch64__)
+    double r;
+    __asm__("fmadd %d0, %d1, %d2, %d3" : "=w"(r) : "w"(x), "w"(y), "w"(z));
+    return r;
+#elif (defined(__x86_64__) || defined(__amd64__)) && \
+    (defined(__GNUC__) || defined(__clang__))
+    if (__builtin_cpu_supports("fma")) return rt_fma_hw(x, y, z);
+    return rt_fma_soft(x, y, z);
+#else
+    return rt_fma_soft(x, y, z);
+#endif
+}
 
 /* A generic slot -- a collection's element, an enum's payload -- is a machine
  * word, and a double does not fit one by CONVERSION, only by bit pattern.

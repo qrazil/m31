@@ -586,6 +586,18 @@ impl Lowerer {
             }
         }
         self.blocks[self.cur].params = params.clone();
+        // A float built-in (mathbuiltin.rs): the body is the instruction, and
+        // the m31 body, which gives the same bits, is not lowered.
+        if let Some(helper) = super::mathbuiltin::math_builtin(f) {
+            let d = self.new_val(ir::IrTy::F64);
+            self.push(ir::Inst::Call {
+                dst: Some(d),
+                func: helper.to_string(),
+                args: params.clone(),
+            });
+            self.terminate(Term::Ret { val: Some(d) });
+            return Ok(self.finish_func(f, params, entry));
+        }
         self.scopes.push(scope);
         // Parameters are BORROWED (docs/ir-v0.md §5.1), so they are never
         // registered as owned and never decremented here -- unless the body
@@ -626,7 +638,11 @@ impl Lowerer {
         }
         self.scopes.pop();
         self.owned.pop();
+        Ok(self.finish_func(f, params, entry))
+    }
 
+    /// The IR function from the blocks lowered so far.
+    fn finish_func(&self, f: &Func, params: Vec<ir::Value>, entry: ir::BlockId) -> ir::Func {
         let blocks: Vec<Block> = self
             .blocks
             .iter()
@@ -641,7 +657,7 @@ impl Lowerer {
             })
             .collect();
 
-        Ok(ir::Func {
+        ir::Func {
             name: f.key(),
             params,
             ret: if f.ret == Ty::Void {
@@ -652,6 +668,6 @@ impl Lowerer {
             blocks,
             types: self.types.clone(),
             entry,
-        })
+        }
     }
 }

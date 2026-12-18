@@ -119,7 +119,9 @@ pub fn callback_targets(m: &Module) -> HashSet<&str> {
 /// program. An allowlist: a new instruction kind is impure until someone
 /// shows otherwise. `Arith` may call `rt_trap`, which never returns.
 /// `RcInc` only counts up; `RcDec` and `StoreField` (which releases the old
-/// value) can free an object and so run its destructor.
+/// value) can free an object and so run its destructor. A float built-in
+/// (`rt_fsqrt` and the rest, src/middle/lower/mathbuiltin.rs) is one
+/// instruction, or rt.c's software fma, which calls nothing.
 fn is_pure(f: &Func) -> bool {
     f.blocks.iter().flat_map(|b| &b.insts).all(|i| {
         matches!(
@@ -137,7 +139,7 @@ fn is_pure(f: &Func) -> bool {
                 | Inst::LoadField { .. }
                 | Inst::RcInc { .. }
                 | Inst::Site { .. }
-        )
+        ) || matches!(i, Inst::Call { func, .. } if crate::middle::lower::is_math_builtin(func))
     })
 }
 

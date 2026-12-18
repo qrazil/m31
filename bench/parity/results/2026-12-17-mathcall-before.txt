@@ -1,0 +1,20 @@
+# per-call ns, lib/math.m31 vs glibc libm -- mathcall.sh
+# date: 2026-12-17T19:19:45-06:00
+# git: 9c2944d (0.15.0 lib/math.m31 and runtime; m31c built before S1)
+# flags: -O2 -ffp-contract=off (m31: runtime linked as in build.sh; both -lm)
+# cpu: Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz; core 11
+# rounds: 5, minimum ns per call kept
+# load average: before 1.49 1.81 1.94, after 1.53 1.80 1.93
+# name m31_ns c_ns ratio check
+sqrt      47.24     1.89   24.99x ok
+floor     15.97     2.56    6.24x ok
+round     16.35     4.14    3.95x ok
+exp      166.53     8.23   20.23x ok
+log      109.82     9.45   11.62x ok
+pow      360.19    23.22   15.51x ok
+sin       58.67    11.86    4.95x ok
+cos       72.61    13.25    5.48x ok
+tan       70.55    14.20    4.97x ok
+hypot    114.89    11.78    9.75x ok
+atan2     37.27    28.62    1.30x ok
+cbrt      85.50    24.78    3.45x ok

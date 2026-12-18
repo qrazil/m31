@@ -566,6 +566,103 @@ returns `Result<int, E>` with a two-word `E` stays out of line (C twins:
 Re-measure with the patch above if a real program shows such a hot,
 non-inlined callee, for example `apps/git` zlib (`bench/value-enums.md`
 §4).
+- **S1, landed** (owner-approved, `math_builtins` and `math_fast_paths`).
+  Four changes to `math`, none to the language:
+  1. **Built-ins.** `sqrt`, `trunc`, `floor`, `ceil`, `round`, `fabs`,
+     `copysign` and the new `fma` are exactly rounded IEEE operations. The
+     lowerer replaces each of those function bodies with one call to a
+     `static inline` helper in `runtime/rt.h`
+     (`src/middle/lower/mathbuiltin.rs`). The helper is the instruction:
+     `_mm_sqrt_sd` (sqrtsd), `roundsd` with SSE4.1 or an exact cvttsd2si
+     round trip without it, `fsqrt`/`frintz`/`frintm`/`frintp`/`frinta`/
+     `fmadd` on aarch64, `__builtin_fabs`/`__builtin_copysign` everywhere.
+     It is never `__builtin_sqrt` or `__builtin_floor` as such, because
+     gcc and clang turn those into calls to libm's `sqrt`, `floor`,
+     `round` and `fma` (clang at -O0 and -O2, gcc for `round` and `fma`),
+     and no m31 build links `-lm`. `fma` without the FMA extension is a
+     runtime CPU check, then `vfmadd` or an exact 128-bit software fma in
+     `rt.c`. The m31 bodies stay as the specification: with
+     `M31C_MATH_SPEC=1` the compiler keeps them, and
+     `tests/math/test_ulp.sh` requires both builds to print the same bits
+     on all 106,473 cases (`fma` included: the m31 `fma` is exact integer
+     arithmetic on 26-bit limbs).
+  2. **Same bits, less work.** `exponent_of` and `scale2` read and build
+     the exponent field instead of halving in a loop (up to 1,074 steps
+     for a subnormal), `log`'s series uses the 11 reciprocals as
+     constants (the same doubles `1.0 / float(n)` gave), and `float(n)`
+     and `int(x)` are inline in rt.h. Every function's answer on the
+     102,173 pre-S1 sweep cases is bit for bit the 0.15.0 answer.
+  3. **No allocation in trig, log and pow.** `Reduced` (sin, cos, tan) and
+     `Wide` (log, pow, log1p, log2, log10) were structs, one heap object
+     per call. They are value enums now, returned in registers.
+     `RT_COUNT_OPS` on 1M calls each of sin, cos, tan and 1M each of log
+     and pow: `__rt_alloc` 4,999,625 before, 25 after (the program's own
+     setup).
+  4. **exp and log fast paths** (`exp_table`, `log_table`). Each is a
+     128-entry table and a short series, with the large terms in
+     double-double and one rounding at the end: error analysis in the
+     code comments, under 0.52 ulp against the header's 1 ulp.
+     `exp_wide`'s old double-double method stays for answers near
+     overflow and underflow (outside -708 < x < 709). Its series, used
+     there and in `expm1`, is a polynomial now instead of 17 divisions in
+     a row. `pow` keeps `log_wide`, the 2^-60 double-double logarithm it
+     needs, and gets the fast `exp`. The tables are generated and checked
+     by `tests/math/tables.py` (mpmath, 300 bits), which `test_ulp.sh`
+     runs. `bounds.txt` is unchanged except for the new `fma 0`.
+
+  **S1 per call**, ns, minimum of 5 alternating pinned runs of
+  `bench/parity/mathcall/` (m31) against its libm twin `main.c`, 2M calls
+  per function over the stdlib-math argument ranges, checksums equal
+  (`results/2026-12-17-mathcall-{before,after}.txt`; load average 1.5 to
+  1.9). "Built-ins" is after change 1 and 2, "exp poly" after the series
+  change, "after" is the tip with the exp and log tables:
+
+  | function | before | built-ins | exp poly | after | C (libm) | after / C |
+  |---|---:|---:|---:|---:|---:|---:|
+  | sqrt | 47.24 | 1.95 | 2.25 | 2.25 | 1.96 | 1.15x |
+  | floor | 15.97 | 3.55 | 3.58 | 3.65 | 2.63 | 1.39x |
+  | round | 16.35 | 4.45 | 4.51 | 3.95 | 3.78 | 1.04x |
+  | exp | 166.53 | 101.12 | 42.51 | 24.55 | 8.13 | 3.02x |
+  | log | 109.82 | 44.13 | 41.77 | 31.64 | 9.44 | 3.35x |
+  | pow | 360.19 | 223.68 | 135.87 | 124.27 | 23.21 | 5.35x |
+  | sin | 58.67 | 24.35 | 24.59 | 26.48 | 11.81 | 2.24x |
+  | cos | 72.61 | 30.31 | 30.04 | 30.05 | 13.93 | 2.16x |
+  | tan | 70.55 | 37.31 | 36.54 | 36.70 | 14.35 | 2.56x |
+  | hypot | 114.89 | 52.16 | 48.49 | 49.79 | 11.81 | 4.22x |
+  | atan2 | 37.27 | 32.24 | 31.92 | 32.05 | 28.35 | 1.13x |
+  | cbrt | 85.50 | 82.01 | 81.81 | 81.45 | 25.11 | 3.24x |
+
+  The C compiler inlines the built-ins: the m31 binary has `sqrtsd` and no
+  call to libm (`objdump -d`; before S1 it had no `sqrtsd`). What is left:
+  `pow` is `log_wide` (the 2^-60 double-double log it needs) plus
+  `pow_whole`'s double-double squaring; `cbrt` is six Newton steps with
+  two divisions each; `hypot` is three Veltkamp products; sin, cos and tan
+  keep their stack probe and the out-of-line reduction. None of those is
+  in S1's scope; each would need its own fast path with its own error
+  analysis.
+
+  **Accuracy.** `test_ulp.sh` passes with `bounds.txt` unchanged (plus
+  `fma 0`), gcc and clang agree, and the built-ins equal the m31 bodies.
+  Max ulp is unchanged for every function; `log`'s max on the sweep went
+  from 1 to 0. A separate sample of 600,000 `exp`, 600,000 `log` and
+  300,000 `pow` arguments against mpmath: `exp` 596 not correctly rounded
+  (767 before), max 1 ulp; `log` 135, max 1 ulp; `pow` max 2 ulp, as
+  before.
+
+  **Workloads.** `bench/parity/run.sh -n 11 stdlib_math nbody`, before
+  (the pre-S1 compiler and runtime) and after
+  (`results/2026-12-17-s1-{before,after}.txt`; load average 1.7 to 3.0,
+  spread <= 5%, outputs OK). `stdlib_math` is the benchmark repo's
+  stdlib-math workload (7.98x there), added to the parity suite:
+
+  | workload | m31 before (s) | m31 after (s) | C (s) | m31/C before | m31/C after |
+  |---|---:|---:|---:|---:|---:|
+  | stdlib_math | 6.372 | 2.491 | 1.067 / 1.078 | 5.97x | 2.31x |
+  | nbody | 4.162 | 1.178 | 0.441 / 0.445 | 9.44x | 2.65x |
+
+  nbody's remaining gap is the probe and refcount work above (F2, an array
+  of references), no longer `sqrt`. stdlib_math's is `pow`, `cbrt`,
+  `hypot` and the trig reductions (per-call table). M9 moves both rows.
 - **C1** (new, from this checkpoint): make `rt_str_byte_at` a static inline
   in rt.h, like `rt_bytes_get`. It wins +29% on bytescan and nothing
   elsewhere, which is below Q3's ">= 2 workloads" bar, and it is not

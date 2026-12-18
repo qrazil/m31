@@ -26,6 +26,8 @@ mod decl;
 mod expr;
 mod hold;
 mod lambda;
+mod mathbuiltin;
+pub use mathbuiltin::is_math_builtin;
 mod native;
 mod privacy;
 mod refcount;

@@ -20,7 +20,10 @@ pow gets its own pairs: specials x specials, whole exponents, fractions,
 bases near 1, negative bases. The other two-argument functions (atan2,
 hypot, fmod, copysign, fmin, fmax) get specials x specials, random pairs over
 the whole range and near 1, and pairs aimed at their own edges; fclamp gets
-ordered bounds; nan() and inf() one case each.
+ordered bounds; nan() and inf() one case each. fma, drawn last, gets
+specials cubed, random triples over the whole range and near 1, products
+cancelled by z to within a few ulps, and products in the subnormal and
+overflow ranges; its reference is exact rational arithmetic.
 
 The reference is mpmath at >= 200 bits (more when an argument or the answer's
 scale needs it), rounded ONCE to double with Python's correctly rounded
@@ -62,6 +65,8 @@ MORE_UNARY = ["asin", "acos", "atan", "sinh", "cosh", "tanh", "log2", "log10", "
 MORE_BINARY = ["atan2", "hypot", "fmod", "copysign", "fmin", "fmax"]
 TERNARY = ["fclamp"]
 NULLARY = ["nan", "inf"]
+# Drawn after everything else, for the same reason.
+FMA = ["fma"]
 MASK64 = (1 << 64) - 1
 INF = float("inf")
 NAN = float("nan")
@@ -317,6 +322,35 @@ def fclamp_inputs(rng):
     return out
 
 
+def fma_inputs(rng):
+    edges = [0.0, -0.0, 1.0, -1.0, INF, -INF, NAN, from_bits(1), from_bits(1 << 52),
+             from_bits(0x7FEFFFFFFFFFFFFF), 0.5, 3.0, 2.0**-537, 2.0**512]
+    out = [(a, b, c) for a in edges[:10] for b in edges[:10] for c in edges[:10]]
+    for _ in range(600):
+        out.append((rand_double(rng, 1, 2046), rand_double(rng, 1, 2046), rand_double(rng, 1, 2046)))
+    for _ in range(600):
+        out.append((rand_double(rng, 1000, 1046), rand_double(rng, 1000, 1046), rand_double(rng, 950, 1096)))
+    for _ in range(800):
+        # z within a few ulps of -x*y: the sum cancels most of the product.
+        x, y = rand_double(rng, 900, 1146), rand_double(rng, 900, 1146)
+        p = x * y
+        if math.isfinite(p) and p != 0:
+            z = from_bits((bits(-p) + rng.randint(-3, 3)) & MASK64)
+            out.append((x, y, z))
+    for _ in range(400):
+        # Subnormal and near-subnormal products and sums.
+        out.append((rand_double(rng, 400, 600), rand_double(rng, 0, 600), rand_double(rng, 0, 30)))
+    for _ in range(300):
+        # Near overflow.
+        out.append((rand_double(rng, 1500, 1600), rand_double(rng, 1500, 1600), rand_double(rng, 2040, 2046)))
+    for _ in range(300):
+        # z far above or far below the product: it only breaks ties.
+        x, y = rand_double(rng, 1000, 1046), rand_double(rng, 1000, 1046)
+        out.append((x, y, rand_double(rng, 1, 600)))
+        out.append((x, y, rand_double(rng, 1400, 2046)))
+    return out
+
+
 def all_cases():
     rng = random.Random(SEED)
     cases = []
@@ -334,6 +368,8 @@ def all_cases():
         cases += [(name, args) for args in fclamp_inputs(rng)]
     for name in NULLARY:
         cases.append((name, ()))
+    for name in FMA:
+        cases += [(name, args) for args in fma_inputs(rng)]
     return cases
 
 
@@ -536,7 +572,26 @@ def ref_more(name, args):
     raise SystemExit(f"ulp_oracle.py: no reference for {name}")
 
 
+def ref_fma(x, y, z):
+    """x * y + z rounded once: exact in Fractions, IEEE rules for the rest."""
+    from fractions import Fraction
+    if not (math.isfinite(x) and math.isfinite(y)) or x == 0 or y == 0:
+        return x * y + z  # exact product, or special: one rounding either way
+    if not math.isfinite(z):
+        return z
+    exact = Fraction(x) * Fraction(y) + Fraction(z)
+    if exact == 0:
+        return 0.0  # exact cancellation of nonzero terms is +0
+    try:
+        r = exact.numerator / exact.denominator  # correctly rounded
+    except OverflowError:
+        return INF if exact > 0 else -INF
+    return (r if exact > 0 else -0.0) if r == 0 else r
+
+
 def reference(name, args):
+    if name == "fma":
+        return ref_fma(*args)
     if name in MORE_UNARY or name in MORE_BINARY or name in TERNARY or name in NULLARY:
         return ref_more(name, args)
     x = args[0]
@@ -626,11 +681,12 @@ def check(cases_path, got_path, bounds_path):
     if len(got) != len(cases):
         print(f"FAIL driver answered {len(got)} of {len(cases)} cases")
         return 1
-    stats = {}  # group -> [count, max, worst]
+    stats = {}  # group -> [count, max, worst, not correctly rounded]
 
     def note(group, d, detail):
-        s = stats.setdefault(group, [0, -1, None])
+        s = stats.setdefault(group, [0, -1, None, 0])
         s[0] += 1
+        s[3] += d > 0
         if d > s[1]:
             s[1], s[2] = d, detail
 
@@ -653,10 +709,10 @@ def check(cases_path, got_path, bounds_path):
             print(f"FAIL {group}: bound row but no cases")
             failed.append(group)
             continue
-        count, worst, detail = stats[group]
+        count, worst, detail, inexact = stats[group]
         shown = "inf" if worst == math.inf else str(worst)
         ok = worst <= bounds[group]
-        print(f"{'ok  ' if ok else 'FAIL'} {group:<10} max ulp {shown:>3}  bound {bounds[group]}  ({count} cases)")
+        print(f"{'ok  ' if ok else 'FAIL'} {group:<10} max ulp {shown:>3}  bound {bounds[group]}  ({count} cases, {inexact} not correctly rounded)")
         if worst > 0:
             print(f"     worst: {detail}")
         if not ok:

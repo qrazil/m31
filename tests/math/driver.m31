@@ -171,6 +171,8 @@ for (str line in read_input().split("\n")) {
             result = binary(fields[0], arg(fields, 1), arg(fields, 2));
         } else if (fields[0] == "fclamp") {
             result = math.fclamp(arg(fields, 1), arg(fields, 2), arg(fields, 3));
+        } else if (fields[0] == "fma") {
+            result = math.fma(arg(fields, 1), arg(fields, 2), arg(fields, 3));
         } else {
             trap("driver.m31 has no function of three arguments " + fields[0]);
         }

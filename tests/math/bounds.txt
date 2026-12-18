@@ -43,3 +43,5 @@ atan2      2
 sinh       2
 cosh       2
 tanh       2
+# Added with the float built-ins (S1): rounded once, so exact.
+fma        0

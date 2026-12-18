@@ -22,6 +22,7 @@
  *   math.atan2(y, x)           -> float   within 2 ulp
  *   math.sinh, cosh, tanh(x)   -> float   within 2 ulp
  *   math.fmod(x, d), copysign(x, s)    -> float   exact
+ *   math.fma(x, y, addend)     -> float   x * y + addend rounded once
  *   math.to_degrees(r), to_radians(d)  -> float   CPython's bits
  *
  * Every bound above is measured, not argued from the method:
@@ -40,13 +41,24 @@
  * here asks the platform; and the standard library is evidence that the
  * language can do real numerical work, not a thin coat over somebody else's.
  *
+ * Eight functions are also CPU instructions: `sqrt`, `trunc`, `floor`,
+ * `ceil`, `round`, `fabs`, `copysign` and `fma` are exactly rounded IEEE
+ * operations, like `/`, and the compiler replaces their bodies below with
+ * the instruction (`sqrtsd`, `roundsd`, `fsqrt`, `fmadd`, ...; never libm;
+ * src/middle/lower/mathbuiltin.rs and runtime/rt.h). The m31 bodies stay
+ * as their specification: tests/math/test_ulp.sh also builds with
+ * `M31C_MATH_SPEC=1`, which keeps them, and requires the same bits.
+ *
  * Accuracy, measured by tests/math/test_ulp.sh against mpmath rounded once
  * to double, on ~3,300 values per function across the whole range,
  * subnormals included: `sqrt`, `floor`, `ceil`, `round` and `trunc` are
  * exact -- the correctly rounded answer, bit for bit what C gives. `exp` and
- * `log` are within 1 ulp of it and exact for over 99% of inputs: both work
- * in double-double (a float plus the rounding error it missed) and round
- * once at the end. `pow` is within 1 ulp for a whole exponent and within 3
+ * `log` are within 1 ulp of it (about half an ulp by their error analysis)
+ * and exact for over 99% of inputs: each uses a 128-entry table and a short
+ * series, with the large terms carried in double-double (a float plus the
+ * rounding error it missed) and one rounding at the end; near overflow and
+ * underflow `exp` falls back to the slower double-double method. `pow` is
+ * within 1 ulp for a whole exponent and within 3
  * otherwise. `sin`, `cos` and `tan` are within 1 ulp over every finite
  * double, 1e300 included: their argument is reduced by pi/2 exactly enough
  * that no double comes out wrong. tests/math/bounds.txt holds these claims and the harness fails
@@ -253,20 +265,183 @@ pub float exp(float x) {
 
 /* A float and the rounding error it missed: the pair carries about 106 bits,
  * which is what lets `log` and `pow` round only once, at the end. */
-type Wide {
-    float high;
-    float low;
+enum Wide {
+    Pair(float, float);
+}
+
+/* A Wide's two parts. It is an enum rather than a struct because an enum
+ * of scalars is a value: no heap object per `log` or `pow` call. */
+float high_of(Wide wide) {
+    match (wide) {
+        case Pair(float high, _): {
+            return high;
+        }
+    }
+}
+
+float low_of(Wide wide) {
+    match (wide) {
+        case Pair(_, float low): {
+            return low;
+        }
+    }
 }
 
 /* e raised to `high + low`, where low is far below an ulp of high.
+ *
+ * Where the answer is a normal float, exp_table: a table of 2^(i/128) and
+ * a short series, within 0.52 ulp. Near overflow and underflow,
+ * exp_wide_edges, the double-double method that was all of `exp` before
+ * (0.15.0), which also rounds subnormal answers once. */
+float exp_wide(float high, float low) {
+    if (high > -708.0 && high < 709.0) {
+        return exp_table(high, low);
+    }
+    return exp_wide_edges(high, low);
+}
+
+/* e^(high + low) for -708 < high < 709, by a table of 2^(i/128).
+ *
+ * x = (128q + i) ln2/128 + r with |r| <= ln2/256 (0.0028), so
+ * e^x = 2^q * 2^(i/128) * e^r. k = 128q + i is |x| * 128/ln2 rounded,
+ * below 2^17 in magnitude here, and ln2/128 is split into EXP_STEP_HIGH,
+ * which has 36 significant bits, so k times it is exact, and EXP_STEP_LOW,
+ * the rest. x - k * EXP_STEP_HIGH is exact too: for k != 0 the two are
+ * within a factor of two (Sterbenz), and for k = 0 it is x. The reduced
+ * argument is carried as r + r_lo, which takes in `low` and the low part
+ * of the step.
+ *
+ * e^r - 1 = r + r^2/2 + r^3/6 + r^4/24 + r^5/120 leaves out r^6/720, under
+ * 2^-60. 2^(i/128) is the double-double EXP2_HIGH[i] + EXP2_LOW[i], each
+ * rounded once from the exact value (tests/math/tables.py writes
+ * them). The answer is T_hi + (T_lo + T_hi * (e^r - 1)), where everything
+ * inside the bracket is below 2^-8 of T_hi, so its rounding errors and
+ * the series' are together under 2^-60 of the answer: 0.004 ulp on top of
+ * the final addition's half ulp. The answer is normal, so the scaling by
+ * 2^q is exact. */
+float exp_table(float high, float low) {
+    float multiple = round(high * EXP_STEPS_PER_UNIT);
+    int steps = int(multiple);
+    float reduced = high - multiple * EXP_STEP_HIGH;
+    float small = low - multiple * EXP_STEP_LOW;
+    float rest = reduced + small;
+    float rest_lo = two_sum_error(reduced, small, rest);
+    float square = rest * rest;
+    float series = rest + (rest_lo + square * (0.5 + rest * (0.16666666666666666 + rest * (4.1666666666666664e-2 + rest * 8.333333333333333e-3))));
+    int index = steps & 127;
+    float table_high = EXP2_HIGH[index];
+    float scaled = table_high + (EXP2_LOW[index] + table_high * series);
+    return scaled * pow2(steps >> 7);
+}
+
+/* 128/ln2, and ln2/128 as a 36-bit head and the double nearest the rest. */
+const float EXP_STEPS_PER_UNIT = 184.6649652337873;
+const float EXP_STEP_HIGH = 5.415212348111709e-3;
+const float EXP_STEP_LOW = 1.2864023111638346e-14;
+
+/* 2^(i/128) for i in 0 .. 128: the nearest double, and the double nearest
+ * what it missed. */
+const List<float> EXP2_HIGH = [
+    1.0, 1.0054299011128027, 1.0108892860517005, 1.016378314910953,
+    1.0218971486541166, 1.0274459491187637, 1.0330248790212284,
+    1.0386341019613787, 1.0442737824274138, 1.0499440858006872,
+    1.0556451783605572, 1.061377227289262, 1.0671404006768237,
+    1.0729348675259756, 1.0787607977571199, 1.0846183622133092,
+    1.0905077326652577, 1.0964290818163769, 1.102382583307841,
+    1.1083684117236787, 1.1143867425958924, 1.1204377524096067,
+    1.1265216186082418, 1.1326385195987192, 1.1387886347566916,
+    1.1449721444318042, 1.1511892299529827, 1.1574400736337511,
+    1.1637248587775775, 1.1700437696832502, 1.1763969916502812,
+    1.182784710984341, 1.189207115002721, 1.1956643920398273,
+    1.202156731452703, 1.2086843236265816, 1.215247359980469,
+    1.2218460329727576, 1.22848053610687, 1.2351510639369334,
+    1.241857812073484, 1.2486009771892048, 1.255380757024691,
+    1.2621973503942507, 1.2690509571917332, 1.275941778396392,
+    1.2828700160787783, 1.2898358734066657, 1.2968395546510096,
+    1.3038812651919358, 1.3109612115247644, 1.318079601266064,
+    1.3252366431597413, 1.3324325470831615, 1.339667524053303,
+    1.3469417862329458, 1.3542555469368927, 1.3616090206382248,
+    1.3690024229745905, 1.3764359707545302, 1.383909881963832,
+    1.3914243757719262, 1.3989796725383112, 1.4065759938190154,
+    1.4142135623730951, 1.4218926021691656, 1.42961333839197,
+    1.4373759974489824, 1.4451808069770467, 1.4530279958490526,
+    1.460917794180647, 1.4688504333369818, 1.4768261459394993,
+    1.4848451658727524, 1.4929077282912648, 1.5010140696264256,
+    1.5091644275934228, 1.5173590411982147, 1.5255981507445384,
+    1.533881997840956, 1.5422108254079407, 1.550584877685, 1.559004400237837,
+    1.567469639965553, 1.5759808451078865, 1.5845382652524937,
+    1.593142151342267, 1.6017927556826934, 1.6104903319492543,
+    1.6192351351948637, 1.6280274218573478, 1.6368674497669644,
+    1.645755478153965, 1.6546917676561943, 1.6636765803267364,
+    1.6727101796415966, 1.681792830507429, 1.6909247992693053,
+    1.7001063537185235, 1.709337763100463, 1.718619298122478,
+    1.7279512309618377, 1.7373338352737062, 1.746767386199169,
+    1.7562521603732995, 1.7657884359332727, 1.7753764925265212,
+    1.785016611318935, 1.7947090750031072, 1.804454167806624,
+    1.8142521755003989, 1.8241033854070534, 1.8340080864093424,
+    1.843966568958626, 1.8539791250833855, 1.864046048397789, 1.8741676341103,
+    1.8843441790323345, 1.8945759815869656, 1.9048633418176741,
+    1.9152065613971474, 1.925605943636125, 1.9360617934922943,
+    1.9465744175792332, 1.9571441241754002, 1.9677712232331759,
+    1.978456026387951, 1.9891988469672663
+];
+
+const List<float> EXP2_LOW = [
+    0.0, 9.499186535455032e-17, -1.5234778603368577e-17, -5.77217007319966e-17,
+    5.109225028973444e-17, -4.9560741746453704e-17, 7.600838874027088e-18,
+    5.996273788852511e-17, 8.551889705537965e-17, 5.592937848127003e-17,
+    1.759325738772092e-18, -1.1973537085365658e-17, -7.899853966841582e-17,
+    -3.839668843358824e-18, -6.656660436056593e-17, 3.166152845816346e-17,
+    -3.046782079812471e-17, -5.919933484449316e-17, 5.2660368715706944e-17,
+    -8.786813845180527e-17, 1.0410278456845571e-16, -6.201085906554179e-17,
+    5.165856758795457e-17, 3.237356166738e-17, 8.912812676025408e-17,
+    4.6412898921700107e-17, 3.250710218863827e-17, -9.1238712311344e-17,
+    3.8292048369240935e-17, -1.8477442017900047e-18, 5.554203254218079e-17,
+    1.542975430079076e-17, 3.982015231465646e-17, 4.6166036704814814e-17,
+    6.644981499252301e-17, -4.746725945228984e-17, -7.712630692681488e-17,
+    -1.0611021211402691e-16, -1.89878163130253e-17, -1.0755244344307841e-16,
+    4.658027591836937e-17, -8.261810999021964e-17, -6.7113898212968784e-18,
+    -3.0844648874738465e-17, 2.667932131342186e-18, 9.91543024421429e-17,
+    1.713594918243561e-17, 8.949257530897592e-17, 2.5382502794888315e-17,
+    8.647675598267871e-17, -7.181536135519454e-17, -5.4579558271491535e-17,
+    -2.8587312100388614e-17, -5.101586630916744e-17, 8.927282594831732e-17,
+    3.224065101254679e-17, 7.70094837980299e-17, 1.533787661270668e-18,
+    9.593797919118849e-17, -6.898588935871801e-17, -6.770511658794786e-17,
+    -4.9061748652889893e-17, -9.614213209051323e-17, 7.034914812136422e-18,
+    -9.667293313452913e-17, -1.6077828915890244e-17, -1.2031642489053655e-17,
+    -4.2040340164675566e-17, -3.0237581349939873e-17, -5.779948609396106e-17,
+    -5.600377186075216e-17, 8.465882756533628e-17, -3.483994556892796e-17,
+    1.0780086764407481e-16, 1.4192920154284036e-17, -6.413767275790235e-17,
+    -1.016455327754295e-16, -4.308699472043341e-17, -1.1024941712342561e-16,
+    8.875226844438446e-17, 7.949834809697621e-17, -1.4600706590689385e-17,
+    3.7812070533575275e-17, -1.0352061768849722e-16, -1.0136916471278304e-17,
+    -1.9337717034585703e-17, -1.0094406542311964e-16, -6.054917453527784e-17,
+    2.4707192569797888e-17, 2.0941334154229092e-17, -6.712955084707084e-17,
+    7.698325071319876e-17, -1.0125679913674773e-16, 9.643294303196029e-17,
+    5.8909926967131e-17, -5.476715964599563e-17, 8.199010020581497e-17,
+    -9.66967147439488e-17, -8.0237193703977e-18, -9.868779456632931e-17,
+    -1.851380418263111e-17, -1.0750981861204642e-16, 3.164389299292957e-17,
+    -1.0752290483507515e-16, 2.960140695448873e-17, 9.461315018083268e-17,
+    6.429731796556572e-17, 1.5330400121031314e-17, 1.8227458427912087e-17,
+    -5.177222408793318e-17, -9.969531538920349e-17, -1.0159627862277083e-16,
+    3.283107224245627e-17, -5.939742026949965e-17, 9.761887490727594e-17,
+    6.540912680620572e-17, -6.122763413004143e-17, -8.226593125533711e-17,
+    3.4034035352165297e-17, 6.533857514718279e-17, -1.0619946056195963e-16,
+    -9.914963769693741e-17, 1.0332385960676326e-16, 6.811022349533877e-17,
+    8.960767791036668e-17, -1.0314928011531132e-16, 4.0388753109278167e-17,
+    8.2051326383692e-18
+];
+
+/* exp_wide outside the table's range: below -708 the answer is subnormal
+ * or zero, above 709 it is near or past overflow.
  *
  * Reduce to r = high + low - k*ln2 with |r| <= ln2/2 -- k*ln2_hi is exact
  * and so is high minus it, the two being within a factor of two -- then
  * e^r = 1 + r + r^2/2 + r^3/6 * (1 + r/4 (1 + r/5 (...))), with the first
  * three terms summed in double-double and the cubic tail, under 0.007, in
  * plain floats: its few rounding errors are a few hundredths of an ulp of the
- * answer. 20 terms is past double precision for |r| < 0.35. Scale by 2^k. */
-float exp_wide(float high, float low) {
+ * answer (exp_series has the tail). Scale by 2^k. */
+float exp_wide_edges(float high, float low) {
     if (is_nan(high)) {
         return high;
     }
@@ -283,14 +458,7 @@ float exp_wide(float high, float low) {
     float rest_lo = two_sum_error(reduced, small, rest);
     float square = rest * rest;
     float square_lo = two_prod_error(rest, rest, square);
-    /* Horner form, innermost term first, for the same reason as `log`'s
-     * series: the small terms are summed before they meet the large ones. */
-    float series = 1.0;
-    int term = 20;
-    while (term >= 4) {
-        series = 1.0 + rest * series / float(term);
-        term = term - 1;
-    }
+    float series = exp_series(rest, square);
     float cubic = rest * square * series / 6.0;
     float linear = 1.0 + rest;
     float half_square = square / 2.0;
@@ -302,6 +470,22 @@ float exp_wide(float high, float low) {
     return scale2(quadratic + tail, int(multiple));
 }
 
+/* 1 + r/4 (1 + r/5 (1 + ... )), the factor of r^3/6 in e^r, for
+ * |r| <= ln2/2 and square = r*r: the sum of 6 r^j / (j+3)! for j up to 11,
+ * each coefficient the nearest double, as two polynomials in r^2 (even and
+ * odd j) so the two chains of multiply-adds run side by side. The first
+ * term left out, j = 12, is under 2^-56 of the sum, and the sum is under
+ * 0.007 of e^r, so truncation and the plain-float roundings here (a few
+ * ulps of the sum) stay below 2^-59 of the answer -- a few hundredths of
+ * an ulp. This was the same series to j = 17 by repeated division, `1 +
+ * r * s / n` for n from 20 down to 4: seventeen divisions in a row, most
+ * of the cost of `exp`. */
+float exp_series(float rest, float square) {
+    float even = 0.05 + square * (1.1904761904761906e-3 + square * (1.6534391534391536e-5 + square * (1.5031265031265032e-7 + square * 9.635426302092969e-10)));
+    float odd = 0.25 + square * (8.333333333333333e-3 + square * (1.4880952380952382e-4 + square * (1.6534391534391535e-6 + square * (1.252605419272086e-8 + square * 6.882447358637835e-11))));
+    return 1.0 + square * even + rest * odd;
+}
+
 /* The rounding error of s = a + b, exactly: a + b - s. Knuth's two-sum,
  * which needs no ordering of |a| and |b|. */
 float two_sum_error(float left, float right, float sum) {
@@ -309,29 +493,38 @@ float two_sum_error(float left, float right, float sum) {
     return (left - (sum - right_part)) + (right - right_part);
 }
 
-/* x * 2^k, one exact doubling at a time. Going through the subnormal range
- * in single steps rounds once per step instead of once in total, so the
- * scale-down is split: most of it while the value is still normal. */
+/* x * 2^k, by exact powers of two built from their bits. Up, a product is
+ * exact or overflows to infinity, so steps of 2^1023 give what one step
+ * would. Down, the value must not pass through the subnormal range on the
+ * way, where each step would round: everything past 2^-1000 is taken
+ * first, while the value is still normal (or already so small that the
+ * last 2^-1000 sends it to zero whichever way), and the rest in one
+ * multiplication that rounds once. */
 float scale2(float x, int exponent) {
     float y = x;
     int remaining = exponent;
-    while (remaining > 0) {
-        y = y * 2.0;
-        remaining = remaining - 1;
+    while (remaining > 1023) {
+        y = y * pow2(1023);
+        remaining = remaining - 1023;
+    }
+    if (remaining > 0) {
+        return y * pow2(remaining);
     }
     while (remaining < -1000) {
-        y = y / 2.0;
-        remaining = remaining + 1;
+        int step = max(remaining + 1000, -1000);
+        y = y * pow2(step);
+        remaining = remaining - step;
     }
     if (remaining < 0) {
-        float factor = 1.0;
-        while (remaining < 0) {
-            factor = factor / 2.0;
-            remaining = remaining + 1;
-        }
-        y = y * factor;
+        y = y * pow2(remaining);
     }
     return y;
+}
+
+/* 2^k for -1022 <= k <= 1023, a normal float: the biased exponent field
+ * and nothing else. */
+float pow2(int exponent) {
+    return float.from_bits(exponent + 1023 << 52);
 }
 
 /** The natural logarithm. Within 1 ulp. log(0) is -inf and a negative
@@ -346,8 +539,160 @@ pub float log(float x) {
     if (!is_finite(x)) {
         return x;
     }
-    return log_wide(x).high;
+    return log_table(x);
 }
+
+/* log(x) for finite x > 0, within 0.52 ulp, by a table of log(i/128).
+ *
+ * x = m * 2^k with m in [sqrt(1/2), sqrt(2)), from the bits, as log_wide
+ * does. c = i/128 is the nearest multiple of 1/128 to m (i in 91 .. 181),
+ * so |m - c| <= 1/256 and m - c is exact (Sterbenz). Then
+ * log(x) = k ln2 + log(c) + log(1 + u) with u = (m - c)/c, |u| < 0.0056.
+ *
+ * u is carried as a double-double, because log(c) and log(1 + u) can cancel
+ * to half their size (m just past c's interval edge towards 1), and a
+ * plain u would then cost an ulp: q = (m - c) * (1/c) rounded, and the rest
+ * (m - c - q*c) / c from the exact remainder -- c has 8 significant bits,
+ * so q*c is two exact products of q's Veltkamp halves. For i = 128, c is 1
+ * and u = m - 1 exactly, which is what keeps log(x) near x = 1 accurate
+ * relative to its own small size.
+ *
+ * log(1 + u) - u is the series -u^2/2 + u^3/3 - ... - u^8/8, whose first
+ * term left out, u^9/9, is under 2^-60 of u. The three large terms --
+ * k*ln2_hi (exact), log(c)'s head and u's head -- are added with their
+ * rounding errors kept, and everything small is summed apart and added
+ * once at the end: the result is the exact sum to within about 2^-60
+ * relative, so one rounding, half an ulp, is all that reaches the answer. */
+float log_table(float x) {
+    int exponent = exponent_of(x);
+    float mantissa = scale2(x, 0 - exponent);
+    if (mantissa >= 1.4142135623730951) {
+        mantissa = mantissa / 2.0;
+        exponent = exponent + 1;
+    }
+    int index = int(mantissa * 128.0 + 0.5);
+    float center = float(index) / 128.0;
+    float inverse = LOG_C_INVERSE[index - LOG_FIRST];
+    float offset = mantissa - center;
+    float fraction = offset * inverse;
+    float fraction_high = split_hi(fraction);
+    float fraction_low = fraction - fraction_high;
+    float fraction_lo = (offset - fraction_high * center - fraction_low * center) * inverse;
+    float square = fraction * fraction;
+    float series = square * (-0.5 + fraction * (0.3333333333333333 + fraction * (-0.25 + fraction * (0.2 + fraction * (-0.16666666666666666 + fraction * (0.14285714285714285 - fraction * 0.125))))));
+    float whole_part = float(exponent) * ln2_hi();
+    float table_high = LOG_C_HIGH[index - LOG_FIRST];
+    float sum = whole_part + table_high;
+    float sum_lo = two_sum_error(whole_part, table_high, sum);
+    float total = sum + fraction;
+    float total_lo = two_sum_error(sum, fraction, total);
+    float small = sum_lo + total_lo + (float(exponent) * ln2_lo() + LOG_C_LOW[index - LOG_FIRST] + fraction_lo + series);
+    return total + small;
+}
+
+/* log(i/128) and 128/i for i from LOG_FIRST to 181 (tests/math/tables.py
+ * writes them): log's head, the double nearest what it missed, and the
+ * reciprocal rounded once. */
+const int LOG_FIRST = 91;
+
+const List<float> LOG_C_HIGH = [
+    -0.34117075740276714, -0.33024168687057687, -0.3194307707663612,
+    -0.3087354816496133, -0.29815337231907635, -0.2876820724517809,
+    -0.27731928541623435, -0.26706278524904525, -0.2569104137850272,
+    -0.24686007793152578, -0.2369097470783577, -0.22705745063534608,
+    -0.2173012756899814, -0.2076393647782445, -0.1980699137620938,
+    -0.18859116980755003, -0.179201429457711, -0.16989903679539747,
+    -0.16068238169047347, -0.15154989812720093, -0.14250006260728304,
+    -0.13353139262452263, -0.1246424452072766, -0.1158318155251217,
+    -0.1070981355563671, -0.09844007281325252, -0.08985632912186105,
+    -0.0813456394539524, -0.07290677080808779, -0.06453852113757118,
+    -0.05623971832287608, -4.8009219186360606e-2, -3.9845908547199674e-2,
+    -0.0317486983145803, -2.3716526617316044e-2, -1.5748356968139168e-2,
+    -7.843177461025893e-3, 0.0, 7.782140442054949e-3, 1.5504186535965254e-2,
+    0.02316705928153438, 3.0771658666753687e-2, 0.0383188643021366,
+    0.0458095360312942, 5.3244514518812285e-2, 0.06062462181643484,
+    0.06795066190850775, 0.07522342123758753, 0.08244366921107459,
+    0.08961215868968714, 0.09672962645855111, 0.10379679368164356,
+    0.11081436634029011, 0.11778303565638346, 0.12470347850095724,
+    0.13157635778871926, 0.13840232285911913, 0.1451820098444979,
+    0.15191604202584197, 0.15860503017663857, 0.16524957289530717,
+    0.17185025692665923, 0.1784076574728183, 0.184922338494012,
+    0.19139485299962947, 0.19782574332991987, 0.2042155414286909,
+    0.21056476910734964, 0.21687393830061436, 0.22314355131420976,
+    0.22937410106484582, 0.2355660713127669, 0.24171993688714516,
+    0.24783616390458127, 0.25391520998096345, 0.25995752443692605,
+    0.26596354849713794, 0.27193371548364176, 0.2778684510034563,
+    0.2837681731306446, 0.28963329258304266, 0.2954642128938359,
+    0.3012613305781618, 0.3070250352949119, 0.3127557100038969,
+    0.3184537311185346, 0.324119468654212, 0.329753286372468,
+    0.3353555419211378, 0.3409265869705932, 0.34646676734620857
+];
+
+const List<float> LOG_C_LOW = [
+    1.9366790062602867e-17, 1.0828321637483858e-17, -1.354256857264811e-18,
+    1.6199186085148102e-17, 1.720695867445866e-17, -2.607160616442564e-17,
+    7.44528405583513e-18, 7.32891532732017e-18, -2.502843296152504e-17,
+    -1.361743371748368e-17, -1.9682402978398164e-18, -9.551415762738488e-18,
+    -1.6168452453763015e-18, -1.2053243216686129e-17, -3.742843482461439e-18,
+    7.432164219196925e-18, 1.0785017454858423e-17, 4.868008764439071e-19,
+    3.650183553047837e-18, -5.1669593684615594e-18, 9.926388234225749e-18,
+    3.664457663660085e-18, 5.808912678940971e-18, -4.338484369808096e-18,
+    1.73705104015906e-18, 4.439009633675136e-18, 6.273760163689594e-19,
+    -5.07707635593117e-18, 6.306860257532778e-18, 6.470486661692933e-18,
+    3.2835149805605613e-18, -1.4390903347292205e-18, 3.129547680315208e-18,
+    -3.0382263084680858e-18, 1.5774243488668215e-18, -1.0021578630528974e-18,
+    -2.764708154124904e-19, 0.0, -1.2819179123343845e-20,
+    -3.278321022892429e-19, -1.1769544932063305e-18, 1.0431732029005968e-18,
+    -2.357996157351286e-18, 1.902959866474257e-18, -1.665575816973663e-18,
+    2.6424025938726934e-18, -1.2802141240611733e-18, -5.930604196293241e-18,
+    5.700437773813987e-18, -5.4268129336647135e-18, -5.597397486289965e-19,
+    5.47772415726659e-18, 1.183748342825649e-18, -1.1971685747593677e-18,
+    -4.6522609636496624e-18, 1.1123000879729588e-17, 4.447777301357527e-18,
+    8.242418783022475e-18, 6.4838631244022194e-18, 1.1257003872182592e-17,
+    -1.0094935622322628e-17, -6.0224538210113705e-18, -1.2432553788701131e-17,
+    3.0236614153574064e-18, -1.2129496905792884e-17, 1.2821194372980142e-17,
+    2.7338281018722773e-18, -4.249405314729895e-18, 4.551026193234283e-18,
+    -9.091270597324799e-18, 9.927671823978025e-18, -2.3943371495187355e-18,
+    8.900990022166643e-18, -1.2432209578702523e-17, -8.048097394424201e-18,
+    2.069806938978935e-17, 5.3393802761314314e-18, 7.83319637697442e-19,
+    -9.16018294909263e-19, -2.032665581126656e-17, 2.0535953219858174e-17,
+    -2.16461086040599e-17, -9.048511144048564e-18, -1.2319916200101964e-17,
+    -1.451808353098951e-17, 2.7114779367326236e-17, -7.958214381893813e-18,
+    2.122020616196946e-18, 1.834564437059473e-17, 1.7467136443544747e-17,
+    1.028583585496265e-17
+];
+
+const List<float> LOG_C_INVERSE = [
+    1.4065934065934067, 1.391304347826087, 1.3763440860215055,
+    1.3617021276595744, 1.3473684210526315, 1.3333333333333333,
+    1.3195876288659794, 1.3061224489795917, 1.292929292929293, 1.28,
+    1.2673267326732673, 1.2549019607843137, 1.2427184466019416,
+    1.2307692307692308, 1.2190476190476192, 1.2075471698113207,
+    1.1962616822429906, 1.1851851851851851, 1.1743119266055047,
+    1.1636363636363636, 1.1531531531531531, 1.1428571428571428,
+    1.1327433628318584, 1.1228070175438596, 1.1130434782608696,
+    1.103448275862069, 1.0940170940170941, 1.0847457627118644,
+    1.0756302521008403, 1.0666666666666667, 1.0578512396694215,
+    1.0491803278688525, 1.0406504065040652, 1.032258064516129, 1.024,
+    1.0158730158730158, 1.0078740157480315, 1.0, 0.9922480620155039,
+    0.9846153846153847, 0.9770992366412213, 0.9696969696969697,
+    0.9624060150375939, 0.9552238805970149, 0.9481481481481482,
+    0.9411764705882353, 0.9343065693430657, 0.927536231884058,
+    0.920863309352518, 0.9142857142857143, 0.9078014184397163,
+    0.9014084507042254, 0.8951048951048951, 0.8888888888888888,
+    0.8827586206896552, 0.8767123287671232, 0.8707482993197279,
+    0.8648648648648649, 0.8590604026845637, 0.8533333333333334,
+    0.847682119205298, 0.8421052631578947, 0.8366013071895425,
+    0.8311688311688312, 0.8258064516129032, 0.8205128205128205,
+    0.8152866242038217, 0.810126582278481, 0.8050314465408805, 0.8,
+    0.7950310559006211, 0.7901234567901234, 0.7852760736196319,
+    0.7804878048780488, 0.7757575757575758, 0.7710843373493976,
+    0.7664670658682635, 0.7619047619047619, 0.757396449704142,
+    0.7529411764705882, 0.7485380116959064, 0.7441860465116279,
+    0.7398843930635838, 0.735632183908046, 0.7314285714285714,
+    0.7272727272727273, 0.7231638418079096, 0.7191011235955056,
+    0.7150837988826816, 0.7111111111111111, 0.7071823204419889
+];
 
 /* log(x) in double-double, for finite x > 0.
  *
@@ -360,15 +705,14 @@ pub float log(float x) {
  * about 2^-60 relative, which `pow` needs: it multiplies the error by
  * log(x) * y. */
 Wide log_wide(float x) {
-    float mantissa = x;
-    int exponent = 0;
-    while (mantissa >= 1.4142135623730951) {
+    /* m in [1, 2) first, from the bits, then halved if past sqrt(2): the
+     * same m and k as halving or doubling one step at a time, which is
+     * what this did before. */
+    int exponent = exponent_of(x);
+    float mantissa = scale2(x, 0 - exponent);
+    if (mantissa >= 1.4142135623730951) {
         mantissa = mantissa / 2.0;
         exponent = exponent + 1;
-    }
-    while (mantissa < 0.7071067811865476) {
-        mantissa = mantissa * 2.0;
-        exponent = exponent - 1;
     }
     float numerator = mantissa - 1.0;
     float denominator = mantissa + 1.0;
@@ -382,14 +726,20 @@ Wide log_wide(float x) {
     float remainder = numerator - product - two_prod_error(ratio, denominator, product) - ratio * denominator_lo;
     float ratio_lo = remainder / denominator;
     /* The odd series past s, summed innermost first: the smallest terms meet
-     * each other before they meet the large ones. */
+     * each other before they meet the large ones. Each coefficient is the
+     * double nearest 1/n, the same value `1.0 / float(n)` gives. */
     float ratio_squared = ratio * ratio;
-    float series = 0.0;
-    int term = 23;
-    while (term >= 3) {
-        series = ratio_squared * (1.0 / float(term) + series);
-        term = term - 2;
-    }
+    float series = ratio_squared * 4.3478260869565216e-2;
+    series = ratio_squared * (4.7619047619047616e-2 + series);
+    series = ratio_squared * (0.05263157894736842 + series);
+    series = ratio_squared * (5.8823529411764705e-2 + series);
+    series = ratio_squared * (0.06666666666666667 + series);
+    series = ratio_squared * (0.07692307692307693 + series);
+    series = ratio_squared * (0.09090909090909091 + series);
+    series = ratio_squared * (0.1111111111111111 + series);
+    series = ratio_squared * (0.14285714285714285 + series);
+    series = ratio_squared * (0.2 + series);
+    series = ratio_squared * (0.3333333333333333 + series);
     float float_exponent = float(exponent);
     float whole_part = float_exponent * ln2_hi();
     float leading = 2.0 * ratio;
@@ -398,7 +748,7 @@ Wide log_wide(float x) {
     float small_terms = 2.0 * ratio * series + (2.0 * ratio_squared * ratio_lo + float_exponent * ln2_lo());
     float low = two_sum_error(whole_part, leading, high) + (2.0 * ratio_lo + small_terms);
     float sum = high + low;
-    return Wide(sum, low - (sum - high));
+    return Wide.Pair(sum, low - (sum - high));
 }
 
 /** `x` raised to `y`.
@@ -457,8 +807,9 @@ pub float pow(float x, float y) {
      * underflow where the answer does not. */
     float frac = y - whole;
     Wide logarithm = log_wide(x);
-    float exponent = frac * logarithm.high;
-    float exponent_lo = two_prod_error(frac, logarithm.high, exponent) + frac * logarithm.low;
+    float log_high = high_of(logarithm);
+    float exponent = frac * log_high;
+    float exponent_lo = two_prod_error(frac, log_high, exponent) + frac * low_of(logarithm);
     return pow_whole(x, whole) * exp_wide(exponent, exponent_lo);
 }
 
@@ -556,20 +907,15 @@ float pow_out_of_range(bool is_negative, bool is_huge) {
     return magnitude;
 }
 
-/* The power of two that brings |x| into [1, 2), for finite nonzero x. Every
- * step is an exact doubling or halving, subnormals included. */
+/* The power of two that brings |x| into [1, 2), for finite nonzero x: the
+ * exponent field, unbiased. A subnormal is first made normal by 2^54,
+ * exactly. */
 int exponent_of(float x) {
-    float mantissa = fabs(x);
-    int exponent = 0;
-    while (mantissa >= 2.0) {
-        mantissa = mantissa / 2.0;
-        exponent = exponent + 1;
+    int field = x.to_bits() >> 52 & 0x7FF;
+    if (field != 0) {
+        return field - 1023;
     }
-    while (mantissa < 1.0) {
-        mantissa = mantissa * 2.0;
-        exponent = exponent - 1;
-    }
-    return exponent;
+    return ((x * 18014398509481984.0).to_bits() >> 52 & 0x7FF) - 1077;
 }
 
 /* The rounding error of p = a * b, exactly: a*b - p. Dekker's algorithm, on
@@ -696,16 +1042,19 @@ pub float sin(float x) {
     if (magnitude < 7.450580596923828e-9) {
         return x;
     }
-    Reduced reduced = reduce_half_pi(magnitude);
     float value = 0.0;
-    if (reduced.quadrant == 0) {
-        value = sin_kernel(reduced.high, reduced.low);
-    } else if (reduced.quadrant == 1) {
-        value = cos_kernel(reduced.high, reduced.low);
-    } else if (reduced.quadrant == 2) {
-        value = -sin_kernel(reduced.high, reduced.low);
-    } else {
-        value = -cos_kernel(reduced.high, reduced.low);
+    match (reduce_half_pi(magnitude)) {
+        case Angle(int quadrant, float high, float low): {
+            if (quadrant == 0) {
+                value = sin_kernel(high, low);
+            } else if (quadrant == 1) {
+                value = cos_kernel(high, low);
+            } else if (quadrant == 2) {
+                value = -sin_kernel(high, low);
+            } else {
+                value = -cos_kernel(high, low);
+            }
+        }
     }
     if (x < 0.0) {
         return -value;
@@ -723,17 +1072,20 @@ pub float cos(float x) {
     if (magnitude < 7.450580596923828e-9) {
         return 1.0;
     }
-    Reduced reduced = reduce_half_pi(magnitude);
-    if (reduced.quadrant == 0) {
-        return cos_kernel(reduced.high, reduced.low);
+    match (reduce_half_pi(magnitude)) {
+        case Angle(int quadrant, float high, float low): {
+            if (quadrant == 0) {
+                return cos_kernel(high, low);
+            }
+            if (quadrant == 1) {
+                return -sin_kernel(high, low);
+            }
+            if (quadrant == 2) {
+                return -cos_kernel(high, low);
+            }
+            return sin_kernel(high, low);
+        }
     }
-    if (reduced.quadrant == 1) {
-        return -sin_kernel(reduced.high, reduced.low);
-    }
-    if (reduced.quadrant == 2) {
-        return -cos_kernel(reduced.high, reduced.low);
-    }
-    return sin_kernel(reduced.high, reduced.low);
 }
 
 /** The tangent of `x`, in radians. Within 1 ulp over every finite double,
@@ -748,8 +1100,12 @@ pub float tan(float x) {
     if (magnitude < 7.450580596923828e-9) {
         return x;
     }
-    Reduced reduced = reduce_half_pi(magnitude);
-    float value = tan_kernel(reduced.high, reduced.low, reduced.quadrant % 2 == 1);
+    float value = 0.0;
+    match (reduce_half_pi(magnitude)) {
+        case Angle(int quadrant, float high, float low): {
+            value = tan_kernel(high, low, quadrant % 2 == 1);
+        }
+    }
     if (x < 0.0) {
         return -value;
     }
@@ -757,11 +1113,12 @@ pub float tan(float x) {
 }
 
 /* |x| = n * pi/2 + (high + low), with |high + low| <= pi/4 (a hair over,
- * at most, from the rounding of n) and quadrant = n mod 4. */
-type Reduced {
-    int quadrant;
-    float high;
-    float low;
+ * at most, from the rounding of n): `Angle(n mod 4, high, low)`. An enum
+ * whose payloads are scalars is a value, so a reduction is returned in
+ * registers and allocates nothing; it was a struct, one heap object per
+ * sin, cos or tan call. */
+enum Reduced {
+    Angle(int, float, float);
 }
 
 /* Reduce a finite positive x by pi/2. Up to pi/4 there is nothing to do;
@@ -769,7 +1126,7 @@ type Reduced {
  * enough; above, Payne and Hanek's multiplication by 2/pi. */
 Reduced reduce_half_pi(float x) {
     if (x <= 0.7853981633974483) {
-        return Reduced(0, x, 0.0);
+        return Reduced.Angle(0, x, 0.0);
     }
     if (x < 1048576.0) {
         return reduce_medium(x);
@@ -811,7 +1168,7 @@ Reduced reduce_medium(float x) {
             high = rest - taken;
         }
     }
-    return Reduced(int(multiple) % 4, high, rest - high - taken);
+    return Reduced.Angle(int(multiple) % 4, high, rest - high - taken);
 }
 
 /* Payne-Hanek, for x >= 2^20, in exact integer arithmetic.
@@ -905,9 +1262,9 @@ Reduced reduce_large(float x) {
     float y_high = angle + angle_lo;
     float y_low = angle_lo - (y_high - angle);
     if (is_negative) {
-        return Reduced(quadrant, -y_high, -y_low);
+        return Reduced.Angle(quadrant, -y_high, -y_low);
     }
-    return Reduced(quadrant, y_high, y_low);
+    return Reduced.Angle(quadrant, y_high, y_low);
 }
 
 /* sin(x + y) for |x + y| <= pi/4, y far below an ulp of x: fdlibm's
@@ -994,6 +1351,242 @@ const int HIDDEN_BIT = 0x10000000000000;
  * `copysign(1.0, -nan())` is -1.0, and a NaN `x` stays a NaN. */
 pub float copysign(float x, float sign) {
     return float.from_bits((x.to_bits() & MAGNITUDE_MASK) | (sign.to_bits() & SIGN_BIT));
+}
+
+/** `x * y + addend` rounded once, as C's `fma`: the exact product and sum,
+ * then one rounding to nearest-even. A NaN gives NaN; an infinite product
+ * plus an opposite infinity, or an infinity times zero, is NaN, as in C.
+ *
+ * The compiler replaces this body with the CPU's fused multiply-add where
+ * there is one, and with the same exact arithmetic in the runtime where
+ * there is not (src/middle/lower/mathbuiltin.rs); the m31 below is the
+ * specification both are checked against. It works on integers: the
+ * significands' product, exact in 26-bit limbs, and the addend's are
+ * aligned on the smaller exponent and added, and the sum is rounded once.
+ * An operand more than 200 binary places below the other only decides the
+ * last rounding, so it is replaced by a single bit two places below the
+ * other's last bit, which decides it the same way. */
+pub float fma(float x, float y, float addend) {
+    if (!is_finite(x) || !is_finite(y) || x == 0.0 || y == 0.0) {
+        return x * y + addend;
+    }
+    if (!is_finite(addend)) {
+        return addend;
+    }
+    if (addend == 0.0) {
+        return x * y;
+    }
+    bool is_product_negative = (x < 0.0) != (y < 0.0);
+    int x_bits = x.to_bits() & MAGNITUDE_MASK;
+    int y_bits = y.to_bits() & MAGNITUDE_MASK;
+    int addend_bits = addend.to_bits() & MAGNITUDE_MASK;
+    int product_exponent = fma_exponent(x_bits) + fma_exponent(y_bits);
+    int addend_exponent = fma_exponent(addend_bits);
+    List<int> product_limbs = fma_product(fma_significand(x_bits), fma_significand(y_bits));
+    List<int> addend_limbs = fma_limbs(fma_significand(addend_bits));
+    int lowest = 0;
+    if (addend_exponent > product_exponent + 200) {
+        product_limbs = [1];
+        product_exponent = addend_exponent - 2;
+    } else if (product_exponent > addend_exponent + 200) {
+        addend_limbs = [1];
+        addend_exponent = product_exponent - 2;
+    }
+    lowest = min(product_exponent, addend_exponent);
+    product_limbs = fma_shift(product_limbs, product_exponent - lowest);
+    addend_limbs = fma_shift(addend_limbs, addend_exponent - lowest);
+    bool is_negative = is_product_negative;
+    List<int> sum = [];
+    if (is_product_negative == (addend < 0.0)) {
+        sum = fma_add(product_limbs, addend_limbs);
+    } else {
+        int order = fma_compare(product_limbs, addend_limbs);
+        if (order == 0) {
+            return 0.0;
+        }
+        if (order > 0) {
+            sum = fma_subtract(product_limbs, addend_limbs);
+        } else {
+            sum = fma_subtract(addend_limbs, product_limbs);
+            is_negative = !is_negative;
+        }
+    }
+    float magnitude = fma_round(sum, lowest);
+    if (is_negative) {
+        return -magnitude;
+    }
+    return magnitude;
+}
+
+const int FMA_LIMB_BITS = 26;
+const int FMA_LIMB_MASK = 0x3FFFFFF;
+
+/* A finite nonzero magnitude pattern is significand * 2^exponent. */
+int fma_significand(int bits) {
+    if (bits >> 52 == 0) {
+        return bits;
+    }
+    return (bits & FRACTION_MASK) | HIDDEN_BIT;
+}
+
+int fma_exponent(int bits) {
+    if (bits >> 52 == 0) {
+        return -1074;
+    }
+    return (bits >> 52) - 1075;
+}
+
+/* A value below 2^53 as three limbs, least significant first. */
+List<int> fma_limbs(int value) {
+    return [value & FMA_LIMB_MASK, value >> 26 & FMA_LIMB_MASK, value >> 52];
+}
+
+/* The exact product of two values below 2^53: every partial product is
+ * below 2^53 and every column below 2^55. */
+List<int> fma_product(int left, int right) {
+    List<int> left_limbs = fma_limbs(left);
+    List<int> right_limbs = fma_limbs(right);
+    List<int> columns = [0, 0, 0, 0, 0, 0, 0];
+    for (int i in 0 .. 3) {
+        for (int j in 0 .. 3) {
+            columns[i + j] = columns[i + j] + left_limbs[i] * right_limbs[j];
+        }
+    }
+    return fma_carry(columns);
+}
+
+/* Limbs of any size below 2^62 brought back under 2^26, the carry moving
+ * up; a final carry becomes new limbs. */
+List<int> fma_carry(List<int> limbs) {
+    List<int> out = [];
+    int carry = 0;
+    for (int limb in limbs) {
+        int value = limb + carry;
+        out.push(value & FMA_LIMB_MASK);
+        carry = value >> 26;
+    }
+    while (carry > 0) {
+        out.push(carry & FMA_LIMB_MASK);
+        carry = carry >> 26;
+    }
+    return out;
+}
+
+/* limbs * 2^places. */
+List<int> fma_shift(List<int> limbs, int places) {
+    List<int> out = [];
+    for (int i in 0 .. places / FMA_LIMB_BITS) {
+        out.push(0);
+    }
+    int bits = places % FMA_LIMB_BITS;
+    for (int limb in limbs) {
+        out.push(limb << bits);
+    }
+    return fma_carry(out);
+}
+
+int fma_limb(List<int> limbs, int index) {
+    if (index < limbs.size()) {
+        return limbs[index];
+    }
+    return 0;
+}
+
+List<int> fma_add(List<int> left, List<int> right) {
+    List<int> out = [];
+    for (int i in 0 .. max(left.size(), right.size())) {
+        out.push(fma_limb(left, i) + fma_limb(right, i));
+    }
+    return fma_carry(out);
+}
+
+/* left - right, for left >= right. */
+List<int> fma_subtract(List<int> left, List<int> right) {
+    List<int> out = [];
+    int borrow = 0;
+    for (int i in 0 .. left.size()) {
+        int value = left[i] - fma_limb(right, i) - borrow;
+        borrow = 0;
+        if (value < 0) {
+            value = value + (1 << FMA_LIMB_BITS);
+            borrow = 1;
+        }
+        out.push(value);
+    }
+    return out;
+}
+
+/* -1, 0 or 1 as left is below, equal to or above right. */
+int fma_compare(List<int> left, List<int> right) {
+    int index = max(left.size(), right.size()) - 1;
+    while (index >= 0) {
+        int left_limb = fma_limb(left, index);
+        int right_limb = fma_limb(right, index);
+        if (left_limb != right_limb) {
+            if (left_limb > right_limb) {
+                return 1;
+            }
+            return -1;
+        }
+        index = index - 1;
+    }
+    return 0;
+}
+
+int fma_bit(List<int> limbs, int position) {
+    if (position < 0) {
+        return 0;
+    }
+    return fma_limb(limbs, position / FMA_LIMB_BITS) >> position % FMA_LIMB_BITS & 1;
+}
+
+/* Whether any bit below `position` is set. */
+bool has_bit_below(List<int> limbs, int position) {
+    for (int i in 0 .. min(position, limbs.size() * FMA_LIMB_BITS)) {
+        if (fma_bit(limbs, i) == 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The nonzero integer `limbs` times 2^exponent, rounded once to the
+ * nearest float, ties to even, subnormal and overflowing answers
+ * included. */
+float fma_round(List<int> limbs, int exponent) {
+    int length = limbs.size() * FMA_LIMB_BITS;
+    while (fma_bit(limbs, length - 1) == 0) {
+        length = length - 1;
+    }
+    int top = length - 1 + exponent;
+    if (top > 1023) {
+        return inf();
+    }
+    int keep = 53;
+    if (top < -1022) {
+        keep = top + 1075;
+    }
+    int drop = length - keep;
+    int significand = 0;
+    int position = length - 1;
+    while (position >= max(drop, 0)) {
+        significand = significand * 2 + fma_bit(limbs, position);
+        position = position - 1;
+    }
+    if (drop < 0) {
+        significand = significand << 0 - drop;
+    }
+    if (fma_bit(limbs, drop - 1) == 1 && (has_bit_below(limbs, drop - 1) || significand % 2 == 1)) {
+        significand = significand + 1;
+    }
+    int bits = significand;
+    if (keep == 53) {
+        bits = (top + 1022 << 52) + significand;
+    }
+    if (bits >> 52 >= 0x7FF) {
+        return inf();
+    }
+    return float.from_bits(bits);
 }
 
 /** The remainder of `x / divisor` with the quotient cut towards zero, C's
@@ -1345,10 +1938,12 @@ pub float log10(float x) {
  * of two -- and the low parts enter it to first order. The quotient stays
  * below 1100, far inside the range where the split cannot overflow. */
 float divide_wide(Wide dividend, Wide divisor) {
-    float quotient = dividend.high / divisor.high;
-    float product = quotient * divisor.high;
-    float remainder = dividend.high - product - two_prod_error(quotient, divisor.high, product) + (dividend.low - quotient * divisor.low);
-    return quotient + remainder / divisor.high;
+    float top = high_of(dividend);
+    float bottom = high_of(divisor);
+    float quotient = top / bottom;
+    float product = quotient * bottom;
+    float remainder = top - product - two_prod_error(quotient, bottom, product) + (low_of(dividend) - quotient * low_of(divisor));
+    return quotient + remainder / bottom;
 }
 
 /** log(1 + x), accurate where `1.0 + x` would round away most of `x`.
@@ -1382,8 +1977,9 @@ pub float log1p(float x) {
         float product = ratio * shifted;
         ratio_lo = (missed - product - two_prod_error(ratio, shifted, product)) / shifted;
     }
-    float sum = logarithm.high + ratio;
-    float sum_lo = two_sum_error(logarithm.high, ratio, sum) + (logarithm.low + ratio_lo - 0.5 * ratio * ratio);
+    float log_high = high_of(logarithm);
+    float sum = log_high + ratio;
+    float sum_lo = two_sum_error(log_high, ratio, sum) + (low_of(logarithm) + ratio_lo - 0.5 * ratio * ratio);
     return sum + sum_lo;
 }
 
@@ -1415,12 +2011,7 @@ pub float expm1(float x) {
     float rest_lo = two_sum_error(reduced, small, rest);
     float square = rest * rest;
     float square_lo = two_prod_error(rest, rest, square);
-    float series = 1.0;
-    int term = 20;
-    while (term >= 4) {
-        series = 1.0 + rest * series / float(term);
-        term = term - 1;
-    }
+    float series = exp_series(rest, square);
     float cubic = rest * square * series / 6.0;
     float half_square = square / 2.0;
     float head = rest + half_square;

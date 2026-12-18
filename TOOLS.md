@@ -49,7 +49,8 @@ A verb whose script does not exist yet prints `not yet` and exits 2.
 | `scripts/sanitize.sh` | every corpus program under ASan+UBSan |
 | `scripts/bench.sh` | bench/* vs C/Go/Python, best wall clock |
 | `bench/parity/selftest.sh [--time] [workload...]` | every parity workload's m31 program and C twin (each `c_variants` line) print `expected.txt`; runs `check.sh` hooks; `--time` adds one-run user CPU; heavy 2G; see `bench/parity/README.md` |
-| `tests/math/test_ulp.sh` | math ulp bounds against `tests/math/bounds.txt` (never loosen) |
+| `tests/math/test_ulp.sh` | math ulp bounds against `tests/math/bounds.txt` (never loosen); also builds with `M31C_MATH_SPEC=1` (m31 bodies instead of the float built-ins) and requires the same bits |
+| `tests/math/tables.py [--check]` | prints, or checks against lib/math.m31, the exp and log tables (mpmath); test_ulp.sh runs `--check` |
 
 ## Examples
 

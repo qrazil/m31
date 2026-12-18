@@ -258,6 +258,20 @@ rounded where libm is, within an ulp or three where libm is within one, and
 the same bits on every target because nothing asks the platform. It links
 without `-lm`.
 
+Eight of those functions are now also CPU instructions (0.15.x, S1 of
+docs/c-parity.md): `sqrt`, `trunc`, `floor`, `ceil`, `round`, `fabs`,
+`copysign` and `fma` are exactly rounded IEEE operations, like `/`, with one
+right answer, and in software `sqrt` cost 47 ns against libm's 2 ns. The
+compiler replaces each of those function bodies with one call to a
+`static inline` runtime helper (src/middle/lower/mathbuiltin.rs), which
+runtime/rt.h makes `sqrtsd`, `roundsd`, `fsqrt`, `frintm`, `fmadd` and so
+on, never a call into libm, so programs still link without `-lm`. It is
+Go's split exactly: an instruction where the CPU has one, and the m31 body
+in lib/math.m31 stays as the specification. `tests/math/test_ulp.sh`
+compiles its driver both ways (`M31C_MATH_SPEC=1` turns the replacement
+off) and requires the same bits on every case. Everything else in `math`
+is still m31.
+
 That is the rule from here, and it is Go's. Go's standard library is Go down
 to `syscall.Syscall`, which is a few lines of assembly per architecture;
 `math.Sqrt` has an assembly fast path *and* a pure-Go fallback, and

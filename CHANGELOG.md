@@ -3,6 +3,49 @@
 Versions follow the git tags of this repository. The dates are the day the
 change landed on master.
 
+## Unreleased (perf/c-parity)
+
+The C-parity work (docs/c-parity.md). Same programs, same output; faster.
+
+### Added
+
+- **`math.fma(x, y, addend)`**: `x * y + addend` rounded once, as C's `fma`, exact
+  (bound 0 in tests/math/bounds.txt). Written in the language like the rest
+  of `math`, and compiled to the CPU's fused multiply-add where there is
+  one (below).
+
+### Changed
+
+- **`math.sqrt`, `trunc`, `floor`, `ceil`, `round`, `fabs`, `copysign` and
+  `fma` are CPU instructions**: the compiler replaces each body with a
+  `static inline` runtime helper (`sqrtsd`, `roundsd` with SSE4.1 or an
+  exact int64 round trip without it, `fsqrt`/`frint*`/`fmadd` on aarch64;
+  never a libm call, so nothing new to link). The m31 bodies stay as the
+  specification: tests/math/test_ulp.sh builds its driver both ways
+  (`M31C_MATH_SPEC=1` keeps the m31 bodies) and requires the same bits on
+  all 106,473 cases. `math.sqrt` went from 47 ns to 2.3 ns a call.
+- **`math` is faster with the same bits**: powers of two and exponents come
+  from the bit pattern instead of loops of halving, `log`'s series has no
+  divisions, and `sin`, `cos`, `tan`, `log` and `pow` no longer allocate
+  (their internal pair and triple are value enums now). Every answer of
+  every function in the sweep is bit for bit what 0.15.0 gave before the
+  `exp` and `log` changes below.
+- **`exp` and `log` fast paths**: a 128-entry table and a short series
+  each, large terms in double-double, one rounding at the end (error
+  analysis in lib/math.m31, under 0.52 ulp). `exp` keeps the old
+  double-double method near overflow and underflow, where its series is now
+  a polynomial instead of seventeen divisions (also in `expm1`). The tables
+  come from `tests/math/tables.py`, which `test_ulp.sh` checks.
+  tests/math/bounds.txt is unchanged. Per call: `exp` 167 -> 25 ns, `log`
+  110 -> 32 ns, `pow` 360 -> 124 ns, `sin` 59 -> 26 ns (libm: 8, 9, 23,
+  12; `bench/parity/mathcall/`, docs/c-parity.md S1).
+- **`float(n)` and `int(x)`** are inline in rt.h instead of calls into
+  rt.c; only the out-of-range trap stays out of line.
+- **Green-thread stacks**: the usable stack is `LANG_STACK_SIZE` minus
+  32 KiB. The bottom 32 KiB is a guard zone the stack probe stops at, so
+  that functions which skip the probe (small leaves, F3) always have room;
+  a recursion traps 32 KiB earlier than before.
+
 ## 0.15.0 (2026-12-14)
 
 The standard library round-out (docs/stdlib-roundout-decision.md): `io`,
