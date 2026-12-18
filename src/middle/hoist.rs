@@ -213,14 +213,18 @@ pub fn is_opaque(i: &Inst, transparent: &HashSet<String>) -> bool {
 /// docs/const-decision.md): a module constant (`KConst`, immortal), a
 /// `const` local (`rt_snapshot`'s result, frozen for good), a `const`
 /// parameter (frozen for at least the call), and an object a `const` block
-/// froze, when the block's `rt_freeze_enter` dominates the loop and no path
-/// from it to the loop passes its `rt_freeze_leave`. A loop that itself
-/// enters or leaves a `const` block gets no block roots at all: that is the
-/// barrier const-decision.md "Interaction with check hoisting" asks for.
+/// froze, when the loop lies inside the block's region (`freeze_region`). A
+/// loop that itself enters or leaves a `const` block gets no block roots at
+/// all: that is the barrier const-decision.md "Interaction with check
+/// hoisting" asks for.
 ///
 /// Every freeze is deep, so whatever a `Ref` field or a `List` element of a
 /// frozen object holds is frozen as long as the object is; those join the
-/// set too.
+/// set too. For a permanent root (constant, `const` local or parameter) a
+/// load anywhere in the function counts. For a block root only a load that
+/// runs inside that block's region counts: a `Ref` loaded from the object
+/// before the block may since have been replaced in its parent, so the
+/// freeze never reached it and the loop may still grow it.
 pub fn frozen_across(
     f: &Func,
     header: BlockId,
@@ -235,6 +239,8 @@ pub fn frozen_across(
                     if func == "rt_freeze_enter" || func == "rt_freeze_leave")
             })
     });
+    // Each block root with its region.
+    let mut regions: Vec<(Value, Region)> = Vec::new();
     for b in &f.blocks {
         for (k, i) in b.insts.iter().enumerate() {
             match i {
@@ -253,20 +259,45 @@ pub fn frozen_across(
                 } if func == "rt_freeze_enter"
                     && !crosses_block
                     && !set.contains(&b.id)
-                    && doms.dominates(b.id, header)
-                    && region_reaches(f, b.id, k, *took, header) =>
+                    && doms.dominates(b.id, header) =>
                 {
-                    frozen.insert(args[0]);
+                    let r = freeze_region(f, b.id, k, *took, doms);
+                    if r.get(&header) == Some(&(0, usize::MAX)) {
+                        regions.push((args[0], r));
+                    }
                 }
                 _ => {}
             }
         }
     }
-    // Close over what a frozen object holds.
+    close_over_loads(f, &mut frozen, None);
+    for (root, r) in &regions {
+        let mut inner: HashSet<Value> = frozen.clone();
+        inner.insert(*root);
+        close_over_loads(f, &mut inner, Some(r));
+        frozen.extend(inner);
+    }
+    frozen
+}
+
+/// Add to `frozen` every `Ref` loaded (a field, or a `List` element) from an
+/// object in it, until nothing changes. With a region, only loads that run
+/// inside it count.
+fn close_over_loads(f: &Func, frozen: &mut HashSet<Value>, region: Option<&Region>) {
     loop {
         let before = frozen.len();
         for b in &f.blocks {
-            for i in &b.insts {
+            let (lo, hi) = match region {
+                None => (0, usize::MAX),
+                Some(r) => match r.get(&b.id) {
+                    Some(x) => *x,
+                    None => continue,
+                },
+            };
+            for (k, i) in b.insts.iter().enumerate() {
+                if k < lo || k >= hi {
+                    continue;
+                }
                 match i {
                     Inst::LoadField { dst, obj, .. }
                         if frozen.contains(obj) && f.ty_of(*dst) == IrTy::Ref =>
@@ -288,41 +319,72 @@ pub fn frozen_across(
             }
         }
         if frozen.len() == before {
-            return frozen;
+            return;
         }
     }
 }
 
-/// Whether `header` is reached from instruction `k` of block `from` (an
-/// `rt_freeze_enter` whose result is `took`) only along paths that do not
-/// pass the `rt_freeze_leave(took)` closing it. `from` dominates `header`,
-/// so every path to it starts at the enter.
-fn region_reaches(f: &Func, from: BlockId, k: usize, took: Value, header: BlockId) -> bool {
-    let leaves = |b: &Block, skip: usize| {
-        b.insts.iter().skip(skip).any(|i| {
-            matches!(i, Inst::Call { func, args, .. } if func == "rt_freeze_leave" && args.first() == Some(&took))
-        })
+/// The instructions that run while a `const` block holds its freeze: for
+/// each block, the half-open range `[lo, hi)` of instruction indexes (`hi`
+/// is `usize::MAX` when the block stays inside up to its terminator).
+type Region = HashMap<BlockId, (usize, usize)>;
+
+/// The region of the `rt_freeze_enter` at instruction `k` of block `from`
+/// whose result is `took`: every point reached from just after the enter
+/// without passing the `rt_freeze_leave(took)` that closes it, in a block
+/// the enter dominates, and not reachable from that leave again without
+/// first passing the enter.
+fn freeze_region(f: &Func, from: BlockId, k: usize, took: Value, doms: &Doms) -> Region {
+    let leave_at = |b: BlockId, skip: usize| {
+        f.blocks[b.0 as usize]
+            .insts
+            .iter()
+            .enumerate()
+            .skip(skip)
+            .find(|(_, i)| {
+                matches!(i, Inst::Call { func, args, .. }
+                    if func == "rt_freeze_leave" && args.first() == Some(&took))
+            })
+            .map(|(n, _)| n)
     };
-    if leaves(&f.blocks[from.0 as usize], k + 1) {
-        return false;
+    let mut region: Region = HashMap::new();
+    if let Some(n) = leave_at(from, k + 1) {
+        region.insert(from, (k + 1, n));
+        return region;
     }
-    let mut seen: HashSet<BlockId> = HashSet::new();
+    region.insert(from, (k + 1, usize::MAX));
+    let mut leave_blocks: Vec<BlockId> = Vec::new();
     let mut stack: Vec<BlockId> = successors(&f.blocks[from.0 as usize].term);
-    let mut found = false;
     while let Some(b) = stack.pop() {
-        if !seen.insert(b) {
+        if region.contains_key(&b) {
             continue;
         }
-        if b == header {
-            found = true;
-            continue;
+        match leave_at(b, 0) {
+            Some(n) => {
+                region.insert(b, (0, n));
+                leave_blocks.push(b);
+            }
+            None => {
+                region.insert(b, (0, usize::MAX));
+                stack.extend(successors(&f.blocks[b.0 as usize].term));
+            }
         }
-        if b == from || leaves(&f.blocks[b.0 as usize], 0) {
+    }
+    // What runs after a leave, up to the next pass through the enter, is
+    // outside, even where a path from inside reaches it too.
+    let mut after: HashSet<BlockId> = HashSet::new();
+    let mut stack: Vec<BlockId> = leave_blocks
+        .iter()
+        .flat_map(|b| successors(&f.blocks[b.0 as usize].term))
+        .collect();
+    while let Some(b) = stack.pop() {
+        if b == from || !after.insert(b) {
             continue;
         }
         stack.extend(successors(&f.blocks[b.0 as usize].term));
     }
-    found
+    region.retain(|b, _| *b == from || (doms.dominates(from, *b) && !after.contains(b)));
+    region
 }
 
 fn try_hoist_loop(

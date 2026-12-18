@@ -776,11 +776,17 @@ the whole loop:
   - a `const` local: `rt_snapshot`'s result is frozen for good;
   - a `const` parameter: frozen for at least the call. The lowering
     records them on the IR function (`ir::Func::frozen_params`);
-  - an object a `const` block froze, when the block's `rt_freeze_enter`
-    dominates the loop header and no path from it to the header passes
-    its `rt_freeze_leave`;
+  - an object a `const` block froze, when the loop header lies in the
+    block's region: reached from its `rt_freeze_enter` without passing its
+    `rt_freeze_leave`, dominated by the enter, and not reachable from the
+    leave again without passing the enter (`freeze_region`);
   - whatever a `Ref` field or a `List` element of one of those holds, since
-    every freeze is deep.
+    every freeze is deep. For a constant, `const` local or parameter a load
+    anywhere in the function counts. For a `const` block only a load that
+    runs inside its region does: `List<int> xs = b.items; b.items = [9];
+    const b { ... }` leaves `xs` unfrozen, because the freeze reached the
+    new list, not the one `xs` still holds (corpus/core/987, found by the
+    JF2 verifier as a use-after-free when `xs` grew inside the loop).
 
 **The barrier.** A loop that itself contains an `rt_freeze_enter` or
 `rt_freeze_leave` gets no `const`-block roots at all, which is the barrier

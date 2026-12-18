@@ -33,8 +33,9 @@ fn a_loop_carried_field_lives_in_a_register() {
         .lines()
         .filter(|l| l.contains("= load") && l.contains("[1]"))
         .count();
-    // One load of `at` per copy, in its preheader.
-    assert_eq!(loads, 2, "{f}");
+    // One load of `at` per copy, in its preheader, and one in the guard
+    // (src/middle/invert.rs) that tests the loop before either.
+    assert_eq!(loads, 3, "{f}");
     // Every store left is a write-back: a block holding only the store.
     let stores = f.lines().filter(|l| l.contains("store ")).count();
     let blocks_of_one = f
@@ -136,4 +137,44 @@ fn a_const_block_around_the_loop_is_hoisted_and_one_inside_is_not() {
         !func(&out, "inside").contains("call rt_index_get_at("),
         "{out}"
     );
+}
+
+/// A `Ref` loaded from the object before its `const` block is not what the
+/// block froze (core/987): one loaded inside the block is.
+#[test]
+fn only_a_load_inside_the_const_block_is_frozen() {
+    let out = ir("type B { List<int> items; }\n\
+        int bump(int x) { print(x); return x + 1; }\n\
+        int before(B b) { List<int> xs = b.items; b.items = [9]; int t = 0; const b { for (int i in 0 .. xs.size()) { t = bump(t) + xs[i]; } } return t; }\n\
+        int inside(B b) { int t = 0; const b { List<int> xs = b.items; for (int i in 0 .. xs.size()) { t = bump(t) + xs[i]; } } return t; }\n\
+        print(before(B([1, 2]))); print(inside(B([1, 2])));");
+    assert!(
+        !func(&out, "before").contains("call rt_index_get_at("),
+        "{out}"
+    );
+    assert!(
+        func(&out, "inside").contains("call rt_index_get_at("),
+        "{out}"
+    );
+}
+
+/// A loop is guarded by a copy of its test (src/middle/invert.rs), so the
+/// work the other passes put ahead of it -- `rt_is_mutable`, the field
+/// loads -- runs only when the loop does.
+#[test]
+fn the_preheaders_run_after_the_loops_test() {
+    let out = ir(SCAN);
+    let f = func(&out, "skip");
+    let first = f
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("jump "))
+        .unwrap_or_else(|| panic!("{f}"));
+    let start = f
+        .find(&format!("\n{first}:"))
+        .unwrap_or_else(|| panic!("no {first} in {f}"));
+    let rest = &f[start + 1..];
+    let guard = &rest[..rest.find("\nblock").unwrap_or(rest.len())];
+    assert!(guard.contains("icmp <"), "{guard}");
+    assert!(guard.contains("brif "), "{guard}");
+    assert!(!guard.contains("rt_is_mutable"), "{guard}");
 }

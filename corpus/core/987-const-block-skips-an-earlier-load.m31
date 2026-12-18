@@ -1,0 +1,38 @@
+// A `const` block freezes what its object holds when the block starts, not
+// what a local loaded from it earlier still points at. `xs` was read from
+// `b.items` before the block, and the field was then replaced, so the block
+// never froze `xs`: the loop's call grows it, and src/middle/hoist.rs must
+// not read its data pointer and length once before the loop.
+type Box {
+    List<int> items;
+}
+
+// Opaque: allocates, and grows the list it is handed.
+int grow(List<int> l) {
+    for (int k in 0 .. 64) {
+        l.push(k);
+    }
+    return 0;
+}
+
+int run() {
+    List<int> first = [1, 2, 3];
+    Box b = Box(first);
+    List<int> xs = b.items;
+    b.items = [9];
+    int total = 0;
+    const b {
+        int i = 0;
+        while (i < xs.size()) {
+            total = total + xs[i];
+            if (i == 0) {
+                grow(xs);
+            }
+            i = i + 1;
+            if (i > 40) { break; }
+        }
+    }
+    return total;
+}
+
+print(run());
