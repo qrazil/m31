@@ -674,7 +674,10 @@ pub fn lower_program(p: &Program) -> Result<ir::Module, Diag> {
                 // Before the hoist: run a copy of a loop without its frozen
                 // checks when nothing in it can freeze anything, then keep
                 // its loop-carried fields in registers, so the hoist sees
-                // the loop without its field traffic.
+                // the loop without its field traffic. First of all, guard
+                // each loop with a copy of its test, so that the work those
+                // passes put ahead of a loop is skipped with the loop.
+                crate::middle::invert::guard_loops(&mut m);
                 crate::middle::unswitch::unswitch_frozen_checks(&mut m);
                 crate::middle::promote::promote_loop_fields(&mut m);
                 crate::middle::hoist::hoist_seq_metadata(&mut m);

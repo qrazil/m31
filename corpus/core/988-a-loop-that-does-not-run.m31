@@ -1,0 +1,59 @@
+// src/middle/invert.rs guards each loop with a copy of its test, so the
+// work the loop passes put ahead of it runs only when the loop does. These
+// loops run zero times, once and many times, with loop-carried fields,
+// counters that are block parameters, and a value the test leaves the
+// loop with.
+type Bits {
+    bytes source;
+    int position = 0;
+    int value = 0;
+    int count = 0;
+    bool has_overrun = false;
+}
+
+int Bits.take(int bit_count) {
+    while (count < bit_count) {
+        if (position >= source.size()) {
+            has_overrun = true;
+            count = count + 8;
+        } else {
+            value = value | source[position] << count;
+            position = position + 1;
+            count = count + 8;
+        }
+    }
+    int taken = value & (1 << bit_count) - 1;
+    value = value >> bit_count;
+    count = count - bit_count;
+    return taken;
+}
+
+int first_at_least(List<int> xs, int floor) {
+    int i = 0;
+    while (i < xs.size() && xs[i] < floor) {
+        i = i + 1;
+    }
+    return i;
+}
+
+Bits b = Bits([0xA5, 0x3C, 0xFF]);
+int total = 0;
+for (int k in 0 .. 30) {
+    total = total * 3 + b.take(1 + k % 5);
+}
+print(total);
+print(b.position);
+print(b.has_overrun);
+List<int> xs = [4, 8, 15, 16, 23, 42];
+print(first_at_least(xs, 0));
+print(first_at_least(xs, 16));
+print(first_at_least(xs, 100));
+print(first_at_least([], 1));
+int s = 0;
+for (int j in 5 .. 5) {
+    s = s + j;
+}
+for (int j in 0 .. 4) {
+    s = s + j;
+}
+print(s);

@@ -1,0 +1,15 @@
+// src/middle/invert.rs copies a loop's test ahead of it. The copy traps
+// where the header would have: `n + 1` overflows on the first test, before
+// anything in the loop or its preheaders runs.
+type Counter {
+    int n = 9223372036854775807;
+    int seen = 0;
+}
+void run(Counter c) {
+    print(c.seen);
+    while (c.n + 1 > 0) {
+        c.seen = c.seen + 1;
+    }
+    print(c.seen);
+}
+run(Counter());
