@@ -29,7 +29,9 @@ change landed on master.
   block holds counts as frozen only when it is loaded inside the block: a
   `Ref` read from it before the block may since have been replaced, so the
   block never froze it (corpus/core/987; the first version hoisted it and
-  read freed memory when the loop grew it).
+  read freed memory when the loop grew it). The block's region ends at
+  its `rt_freeze_leave(obj, took)`, so a `Ref` loaded inside the block is
+  not frozen in a loop after it (corpus/core/989).
 - **A loop is guarded by a copy of its test** (src/middle/invert.rs). When
   a loop's header only computes its test, a copy of it runs first and
   skips the loop, so the mutability check, the field loads and the hoisted

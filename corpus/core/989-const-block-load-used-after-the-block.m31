@@ -1,0 +1,34 @@
+// A `const` block freezes its object only while the block runs. `xs` is
+// loaded inside the block, but the loop runs after it, where the list is
+// no longer frozen and the loop's call grows it: src/middle/hoist.rs must
+// not read its data pointer and length once before the loop. The block's
+// region ends at its `rt_freeze_leave(obj, took)`.
+type Box {
+    List<int> items;
+}
+
+// Opaque: allocates, and grows the list it is handed.
+int grow(List<int> l) {
+    for (int k in 0 .. 64) {
+        l.push(k);
+    }
+    return 0;
+}
+
+int after_block(Box b) {
+    List<int> xs = b.items;
+    const b {
+        xs = b.items;
+    }
+    int t = 0;
+    int i = 0;
+    while (i < xs.size()) {
+        t = t + xs[i];
+        if (i == 0) { grow(xs); }
+        i = i + 1;
+        if (i > 40) { break; }
+    }
+    return t;
+}
+
+print(after_block(Box([1, 2, 3])));

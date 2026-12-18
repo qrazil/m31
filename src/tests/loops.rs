@@ -158,6 +158,19 @@ fn only_a_load_inside_the_const_block_is_frozen() {
     );
 }
 
+/// The block's region ends at its `rt_freeze_leave(obj, took)`: a `Ref`
+/// loaded inside the block is not frozen in a loop that runs after it.
+#[test]
+fn a_load_inside_the_const_block_is_not_frozen_after_it() {
+    let out = ir("type B { List<int> items; }\n\
+        int bump(int x) { print(x); return x + 1; }\n\
+        int after(B b) { List<int> xs = b.items; const b { xs = b.items; } int t = 0; for (int i in 0 .. xs.size()) { t = bump(t) + xs[i]; } return t; }\n\
+        print(after(B([1, 2])));");
+    let f = func(&out, "after");
+    assert!(!f.contains("call rt_index_get_at("), "{f}");
+    assert!(!f.contains("rt_seq_data_addr"), "{f}");
+}
+
 /// A loop is guarded by a copy of its test (src/middle/invert.rs), so the
 /// work the other passes put ahead of it -- `rt_is_mutable`, the field
 /// loads -- runs only when the loop does.

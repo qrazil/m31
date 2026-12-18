@@ -343,7 +343,7 @@ fn freeze_region(f: &Func, from: BlockId, k: usize, took: Value, doms: &Doms) ->
             .skip(skip)
             .find(|(_, i)| {
                 matches!(i, Inst::Call { func, args, .. }
-                    if func == "rt_freeze_leave" && args.first() == Some(&took))
+                    if func == "rt_freeze_leave" && args.get(1) == Some(&took))
             })
             .map(|(n, _)| n)
     };

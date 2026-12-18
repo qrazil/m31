@@ -786,7 +786,12 @@ the whole loop:
     runs inside its region does: `List<int> xs = b.items; b.items = [9];
     const b { ... }` leaves `xs` unfrozen, because the freeze reached the
     new list, not the one `xs` still holds (corpus/core/987, found by the
-    JF2 verifier as a use-after-free when `xs` grew inside the loop).
+    JF2 verifier as a use-after-free when `xs` grew inside the loop). The
+    region ends at the leave whose second argument, `took`, is the
+    enter's result (`rt_freeze_leave(obj, took)`): a load inside the
+    block does not count in a loop after it (corpus/core/989; the first
+    fix matched the first argument, never found the leave, and ran the
+    region to the end of the function).
 
 **The barrier.** A loop that itself contains an `rt_freeze_enter` or
 `rt_freeze_leave` gets no `const`-block roots at all, which is the barrier
