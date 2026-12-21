@@ -230,17 +230,21 @@ pub List<str> lines(str text) {
  * two definitions of space in one language would be the worse answer. */
 pub List<str> split_whitespace(str text) {
     List<str> out = [];
-    int byte_count = text.size();
+    /* The scan reads a `bytes` copy: one copy of the text, then an inline
+     * load a byte, where `byte_at` is a call into the runtime a byte. Each
+     * word is still one `substr`, which is the word's own allocation. */
+    bytes octets = text.to_bytes();
+    int byte_count = octets.size();
     int index = 0;
     while (index < byte_count) {
-        while (index < byte_count && is_space(text.byte_at(index))) {
+        while (index < byte_count && is_space(octets[index])) {
             index = index + 1;
         }
         if (index >= byte_count) {
             return out;
         }
         int from = index;
-        while (index < byte_count && !is_space(text.byte_at(index))) {
+        while (index < byte_count && !is_space(octets[index])) {
             index = index + 1;
         }
         out.push(text.substr(from, index));
@@ -440,32 +444,54 @@ pub Result<int, ParseError> parse_int(str text) {
  * be any text: `"."` or `" "` for a European report, `"_"` for a source
  * literal; an empty `sep` gives `number` back. */
 pub str group_digits(str number, str sep = ",") {
-    int byte_count = number.size();
+    /* Built in one buffer of the final size and turned into text once:
+     * the input's bytes are read from a `bytes` copy (an inline load, not a
+     * runtime call a byte), and the separators go in as the digits are
+     * copied, so there is no piece per group and nothing to join. */
+    bytes octets = number.to_bytes();
+    int byte_count = octets.size();
     int start = 0;
-    if (byte_count > 0 && (number.byte_at(0) == '+' || number.byte_at(0) == '-')) {
+    if (byte_count > 0 && (octets[0] == '+' || octets[0] == '-')) {
         start = 1;
     }
     int end = start;
-    while (end < byte_count && number.byte_at(end) >= '0' && number.byte_at(end) <= '9') {
+    while (end < byte_count && octets[end] >= '0' && octets[end] <= '9') {
         end = end + 1;
     }
     int digit_count = end - start;
     if (digit_count <= 3 || sep == "") {
         return number;
     }
+    bytes separator = sep.to_bytes();
+    int sep_size = separator.size();
     /* The first group is whatever is left over after the threes: one, two or
-     * three digits. Collected, then joined once, so the result is sized once. */
-    List<str> groups = [];
-    int cut = start + digit_count % 3;
-    if (cut == start) {
-        cut = start + 3;
+     * three digits. A separator goes before every later group. */
+    int first = digit_count % 3;
+    if (first == 0) {
+        first = 3;
     }
-    groups.push(number.substr(start, cut));
-    while (cut < end) {
-        groups.push(number.substr(cut, cut + 3));
-        cut = cut + 3;
+    bytes out = [0; byte_count + (digit_count - first) / 3 * sep_size];
+    int written = 0;
+    for (int index in 0 .. byte_count) {
+        if (index > start && index < end && (index - start - first) % 3 == 0) {
+            for (int sep_index in 0 .. sep_size) {
+                out[written] = separator[sep_index];
+                written = written + 1;
+            }
+        }
+        out[written] = octets[index];
+        written = written + 1;
     }
-    return number.substr(0, start) + groups.join(sep) + number.substr(end, byte_count);
+    /* Valid UTF-8: whole pieces of `number` and copies of `sep`, both text,
+     * cut only next to an ASCII digit, so never inside a character. */
+    match (out.utf8()) {
+        case Some(str grouped): {
+            return grouped;
+        }
+        case None: {
+            trap("text.group_digits(): unreachable: the result is not UTF-8");
+        }
+    }
 }
 
 // --- shared --------------------------------------------------------------------

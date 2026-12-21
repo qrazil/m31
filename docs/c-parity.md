@@ -679,6 +679,99 @@ non-inlined callee, for example `apps/git` zlib (`bench/value-enums.md`
   nbody's remaining gap is the probe and refcount work above (F2, an array
   of references), no longer `sqrt`. stdlib_math's is `pow`, `cbrt`,
   `hypot` and the trig reductions (per-call table). M9 moves both rows.
+- **S2, landed** (owner-approved, `stdlib_fast_paths`). Pure m31, in
+  `lib/` only: same API, same output. Two workloads join the parity suite
+  for it, `stdlib_text` and `stdlib_format`, the benchmark repo's
+  stdlib-text (8.13x there) and stdlib-format (2.96x) with the comments and
+  short names changed for the lint (`bench/parity/README.md`). The changes:
+  1. **`unicode.lower`, `upper` and `fold` on ASCII** (`ascii_case`). ASCII
+     maps to ASCII in all three tables and no special or contextual rule
+     has an ASCII key, so ASCII text is mapped in one pass over a `bytes`
+     copy, branch-free per byte (two adds and a mask pick out the letters),
+     checked every 16 bytes for a byte of 128 or more, and turned into text
+     once. An ASCII code point inside other text skips both binary
+     searches. Before, every line went through `chars()`, two binary
+     searches a code point and `from_chars`. Branch-free matters: the
+     runtime's own `s.to_lower()` branches on each letter and mispredicts on
+     mixed case (435 ns against 326 ns for this loop on an 84-byte line).
+  2. **`text.split_whitespace`** scans a `bytes` copy with inline loads
+     instead of one `byte_at` runtime call a byte. Each word is still one
+     `substr`.
+  3. **`x.to_fixed(places)`** (`fixed_small` in `lib/__floatfmt.m31`): when
+     `significand * 5^places * 2^shift` fits in an `int` (places <= 27, the
+     product and the shifted value below 2^63), it is one multiply and one
+     shift, rounded half to even on the dropped bits exactly as
+     `shift_right_even` does, then `to_str`. Everything else takes the
+     unchanged big-integer path. A result without a sign is no longer
+     copied by `"" + digits`.
+  4. **`text.group_digits`** builds the result in one `bytes` of the final
+     size and turns it into text once, instead of a `substr` per group, a
+     `join` and two concatenations.
+  5. **`io.Writer.put`** appends text of up to 16 bytes, when `accept`
+     would only append it, a byte at a time into the buffer, which costs
+     less than the `to_bytes` copy (an allocation and a free). A closed or
+     failed Writer, text that needs a flush and text of `capacity` bytes or
+     more still go through `accept`.
+  6. **`int.to_str`**: not changed. It is the runtime's `snprintf("%" PRId64)`,
+     which is what the C twin calls too (1.13x per call, the difference is
+     the string object); a faster digit loop would be a runtime change,
+     outside S2's pure-m31 scope.
+
+  **Same output.** `corpus/modules/stdlib-unicode-ascii` (new) checks
+  `upper`, `lower` and `fold` against CPython on all 128 ASCII code points
+  alone, the same inside non-ASCII text (the per-code-point shortcut), the
+  bytes either side of 128, and final sigmas next to ASCII letters and
+  punctuation. `tests/text/fixed_oracle.py` adds 5,040 cases on both sides
+  of every `fixed_small` limit (shift around 0 and 63, the dropped bit
+  count around 62 to 64, significands at the extremes and at
+  `largest / 5^places`, subnormals) at places 0 to 27 to its 360,000-case
+  sweep against CPython's `format`. `tests/oracles/run_all.sh`,
+  `tests/docs/check_docstrings.sh`, the corpus (the stdlib-text,
+  stdlib-text-group, stdlib-unicode, stdlib-io-writer and stdlib-e2e cases
+  included) and full `gates.sh` pass. The workloads print `expected.txt`
+  before and after.
+
+  **Per call**, ns, minimum of 5 alternating pinned runs of
+  `bench/parity/textcall/` against its C twin `main.c` (same inputs, the
+  workloads' own, and the same checksums; every C function answers a fresh
+  heap string, as m31's do), `bench/parity/callbench.sh -n 5`
+  (`results/2026-12-21-textcall-s2.txt`; load average 2.5 to 2.0):
+
+  | function | before | after | C | after / before | after / C |
+  |---|---:|---:|---:|---:|---:|
+  | unicode.lower (ASCII line) | 5684.41 | 364.91 | 242.63 (tolower) | 0.06x | 1.50x |
+  | unicode.upper (ASCII line) | 6338.13 | 362.92 | 217.64 (toupper) | 0.06x | 1.67x |
+  | unicode.lower (non-ASCII line) | 5972.23 | 3302.67 | - | 0.55x | - |
+  | unicode.upper (non-ASCII line) | 6694.29 | 3316.88 | - | 0.50x | - |
+  | text.split_whitespace | 1311.07 | 1272.24 | 713.17 (strtok_r + strdup) | 0.97x | 1.78x |
+  | to_fixed(3) | 669.73 | 341.48 | 393.86 (snprintf) | 0.51x | 0.87x |
+  | text.group_digits | 294.05 | 219.74 | 108.94 | 0.75x | 2.02x |
+  | int.to_str | 112.64 | 110.94 | 98.14 (snprintf) | 0.98x | 1.13x |
+  | io.Writer.put (1 to 11 bytes) | 75.58 | 51.18 | 25.69 (fputs) | 0.68x | 1.99x |
+
+  **Workloads.** `bench/parity/run.sh -n 11 stdlib_text stdlib_format`,
+  before (`M31C` = the compiler at eace0ef, the stdlib is embedded in it)
+  and after (`results/2026-12-21-s2-{before,after}.txt`; load average 2.3
+  to 3.6, spread <= 5.3%, outputs OK):
+
+  | workload | m31 before (s) | m31 after (s) | C (s) | m31/C before | m31/C after |
+  |---|---:|---:|---:|---:|---:|
+  | stdlib_text | 7.5253 | 3.6049 | 1.1855 / 1.1701 | 6.35x | 3.08x |
+  | stdlib_format | 3.1162 | 1.8009 | 1.1476 / 1.1314 | 2.72x | 1.59x |
+
+  **What is left** is not in the library code. `bench/parity/counters.sh`
+  on the tip: stdlib_text makes 19.9M allocations (22 a line: the line's
+  pieces and `join`, a `substr` per word, the lowered and replaced lines,
+  `replace`'s `split` and `join`) and 83.5M `rc_dec`; the C twin splits in
+  place and mallocs once a line. stdlib_format makes 22.5M allocations (11
+  a record: every `str` is a heap object; C formats into stack buffers).
+  `split_whitespace` is at the floor of what m31 can say: the scan alone is
+  312 ns a line (an overflow-checked `+ 1` and a bounds-checked load a
+  byte, L1 and L2), and the twelve `substr` plus `push` are the rest (an
+  out-of-line `rt_list_push` that grows the list from 4 to 16). `put`
+  still pays two runtime calls a byte; a `bytes` method that appends a
+  `str` without the copy would close it, and is an API change (docs only
+  in this run). M9 records both rows in the tables above.
 - **C1** (new, from this checkpoint): make `rt_str_byte_at` a static inline
   in rt.h, like `rt_bytes_get`. It wins +29% on bytescan and nothing
   elsewhere, which is below Q3's ">= 2 workloads" bar, and it is not

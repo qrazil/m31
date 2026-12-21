@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # `x.to_fixed(places)` against CPython's format(x, f'.{places}f') over the
-# seeded sweep in fixed_oracle.py: 20000 doubles x places 0..17.
+# seeded sweep in fixed_oracle.py: 20000 doubles x places 0..17, plus the
+# edges of lib/__floatfmt.m31's one-int fast path at places 0..27.
 #
 #   TMPDIR=$PWD/tmp/<label> tests/text/test_fixed_sweep.sh
 #

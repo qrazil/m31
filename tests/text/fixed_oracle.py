@@ -11,7 +11,8 @@ BITS is the IEEE-754 bit pattern as a signed decimal int (what `to_bits()`
 gives), so the float parser and printer are not part of what is measured.
 
 SEED: random.Random(0x6d3331) ("m31"), so every run on every host asks the
-same questions. The sweep is 20000 doubles, each at places 0..17:
+same questions. The sweep is 20000 doubles, each at places 0..17, then the
+fast-path edges (edge_cases below) at places 0..27:
   wide     random sign, exponent and mantissa over every finite double
   report   |x| in [1e-6, 1e12] spread evenly over the decades: report values
   ties     k / 2^n for small n, whose exact value often ends in a 5 right
@@ -79,6 +80,39 @@ def sweep_doubles(rng):
     return out
 
 
+# lib/__floatfmt.m31's fixed_small answers in one int when
+# significand * 5^places * 2^shift fits (places <= 27, shift = binary
+# exponent + places), and hands everything else to the big integers. The
+# edges are doubles on both sides of each of its limits, at places 0..27:
+# shift around 0 and 63 (the left-shift limit), drop = -shift around 62, 63
+# and 64 (the right-shift limits), and significands at the extremes and
+# around largest // 5^places (the product limit).
+EDGE_PLACES = range(0, 28)
+EDGE_SHIFTS = [-66, -65, -64, -63, -62, -61, -54, -53, -52, -2, -1, 0, 1, 2,
+               9, 10, 11, 60, 61, 62, 63, 64]
+
+
+def edge_cases():
+    largest = (1 << 63) - 1
+    lines = []
+    for p in EDGE_PLACES:
+        limit = largest // 5 ** p
+        sigs = [1 << 52, (1 << 52) + 1, (1 << 53) - 1, (1 << 52) | 0x5555555555555]
+        sigs += [s for s in (limit - 1, limit, limit + 1) if 1 << 52 <= s < 1 << 53]
+        for shift in EDGE_SHIFTS:
+            e = shift - p + 1075  # the biased exponent: binary_exponent + 1075
+            if not 1 <= e <= 2046:
+                continue
+            for s in sigs:
+                b = e << 52 | (s & ((1 << 52) - 1))
+                lines.append(f"{b} {p}")
+                lines.append(f"{(b | 1 << 63) - (1 << 64)} {p}")  # the same, negative
+        # Subnormals: binary exponent -1074, so shift is p - 1074.
+        for s in (1, 2, 3, (1 << 52) - 1):
+            lines.append(f"{s} {p}")
+    return lines
+
+
 def cases():
     rng = random.Random(SEED)
     doubles = [bits_of(x) for x in SPECIALS] + NAN_BITS
@@ -87,6 +121,7 @@ def cases():
     for b in doubles:
         for p in SWEEP_PLACES:
             lines.append(f"{b} {p}")
+    lines += edge_cases()
     sys.stdout.write("\n".join(lines) + "\n")
 
 
@@ -107,9 +142,11 @@ def check(cases_path, got_path):
             bad += 1
             if bad <= 10:
                 print(f"  mismatch: {float_of(int(b))!r} ({b}) at {p}: got {g!r}, want {w!r}")
-    doubles = len({b for b, _ in asked})
+    edges = len(edge_cases())
+    doubles = len({b for b, _ in asked[: len(asked) - edges]})
     print(f"{'ok  ' if bad == 0 else 'FAIL'} to_fixed: {bad} mismatches in {len(asked)} cases "
-          f"({doubles} doubles x places {SWEEP_PLACES.start}..{SWEEP_PLACES.stop - 1})")
+          f"({doubles} doubles x places {SWEEP_PLACES.start}..{SWEEP_PLACES.stop - 1}, "
+          f"{edges} fast-path edges at places {EDGE_PLACES.start}..{EDGE_PLACES.stop - 1})")
     return 1 if bad else 0
 
 

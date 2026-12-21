@@ -1,0 +1,16 @@
+# callbench textcall at eace0ef, 5 rounds, core 11
+# before: /home/nox/homelab/repo-extractions/m31-wt/stdlib/tmp/build-S2/m31c-before (4c95b162c8cc)
+# after: /home/nox/homelab/repo-extractions/m31-wt/stdlib/tmp/build-S2/m31c-after (4f385340b7db)
+# load before: 2.54
+# load after: 1.99
+| function | before ns | after ns | c ns | after/before | before/c | after/c | checksum |
+|---|---|---|---|---|---|---|---|
+| lower | 5684.41 | 364.91 | 242.63 | 0.06x | 23.43x | 1.50x | SAME |
+| upper | 6338.13 | 362.92 | 217.64 | 0.06x | 29.12x | 1.67x | SAME |
+| lower_utf8 | 5972.23 | 3302.67 | - | 0.55x | - | - | SAME |
+| upper_utf8 | 6694.29 | 3316.88 | - | 0.50x | - | - | SAME |
+| split_whitespace | 1311.07 | 1272.24 | 713.17 | 0.97x | 1.84x | 1.78x | SAME |
+| to_fixed | 669.73 | 341.48 | 393.86 | 0.51x | 1.70x | 0.87x | SAME |
+| group_digits | 294.05 | 219.74 | 108.94 | 0.75x | 2.70x | 2.02x | SAME |
+| int_to_str | 112.64 | 110.94 | 98.14 | 0.98x | 1.15x | 1.13x | SAME |
+| put | 75.58 | 51.18 | 25.69 | 0.68x | 2.94x | 1.99x | SAME |

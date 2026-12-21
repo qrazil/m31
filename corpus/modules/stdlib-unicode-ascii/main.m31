@@ -1,0 +1,41 @@
+/* unicode.upper, unicode.lower and unicode.fold on ASCII, against Python.
+ *
+ * ASCII text takes a fast path (`ascii_case`, a byte at a time), and an
+ * ASCII character inside other text skips the table lookups (lib/text/
+ * unicode.m31, "ASCII first"). This case pins both to the full mapping:
+ * all 128 code points alone, the same inside non-ASCII text, the bytes on
+ * either side of 128, and the final sigma next to ASCII letters and
+ * punctuation, whose context is still read from the tables. Each line is
+ * the UTF-8 bytes in hex; main.out is CPython's str.upper(), str.lower()
+ * and str.casefold() of the same text, from oracle.py. */
+
+import text.unicode;
+
+List<int> all = [];
+for (int code_point in 0 .. 128) {
+    all.push(code_point);
+}
+str ascii = str.from_chars(all);
+
+void show(str name, str input) {
+    print(name);
+    print("  in    " + input.to_bytes().hex());
+    print("  upper " + unicode.upper(input).to_bytes().hex());
+    print("  lower " + unicode.lower(input).to_bytes().hex());
+    print("  fold  " + unicode.fold(input).to_bytes().hex());
+}
+
+show("all 128", ascii);
+show("all 128 after e-acute", "é" + ascii);
+show("all 128 before a final sigma", ascii + "ΑΣ");
+show("all 128 around ΟΔΟΣ", ascii.substr(0, 64) + "ΟΔΟΣ" + ascii.substr(64, 128));
+show("127", str.from_chars([127]));
+show("128", str.from_chars([128]));
+show("127 128 mixed", str.from_chars([65, 127, 128, 97, 90, 122]));
+show("sigma after an ASCII letter", "AΣ");
+show("sigma after a digit", "1Σ");
+show("sigma then apostrophe then a letter", "ΟΔΟΣ's");
+show("sigma then a full stop then a letter", "ΟΔΟΣ.a");
+show("sigma then a space then a letter", "ΟΔΟΣ a");
+show("sigma before an ASCII letter", "Σa");
+show("mixed case words", "Hello ΚΌΣΜΕ, Straße and École");

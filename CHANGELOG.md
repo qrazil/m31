@@ -43,6 +43,17 @@ The C-parity work (docs/c-parity.md). Same programs, same output; faster.
   tests/math/bounds.txt is unchanged. Per call: `exp` 167 -> 25 ns, `log`
   110 -> 32 ns, `pow` 360 -> 124 ns, `sin` 59 -> 26 ns (libm: 8, 9, 23,
   12; `bench/parity/mathcall/`, docs/c-parity.md S1).
+- **Text and format fast paths, same output** (docs/c-parity.md S2):
+  `unicode.lower`, `upper` and `fold` map ASCII text a byte at a time
+  (5.7 us -> 0.36 us on an 84-byte line) and skip the table searches for
+  ASCII characters inside other text (about 2x); `x.to_fixed(places)` is
+  one multiply and one shift when the scaled value fits in an `int` (670 ->
+  341 ns, faster than `snprintf`); `text.split_whitespace` and
+  `text.group_digits` read a `bytes` copy instead of a runtime call a
+  byte, and `group_digits` builds its result in one buffer; `io.Writer.put`
+  copies short text straight into its buffer (76 -> 51 ns).
+  corpus/modules/stdlib-unicode-ascii and 5,040 new `to_fixed` edge cases
+  in tests/text/fixed_oracle.py check them against CPython.
 - **`float(n)` and `int(x)`** are inline in rt.h instead of calls into
   rt.c; only the out-of-range trap stays out of line.
 - **Green-thread stacks**: the usable stack is `LANG_STACK_SIZE` minus

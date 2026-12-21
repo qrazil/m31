@@ -129,23 +129,78 @@ pub str fixed(float x, int places) {
         significand = significand | hidden_bit();
         binary_exponent = ieee_exp - 1075;
     }
-    List<int> scaled = [significand & mask32(), significand >> 32];
-    mul_pow5(scaled, places);
+    str digits = "";
+    int small = fixed_small(significand, binary_exponent, places);
+    if (small >= 0) {
+        digits = small.to_str();
+    } else {
+        List<int> scaled = [significand & mask32(), significand >> 32];
+        mul_pow5(scaled, places);
+        int shift = binary_exponent + places;
+        if (shift >= 0) {
+            scaled = shift_left(scaled, shift);
+        } else {
+            scaled = shift_right_even(scaled, -shift);
+        }
+        digits = big_decimal(scaled);
+    }
+    if (places > 0) {
+        if (digits.size() <= places) {
+            digits = "0".repeat(places + 1 - digits.size()) + digits;
+        }
+        int point = digits.size() - places;
+        digits = digits.substr(0, point) + "." + digits.substr(point, digits.size());
+    }
+    // No sign, no copy: `"" + s` would allocate a new string all the same.
+    if (sign == "") {
+        return digits;
+    }
+    return sign + digits;
+}
+
+/* `fixed`'s integer, `significand * 5^places * 2^(binary_exponent + places)`
+ * rounded half to even, when the product and the result both fit in an
+ * `int`; -1 when one does not, and the big integers above are needed. Same
+ * arithmetic, same rounding: `kept` is the shifted value, `rest` the bits
+ * dropped, `half` the last of them. This is the common case -- a value
+ * below about 10^15 to a few places -- and it is one multiply and one shift
+ * where the general path builds three limb lists and a list of chunks. */
+int fixed_small(int significand, int binary_exponent, int places) {
+    // 5^27 is the largest power of 5 below 2^63.
+    if (places > 27) {
+        return -1;
+    }
+    int power = 1;
+    for (int step in 0 .. places) {
+        power = power * 5;
+    }
+    int largest = 0x7FFF_FFFF_FFFF_FFFF;
+    if (significand > largest / power) {
+        return -1;
+    }
+    int product = significand * power;
     int shift = binary_exponent + places;
     if (shift >= 0) {
-        scaled = shift_left(scaled, shift);
-    } else {
-        scaled = shift_right_even(scaled, -shift);
+        if (shift >= 63 || product > largest >> shift) {
+            return -1;
+        }
+        return product << shift;
     }
-    str digits = big_decimal(scaled);
-    if (places == 0) {
-        return sign + digits;
+    int drop = -shift;
+    if (drop >= 64) {
+        // The product is below 2^63, so below half of 2^drop: it rounds to 0.
+        return 0;
     }
-    if (digits.size() <= places) {
-        digits = "0".repeat(places + 1 - digits.size()) + digits;
+    if (drop == 63) {
+        return -1;
     }
-    int point = digits.size() - places;
-    return sign + digits.substr(0, point) + "." + digits.substr(point, digits.size());
+    int kept = product >> drop;
+    int rest = product & ((1 << drop) - 1);
+    int half = 1 << (drop - 1);
+    if (rest > half || (rest == half && (kept & 1) == 1)) {
+        kept = kept + 1;
+    }
+    return kept;
 }
 
 /* `limbs >> bits`, for `bits` of at least 1, rounded half to even: the last

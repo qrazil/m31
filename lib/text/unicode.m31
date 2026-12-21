@@ -92,8 +92,16 @@ pub const str VERSION = "16.0.0";
  * well as in bytes: `unicode.upper("straße")` is `"STRASSE"`. Not
  * locale-sensitive; see the module header. */
 pub str upper(str text) {
+    str ascii = ascii_case(text, true);
+    if (ascii.size() > 0 || text.size() == 0) {
+        return ascii;
+    }
     List<int> out = [];
     for (int code_point in text.chars()) {
+        if (code_point < 128) {
+            out.push(ascii_upper(code_point));
+            continue;
+        }
         int special_index = key_index(SPECIAL_UPPER_FROM, code_point);
         if (special_index >= 0) {
             append_slice(out, SPECIAL_UPPER_TO, SPECIAL_UPPER_AT[special_index], SPECIAL_UPPER_AT[special_index + 1]);
@@ -110,12 +118,18 @@ pub str upper(str text) {
  * is the one context-dependent rule this module implements (see the header);
  * `unicode.lower("ΟΔΟΣ")` is `"οδος"`. */
 pub str lower(str text) {
+    str ascii = ascii_case(text, false);
+    if (ascii.size() > 0 || text.size() == 0) {
+        return ascii;
+    }
     List<int> cps = text.chars();
     List<int> out = [];
     int code_point_count = cps.size();
     for (int i in 0 .. code_point_count) {
         int code_point = cps[i];
-        if (code_point == CAPITAL_SIGMA && is_final_sigma(cps, i)) {
+        if (code_point < 128) {
+            out.push(ascii_lower(code_point));
+        } else if (code_point == CAPITAL_SIGMA && is_final_sigma(cps, i)) {
             out.push(FINAL_SIGMA);
         } else {
             int special_index = key_index(SPECIAL_LOWER_FROM, code_point);
@@ -139,8 +153,16 @@ pub str lower(str text) {
  * key. Folding does not normalise, so `"é"` and `"e\u{301}"` still differ;
  * that is `fold(nfc(s))`, in that order, and neither is a collation. */
 pub str fold(str text) {
+    str ascii = ascii_case(text, false);
+    if (ascii.size() > 0 || text.size() == 0) {
+        return ascii;
+    }
     List<int> out = [];
     for (int code_point in text.chars()) {
+        if (code_point < 128) {
+            out.push(ascii_lower(code_point));
+            continue;
+        }
         int special_index = key_index(FOLD_FULL_FROM, code_point);
         if (special_index >= 0) {
             append_slice(out, FOLD_FULL_TO, FOLD_FULL_AT[special_index], FOLD_FULL_AT[special_index + 1]);
@@ -152,6 +174,80 @@ pub str fold(str text) {
 }
 
 // --- the lookups -------------------------------------------------------------
+/*
+ * ASCII first. In all three tables an ASCII letter maps to the other ASCII
+ * case and nothing else in ASCII maps at all: no special (one-to-many)
+ * mapping has an ASCII key, and the only rule with context, the final
+ * sigma, is not ASCII. So ASCII text is mapped a byte at a time
+ * (`ascii_case`), and an ASCII code point inside other text skips both
+ * binary searches (`ascii_lower`, `ascii_upper`). The tables answer the
+ * same for every one of the 128; corpus/modules/stdlib-unicode-ascii checks
+ * both paths against CPython. */
+
+/** `text` with its ASCII letters in upper (or lower) case, if every byte of
+ * it is ASCII; otherwise "", and the caller takes the full path. An empty
+ * `text` answers "" as well, which is its mapping.
+ *
+ * One pass over a `bytes` copy, with an inline load and store a byte and no
+ * branch on the letter: bit 7 of `x + 63` is set from `A` (65) up and bit 7
+ * of `x + 37` from `[` (91) up, so the two together pick out `A` to `Z`,
+ * and shifted down to bit 5 they flip the case (`a` is `A` + 32). `31` and
+ * `5` do the same for `a` (97) to `z` (122). Mixed-case text mispredicts a
+ * branch per letter, which is why this beats `s.to_lower()` on it. A byte
+ * of 128 or more only marks the text as not ASCII, checked every 16 bytes,
+ * so text that is not ASCII gives up near its first such byte. */
+str ascii_case(str text, bool is_upper) {
+    int from = 63;
+    int past = 37;
+    if (is_upper) {
+        from = 31;
+        past = 5;
+    }
+    bytes octets = text.to_bytes();
+    int byte_count = octets.size();
+    int seen = 0;
+    int index = 0;
+    while (index < byte_count) {
+        int stop = index + 16;
+        if (stop > byte_count) {
+            stop = byte_count;
+        }
+        for (int position in index .. stop) {
+            int x = octets[position];
+            seen = seen | x;
+            octets[position] = x ^ ((x + from) & ~(x + past) & 128) >> 2;
+        }
+        if (seen >= 128) {
+            return "";
+        }
+        index = stop;
+    }
+    // ASCII, and so valid UTF-8.
+    match (octets.utf8()) {
+        case Some(str mapped): {
+            return mapped;
+        }
+        case None: {
+            trap("unicode: unreachable: ASCII bytes are not UTF-8");
+        }
+    }
+}
+
+/// `code_point`, below 128, in lower case: `A` to `Z` move, nothing else does.
+int ascii_lower(int code_point) {
+    if (code_point >= 'A' && code_point <= 'Z') {
+        return code_point + 32;
+    }
+    return code_point;
+}
+
+/// `code_point`, below 128, in upper case.
+int ascii_upper(int code_point) {
+    if (code_point >= 'a' && code_point <= 'z') {
+        return code_point - 32;
+    }
+    return code_point;
+}
 
 /** What to add to `code_point` to map it, or 0 if this table leaves it alone.
  *

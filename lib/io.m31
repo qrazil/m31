@@ -1308,6 +1308,19 @@ pub Result<int, Error> Writer.write(bytes data) {
 
 /// `write(text.to_bytes())`: the text's UTF-8 bytes; their count.
 pub Result<int, Error> Writer.put(str text) {
+    /* Short text that `accept` would only append goes into the buffer a
+     * byte at a time: two runtime calls a byte cost less than the
+     * `to_bytes` copy (an allocation and a free) up to about this size.
+     * Everything else takes the copy and `accept`: a closed or failed
+     * Writer, text that needs a flush first (more than what is left), and
+     * text of `capacity` bytes or more, which goes straight to the target. */
+    int byte_count = text.size();
+    if (byte_count <= 16 && is_live && !has_failed && byte_count <= capacity - pending.size() && byte_count < capacity) {
+        for (int index in 0 .. byte_count) {
+            pending.push(text.byte_at(index));
+        }
+        return Result<int, Error>.Ok(byte_count);
+    }
     return accept(text.to_bytes());
 }
 
