@@ -649,6 +649,22 @@ non-inlined callee, for example `apps/git` zlib (`bench/value-enums.md`
   (767 before), max 1 ulp; `log` 135, max 1 ulp; `pow` max 2 ulp, as
   before.
 
+  **Verified** (2026-12-21, on d09d8c4 plus the corpus case below):
+  `test_ulp.sh` exits 0 (106,473 cases, gcc = clang = `M31C_MATH_SPEC=1`
+  bit for bit, every function within `bounds.txt`, whose only change is
+  the added `fma 0`). `corpus/modules/stdlib-math-builtins` (new) checks
+  all eight helpers bit for bit against glibc at signed zeros, halves,
+  0.49999999999999994, 2^52 +- 0.5, 2^63, subnormals, infinities and NaN,
+  and fma's single-rounding, overflow, subnormal and invalid cases;
+  run.sh builds it with gcc and clang at -O0 and -O2, and the same answers
+  come from an `-msse4.1 -mfma` build (roundsd, vfmadd) and from the m31
+  bodies. `rt_fma_soft` equals glibc `fma` on 3,000,000 random, cancelling
+  and subnormal triples. The default build has `sqrtsd` and no libm call
+  for a loop over `math.sqrt` (gcc and clang, `objdump -d`).
+  `bench/parity/counters.sh` on 1M calls each of sin, cos and tan:
+  `__rt_alloc` 11, 11 and 14 in all (a loop without the call: 14), so 0
+  per call. Full `gates.sh` (corpus, raw syscalls, ASan+UBSan) exits 0.
+
   **Workloads.** `bench/parity/run.sh -n 11 stdlib_math nbody`, before
   (the pre-S1 compiler and runtime) and after
   (`results/2026-12-17-s1-{before,after}.txt`; load average 1.7 to 3.0,

@@ -24,6 +24,10 @@ The C-parity work (docs/c-parity.md). Same programs, same output; faster.
   specification: tests/math/test_ulp.sh builds its driver both ways
   (`M31C_MATH_SPEC=1` keeps the m31 bodies) and requires the same bits on
   all 106,473 cases. `math.sqrt` went from 47 ns to 2.3 ns a call.
+  corpus/modules/stdlib-math-builtins checks every helper bit for bit
+  against the C library at signed zeros, halves, 2^52, 2^63, subnormals,
+  infinities, NaN and fma's single-rounding cases, under gcc and clang at
+  -O0 and -O2.
 - **`math` is faster with the same bits**: powers of two and exponents come
   from the bit pattern instead of loops of halving, `log`'s series has no
   divisions, and `sin`, `cos`, `tan`, `log` and `pow` no longer allocate

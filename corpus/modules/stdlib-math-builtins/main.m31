@@ -1,0 +1,76 @@
+import math;
+
+/* The math functions the compiler turns into CPU instructions (sqrt, trunc,
+ * floor, ceil, round, fabs, copysign, fma; src/middle/lower/mathbuiltin.rs,
+ * runtime/rt.h), at the arguments where an instruction sequence goes wrong:
+ * signed zeros, halves and the largest double below a half, the 2^52 edge
+ * where every double becomes whole, 2^63 (where an int64 round trip would
+ * overflow), subnormals, infinities and NaN; and fma cases whose unfused
+ * answer differs, overflow, round to a subnormal, or are invalid.
+ *
+ * Each answer prints as its bit pattern (a NaN as `nan`, whose sign and
+ * payload are target-specific). oracle.py prints the C library's answers
+ * into main.out; run.sh builds this with gcc and clang at -O0 and -O2, so
+ * every path of the rt.h helpers the build target takes is checked. The
+ * argument lists must stay in step with oracle.py. */
+
+void show(str name, float x) {
+    if (math.is_nan(x)) {
+        print(name + " nan");
+    } else {
+        print(name + " " + str(x.to_bits()));
+    }
+}
+
+List<float> args = [0.0, -0.0, 0.3, -0.3, 0.5, -0.5, 1.5, -1.5, 2.5, -2.5,
+    0.49999999999999994, -0.49999999999999994,
+    4503599627370495.5, -4503599627370495.5, 4503599627370497.0,
+    -4503599627370497.0, 9223372036854775808.0, -9223372036854775808.0,
+    1.0e300, -1.0e300, 5.0e-324, -5.0e-324, 1.0e-310, 2.0, 1.0 / 3.0, -7.75,
+    math.inf(), -math.inf(), math.nan()];
+
+for (float x in args) {
+    show("sqrt", math.sqrt(x));
+}
+for (float x in args) {
+    show("trunc", math.trunc(x));
+}
+for (float x in args) {
+    show("floor", math.floor(x));
+}
+for (float x in args) {
+    show("ceil", math.ceil(x));
+}
+for (float x in args) {
+    show("round", math.round(x));
+}
+for (float x in args) {
+    show("fabs", math.fabs(x));
+}
+
+List<float> signs = [1.0, -1.0, 0.0, -0.0, math.inf(), -math.inf()];
+for (float sign in signs) {
+    for (float x in args) {
+        show("copysign", math.copysign(x, sign));
+    }
+}
+
+float big = 134217729.0;   // 2^27 + 1
+List<float> fma_cases = [
+    0.1, 10.0, -1.0,
+    1.0 + 2.220446049250313e-16, 1.0 - 2.220446049250313e-16, -1.0,
+    big, big, -18014398509481984.0,
+    1.0e308, 10.0, -1.0e308,
+    5.0e-324, 0.5, 0.0,
+    5.0e-324, 1.5, 0.0,
+    2.2250738585072014e-308, 0.5, 5.0e-324,
+    -0.0, 1.0, 0.0,
+    0.0, -1.0, -0.0,
+    1.0, 1.0, -1.0,
+    math.inf(), 0.0, 1.0,
+    math.inf(), 1.0, -math.inf(),
+    3.0, 7.0, math.nan(),
+    -2.5, 4.0, 10.0];
+for (int i in 0 .. fma_cases.size() / 3) {
+    show("fma", math.fma(fma_cases[3 * i], fma_cases[3 * i + 1], fma_cases[3 * i + 2]));
+}
