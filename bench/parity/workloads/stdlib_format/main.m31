@@ -1,0 +1,83 @@
+/* stdlib_format: the benchmark repo's stdlib-format workload
+ * (workloads/stdlib-format, read-only there) with this comment added, the comments made
+ * block comments and short names renamed (the lint).
+ * 2,000,000 records of x.to_fixed(3), text.group_digits(number.to_str()) and four
+ * io.Writer.put calls into a 64 KiB buffer on /dev/null. The C twin is the
+ * same loop over snprintf and stdio. */
+import io;
+import os;
+import text;
+
+const int RECORD_COUNT = 2000000;
+const int MODULUS = 1000000007;
+const int LCG_MOD = 2147483647;
+const int LCG_MUL = 48271;
+
+/* The LCG's state lives in a one-element list, as lib/random's does: a
+ * type's fields are fixed once built, a list's elements are not. */
+type Lcg {
+    List<int> state;
+}
+
+int Lcg.next() {
+    state[0] = state[0] * LCG_MUL % LCG_MOD;
+    return state[0];
+}
+
+Result<str, io.Error> run(io.Writer out) {
+    Lcg rng = Lcg([42]);
+    List<int> powers = [1];
+    for (int digit in 0 .. 10) {
+        powers.push(powers[digit] * 10);
+    }
+    int total = 0;
+    int hash = 0;
+    for (int index in 0 .. RECORD_COUNT) {
+        /* A float with three decimals plus 0.0002, so its rounding to three
+         * places is never close to a tie; every other one is large. */
+        int thousandths = 0;
+        if (index % 2 == 0) {
+            thousandths = rng.next() % 2000000001 - 1000000000;
+        } else {
+            thousandths = rng.next() % 2001 - 1000;
+        }
+        float x = float(thousandths) / 1000.0 + 0.0002;
+        // An int of 1 to 10 digits, either sign.
+        int number = rng.next() % powers[1 + rng.next() % 10];
+        if (rng.next() % 2 == 0) {
+            number = 0 - number;
+        }
+        str fixed = x.to_fixed(3);
+        str grouped = text.group_digits(number.to_str());
+        out.put(fixed)?;
+        out.put("\t")?;
+        out.put(grouped)?;
+        out.put("\n")?;
+        total = total + fixed.size() + grouped.size() + 2;
+        hash = (hash * 31 + fixed.byte_at(fixed.size() - 1) * 7 + grouped.byte_at(grouped.size() - 1) + grouped.size() * 131) % MODULUS;
+    }
+    out.flush()?;
+    return Result<str, io.Error>.Ok(total.to_str() + " " + hash.to_str());
+}
+
+List<str> argv = os.arguments();
+str path = "/dev/null";
+if (argv.size() > 1) {
+    path = argv[1];
+}
+match (io.open(path, mode: io.Mode.Write)) {
+    case Ok(io.File file): {
+        io.Writer out = io.writer(file, capacity: 65536);
+        match (run(out)) {
+            case Ok(str summary): {
+                print(summary);
+            }
+            case Err(io.Error error): {
+                io.eprint("format: " + error.to_str());
+            }
+        }
+    }
+    case Err(io.Error error): {
+        io.eprint("format: " + error.to_str());
+    }
+}

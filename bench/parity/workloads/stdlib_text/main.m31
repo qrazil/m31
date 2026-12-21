@@ -1,0 +1,96 @@
+/* stdlib_text: the benchmark repo's stdlib-text workload
+ * (workloads/stdlib-text, read-only there) with this comment added, the comments made
+ * block comments and short names renamed (the lint).
+ * 900,000 lines of mixed-case words and signed ints: text.split_whitespace,
+ * text.parse_int, join, unicode.lower, text.replace and index_of(from:).
+ * The C twin is the same loop over <string.h>, tolower and strtol. */
+import text;
+import text.unicode;
+
+int line_count = 900000;
+
+const int LCG_MOD = 2147483647;
+const int LCG_MUL = 48271;
+
+/* The LCG's state lives in a one-element list, as lib/random's does: a
+ * type's fields are fixed once built, a list's elements are not. */
+type Lcg {
+    List<int> state;
+}
+
+int Lcg.next() {
+    state[0] = state[0] * LCG_MUL % LCG_MOD;
+    return state[0];
+}
+
+Lcg rng = Lcg([42]);
+// A vocabulary of 1000 mixed-case words, 2 to 9 letters.
+List<str> vocab = [];
+for (int word_index in 0 .. 1000) {
+    int size = 2 + rng.next() % 8;
+    List<int> letters = [];
+    for (int letter_index in 0 .. size) {
+        int letter = rng.next() % 52;
+        if (letter < 26) {
+            letters.push(97 + letter);
+        } else {
+            letters.push(65 + letter - 26);
+        }
+    }
+    vocab.push(str.from_chars(letters));
+}
+List<str> seps = [" ", "  ", "\t", " \t "];
+int modulus = 1000000007;
+int total_size = 0;
+int number_sum = 0;
+int hash = 0;
+for (int line_index in 0 .. line_count) {
+    // Build one line: 8 to 15 tokens, one in five a signed integer.
+    int tokens = 8 + rng.next() % 8;
+    List<str> pieces = [];
+    for (int j in 0 .. tokens) {
+        if (j > 0) {
+            pieces.push(seps[rng.next() % 4]);
+        }
+        if (rng.next() % 5 == 0) {
+            pieces.push((rng.next() % 2000001 - 1000000).to_str());
+        } else {
+            pieces.push(vocab[rng.next() % 1000]);
+        }
+    }
+    str line = pieces.join("");
+    // Process it.
+    List<str> words = text.split_whitespace(line);
+    for (str word in words) {
+        int first = word.byte_at(0);
+        if (first == 45 || (first >= 48 && first <= 57)) {
+            match (text.parse_int(word)) {
+                case Ok(int value): {
+                    number_sum = number_sum + value;
+                }
+                case Err(text.ParseError error): {
+                    trap("not a number: " + word);
+                }
+            }
+        }
+    }
+    str lowered = unicode.lower(words.join(" "));
+    str replaced = text.replace(lowered, "an", "<AN>");
+    int count = 0;
+    int position = 0;
+    bool is_searching = true;
+    while (is_searching) {
+        match (replaced.index_of("e", from: position)) {
+            case Some(int hit): {
+                count = count + 1;
+                position = hit + 1;
+            }
+            case None: {
+                is_searching = false;
+            }
+        }
+    }
+    total_size = total_size + replaced.size();
+    hash = (hash * 31 + replaced.size() * 1009 + count) % modulus;
+}
+print(total_size.to_str() + " " + number_sum.to_str() + " " + hash.to_str());

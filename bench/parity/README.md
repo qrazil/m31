@@ -238,3 +238,32 @@ emitted `name()`). The C twin returns a pointer to a static
 the cost this workload measures. `size()` is a load of the length field on
 both sides. `name()` is `noinline` in the primary twin, and
 `-DALLOW_INLINE=1` is the inlined variant.*
+
+**stdlib_text** measures the text library on short ASCII lines. It is the
+benchmark repo's stdlib-text workload (`workloads/stdlib-text`, read-only
+there): 900,000 lines of 8 to 15 mixed-case words and signed ints, joined
+by spaces and tabs. Each line is split with `text.split_whitespace`, its
+ints are parsed with `text.parse_int`, and it is rejoined, lowercased with
+`unicode.lower`, rewritten with `text.replace` and searched with
+`index_of(from:)`. The C twin is the same loop over `strtok_r`, `strtol`,
+`tolower`, a `strstr` replace and `strstr`.
+*Fairness: same algorithm, different libraries, as stdlib_math. C splits in
+place with no allocation per word and lowercases ASCII only; m31's
+`unicode.lower` is the full Unicode mapping, with an ASCII fast path since
+S2. That difference is what the workload measures.*
+
+**stdlib_format** measures number formatting and buffered output. It is the
+benchmark repo's stdlib-format workload: 2,000,000 records of
+`x.to_fixed(3)`, `text.group_digits(n.to_str())` and four `io.Writer.put`
+calls into a 64 KiB buffer on `/dev/null`. The C twin uses
+`snprintf("%.3f")`, a hand-written grouping over `snprintf("%ld")` and
+`fputs` into a 64 KiB stdio buffer.
+*Fairness: same algorithm, different libraries. C formats into stack
+buffers; every m31 string is a heap object.*
+
+`bench/parity/textcall/` and `bench/parity/mathcall/` are per-call
+microbenchmarks for these library workloads, not workloads: each prints
+`<function> <ns per call> <checksum>`, against a C twin with the same
+inputs and checksums. `bench/parity/callbench.sh` builds and times them
+with one or more compilers (`label=path/to/m31c`, so a saved compiler is a
+saved stdlib) and prints the minimum per function and the ratios.

@@ -29,9 +29,10 @@
 #   -k         keep the worktree afterwards (default: removed)
 #   other options (-n, -c) go to run.sh
 #
-# The compiler: if the patch touches src/, each side is built with
-# cargo build --release in the worktree (heavy); otherwise both sides use
-# $M31C, or this tree's target/release binary.
+# The compiler: if the patch touches src/ or lib/ (the stdlib is embedded in
+# m31c with include_str!), each side is built with cargo build --release in
+# the worktree (heavy); otherwise both sides use $M31C, or this tree's
+# target/release binary.
 #
 # Each timed step runs through ~/mine/ai-kit/toolkit/bin/heavy --mem 2G
 # unless already inside heavy, and waits inside the slot for the 1-minute
@@ -96,7 +97,7 @@ trap cleanup EXIT
 git -C "$tree" apply --check "$patch" || die "$patch does not apply to $base"
 
 needs_build=0
-grep -qE '^diff --git a/src/' "$patch" && needs_build=1
+grep -qE '^diff --git a/(src|lib)/' "$patch" && needs_build=1
 compiler() {
     if [ $needs_build = 1 ]; then
         heavy bash -c "cd '$tree' && CARGO_TARGET_DIR='$dir/target' cargo build --release -q" >&2
