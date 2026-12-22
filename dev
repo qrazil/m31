@@ -48,9 +48,9 @@ Parity (m31 vs C, see docs/c-parity.md once it exists):
                        heavy per step, inside the script)
   counters ARGS        bench/parity/counters.sh <file.m31|dir|workload>
                        (RT_COUNT_OPS dynamic counts)
-  parity-check         scripts/parity-check.sh (regression guard;
-                       PARITY_ABLATE=<knob> for self-test)
-  parity-thresholds    bench/parity/thresholds.sh [-m margin] <results...>
+  parity-check ARGS    scripts/parity-check.sh [-n N] [--selftest]
+                       (regression guard; --selftest must exit 0)
+  parity-thresholds    bench/parity/thresholds.sh [-m margin] [-f floor] <results...>
                        (thresholds.txt from tip runs; not heavy)
 
   help                 this list

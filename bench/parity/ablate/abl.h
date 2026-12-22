@@ -35,6 +35,15 @@ __attribute__((noipa)) static void abl_slowcall(void) { __asm__ volatile(""); }
 #define rt_stack_check() (rt_stack_check(), abl_slowcall())
 #endif
 
+/* slowcall2: the same with two extra calls per emitted function, the known
+ * slowdown of the guard's self-test (parity-check.sh --selftest). With one
+ * call, stdlib_math lands only 2% over its median x 1.10 threshold; with
+ * two it lands 32% over, and fib 92% (M8T, f09ce13). */
+#ifdef ABL_SLOWCALL2
+__attribute__((noipa)) static void abl_slowcall(void) { __asm__ volatile(""); }
+#define rt_stack_check() (rt_stack_check(), abl_slowcall(), abl_slowcall())
+#endif
+
 /* inline-rc: the non-atomic retain/release fast path inlined into the
  * caller, the shape F2 proposes. The immortal test and the count update are
  * inline; reaching zero (or a count with flags to look at) calls the real,

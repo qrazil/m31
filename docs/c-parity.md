@@ -8,7 +8,8 @@ number in the tables below is from the branch tip (`bb54db1`), re-measured
 from a clean clone and a clean build, with the M2 checkpoint (2026-12-15,
 before any fix) as the "before" column. It answers where m31's extra time
 comes from, what Result and Option cost, and what is left.
-`scripts/parity-check.sh` guards it (M8).
+`scripts/parity-check.sh` guards it (M8; thresholds re-baselined on this tip
+in M8T, see "Regression guard").
 
 Headline (2026-12-22, i7-8750H, gcc 14.2.1, `-O2 -ffp-contract=off`):
 
@@ -407,17 +408,50 @@ nbody, were F2's. F2 landed (`bb54db1`, see "F2, landed" under Fix order)
 and took them from 2.77x to 1.98x and from 2.52x to 1.66x, as the M9
 re-measurement predicted (about 1.99x and 1.66x). Both are still over
 1.10x, so they are under Exceptions now, with what is left of their gap.
+
+## Regression guard
+
+`./dev parity-check` (`scripts/parity-check.sh`, M8, tightened in M8T)
+runs every workload at `-n 5` against `bench/parity/thresholds.txt` and
+fails on a wrong output or a ratio over its line. The lines were
+re-baselined on the F2 tip (`f09ce13`, m31c `4f385340b7db`) from three
+`./dev parity-run -n 5 --all` runs
+(`bench/parity/results/2026-12-22-m8t-rebase-{1,2,3}.txt`): each line is
+max(median ratio x 1.10, worst ratio x 1.02), rounded up, so a 10%
+slowdown against the C twin fails it. dyncall's line went from 3.11 to
+2.25 and nbody's from 2.81 to 1.83, so undoing F2 (dyncall back to about
+2.77x, nbody to about 2.52x, the M9 numbers) would fail both; every line is now median x 1.10 (the worst-x-1.02
+floor did not bind on these runs). `thresholds.sh` refuses result files
+from different m31c builds and warns on files from a dirty tree.
+
+Measured on the re-baselined tip (2026-12-22, load 1.5-2.4):
+
+- `./dev parity-check`: PASS, 16 of 16 under their lines, elapsed 4m06s
+  (`results/2026-12-22-m8t-check.txt`).
+- `./dev parity-check --selftest` (knob `slowcall2`, two extra `noipa`
+  calls per function, at least 2 workloads must be REGRESSED): PASS, 5
+  REGRESSED: fib +92% and stdlib_math +32% over their lines, and
+  resopt_opt_str, spectral, sha256 by 0-2%. Elapsed 4m25s
+  (`results/2026-12-22-m8t-selftest-slowcall2.txt`). A second run with the
+  final script: PASS, 4 REGRESSED, fib +93%, stdlib_math +32%,
+  resopt_opt_str +3%, spectral +1%, elapsed 4m16s
+  (`results/2026-12-22-m8t-selftest-slowcall2-2.txt`).
+- `PARITY_ABLATE=slowcall` (one call): FAIL as it should, 4 REGRESSED,
+  fib +39%, resopt_opt_str +32%, spectral +3%, stdlib_math +2%. Elapsed
+  4m43s (`results/2026-12-22-m8t-check-slowcall.txt`). Only fib clears
+  its line by a wide margin with one call, which is why the self-test uses
+  two. The extra calls sit next to the stack probe, which F3 removed from
+  leaf functions, so only call-heavy workloads move far; the others move
+  by a few percent either way, depending on code layout.
+
+The guard is not wired into `gates.sh`; that needs the owner's approval
+(about 4-5 minutes per run).
+
 ## Next
 
-1. **Re-baseline `bench/parity/thresholds.txt`** for the F2 tip: dyncall's
-   and nbody's lines (3.11 and 2.81, from M9's tip at 2.78x and 2.51x)
-   are far above the 1.98x and 1.66x F2 gives, so they would not catch
-   F2 being undone (three `./dev parity-run -n 5 --all`
-   runs of `bb54db1`, then `./dev parity-thresholds`). F2 itself landed in
-   `bb54db1` ("F2, landed" under Fix order).
-2. **Merge** `perf/c-parity` (the owner's queue: the v0.16.0 merge with
+1. **Merge** `perf/c-parity` (the owner's queue: the v0.16.0 merge with
    `feat/json-fast` and the load suite). Nothing on this branch is pushed.
-3. **Phase 2** (owner-approved 2026-12-16, queued after the JSON run) covers
+2. **Phase 2** (owner-approved 2026-12-16, queued after the JSON run) covers
    most Exceptions: L1-L3 (spectral, sha256, fannkuch, nbody, part of fib
    and dyncall), reference-payload enums (resopt_opt_str, with JF3),
    `rotr32`/`rotl32` (sha256), single-probe `get` (hashmap), C1 (bytescan,
@@ -425,7 +459,7 @@ re-measurement predicted (about 1.99x and 1.66x). Both are still over
    and the arena, 8-byte header and typed free (trees, stdlib_text,
    stdlib_format). Re-run `ablate.sh sweep -l final` after each and move
    rows as they close.
-4. **Owner decisions this page still asks for**, in no plan yet:
+3. **Owner decisions this page still asks for**, in no plan yet:
    - a cheaper probe for recursive functions (fib: nostackcheck share 82%;
      stdlib_math 36%);
    - per-function fast paths for `pow`, `cbrt` and `hypot` (3.2x to 5.4x
@@ -433,12 +467,10 @@ re-measurement predicted (about 1.99x and 1.66x). Both are still over
    - slices, so `substr` does not copy (stdlib_text);
    - borrowing the receiver of an interface call instead of retaining it
      (dyncall: 76% of its gap no knob explains).
-5. **The regression guard** `scripts/parity-check.sh` (M8) is not wired into
-   `gates.sh`; that needs the owner's approval (about 4 minutes per run).
-6. **Tools this host lacks**: `perf` (cycle and instruction counts) and
+4. **Tools this host lacks**: `perf` (cycle and instruction counts) and
    `glibc-static` (a true `-static` build for L4). Both need a system
    package install, which was not approved.
-7. **The benchmark repo's `run.sh`** compiles C and m31 with `-O2` but
+5. **The benchmark repo's `run.sh`** compiles C and m31 with `-O2` but
    without `-ffp-contract=off`, so its float results can differ from this
    suite's (which matches `build.sh`). Not changed here: this run does not
    commit there.
@@ -916,3 +948,4 @@ the landed fixes (F1, F3, S1) only.
 | nofrozen | `rt_check_mutable` on field and element stores | L3 |
 | static-link | `-static`; without glibc-static, a non-PIE build | L4 |
 | slowcall | adds one `noipa` call per function: a known slowdown (-13% geometric mean) for the M8 regression guard's self-test | - |
+| slowcall2 | adds two `noipa` calls per function: the known slowdown `parity-check.sh --selftest` uses (fib +92%, stdlib_math +32% over their thresholds) | - |
