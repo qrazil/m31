@@ -1,0 +1,8 @@
+# ab m9-trees-tip-vs-v0150 direct: before vs after m31 binaries, interleaved ABBA
+# date: 2026-12-22T01:59:36-06:00; base: e1179c4caca6bb9cb4e822417a268eb16c96a3a2; patch: revert-to-v0150.patch (df1fd696bc7b)
+# pinned to core 11 with taskset; rounds: 11 plus one untimed run each
+# load average at start: 1.34 1.03 1.14
+# time = median user+sys CPU seconds; delta% = after/before - 1; spread% = max IQR/median; NOISY when spread% > 10
+# workload            before     after   delta%  spread% load
+trees                 1.0996    1.1133     +1.2      2.8 1.29
+# load average at end: 1.29 1.04 1.14

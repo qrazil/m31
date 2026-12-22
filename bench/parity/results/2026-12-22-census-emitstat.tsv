@@ -1,0 +1,972 @@
+# static census, bench/parity/emitstat.sh --tsv, per workload: @total, @text, @inline-missed and the workload's own fn_main* rows
+# date: 2026-12-22T01:55:42-06:00
+# git: e1179c4caca6bb9cb4e822417a268eb16c96a3a2
+# workload	function	symbol	count
+bytescan	fn_main____scan	rt_stack_check	0
+bytescan	fn_main____scan	rc_inc	0
+bytescan	fn_main____scan	rc_dec	0
+bytescan	fn_main____scan	rt_alloc	0
+bytescan	fn_main____scan	rt_index*	2
+bytescan	fn_main____scan	rt_check_mutable	0
+bytescan	fn_main____scan	rt_str_*	1
+bytescan	fn_main____scan	fn_*	0
+bytescan	fn_main____scan	fn_ext	0
+bytescan	fn_main____scan	@static	1
+bytescan	fn_main____scan	@insns	0
+bytescan	fn_main____scan	@calls	0
+bytescan	fn_main____encode	rt_stack_check	1
+bytescan	fn_main____encode	rc_inc	0
+bytescan	fn_main____encode	rc_dec	0
+bytescan	fn_main____encode	rt_alloc	0
+bytescan	fn_main____encode	rt_index*	0
+bytescan	fn_main____encode	rt_check_mutable	0
+bytescan	fn_main____encode	rt_str_*	15
+bytescan	fn_main____encode	fn_*	0
+bytescan	fn_main____encode	fn_ext	0
+bytescan	fn_main____encode	@static	1
+bytescan	fn_main____encode	@insns	0
+bytescan	fn_main____encode	@calls	0
+bytescan	fn_main____decode	rt_stack_check	1
+bytescan	fn_main____decode	rc_inc	0
+bytescan	fn_main____decode	rc_dec	0
+bytescan	fn_main____decode	rt_alloc	0
+bytescan	fn_main____decode	rt_index*	4
+bytescan	fn_main____decode	rt_check_mutable	0
+bytescan	fn_main____decode	rt_str_*	0
+bytescan	fn_main____decode	fn_*	0
+bytescan	fn_main____decode	fn_ext	0
+bytescan	fn_main____decode	@static	1
+bytescan	fn_main____decode	@insns	0
+bytescan	fn_main____decode	@calls	0
+bytescan	@total	rt_stack_check	3
+bytescan	@total	rc_inc	2
+bytescan	@total	rc_dec	9
+bytescan	@total	rt_alloc	2
+bytescan	@total	rt_index*	9
+bytescan	@total	rt_check_mutable	0
+bytescan	@total	rt_str_*	17
+bytescan	@total	fn_*	3
+bytescan	@total	fn_ext	0
+bytescan	@total	@insns	763
+bytescan	@total	@calls	80
+bytescan	@inline-missed	not inlinable -> rt_trap: function body not available	49
+bytescan	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	25
+bytescan	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	23
+bytescan	@inline-missed	not inlinable -> rt_str_byte_at: function body not available	17
+bytescan	@inline-missed	not inlinable -> rc_dec: function body not available	9
+bytescan	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	6
+bytescan	@inline-missed	not inlinable -> rt_print: function body not available	5
+bytescan	@inline-missed	not inlinable -> rt_stack_check: function body not available	3
+bytescan	@inline-missed	not inlinable -> rt_bytes_fill: function body not available	3
+bytescan	@inline-missed	not inlinable -> rt_len: function body not available	2
+bytescan	@inline-missed	not inlinable -> rt_array_new: function body not available	2
+bytescan	@inline-missed	not inlinable -> rt_alloc: function body not available	2
+bytescan	@inline-missed	not inlinable -> rc_inc: function body not available	2
+bytescan	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+bytescan	@inline-missed	not inlinable -> rt_panic: function body not available	1
+bytescan	@inline-missed	not inlinable -> rt_index_set.part.0: call is unlikely and code size would grow	1
+bytescan	@inline-missed	not inlinable -> rt_frozen_trap: function body not available	1
+bytescan	@inline-missed	not inlinable -> rt_copy_register: function body not available	1
+bytescan	@inline-missed	not inlinable -> rt_copy_child: function body not available	1
+bytescan	@inline-missed	not inlinable -> rt_bytes_utf8: function body not available	1
+bytescan	@inline-missed	not inlinable -> rt_bytes_set.part.0: call is unlikely and code size would grow	1
+bytescan	@inline-missed	not inlinable -> rt_bytes_set_at.part.0: call is unlikely and code size would grow	1
+bytescan	@inline-missed	not inlinable -> rt_bytes_eq: function body not available	1
+bytescan	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+bytescan	@inline-missed	not inlinable -> fn_main____encode: --param max-inline-insns-auto limit reached	1
+bytescan	@inline-missed	not inlinable -> fn_main____decode: --param max-inline-insns-auto limit reached	1
+bytescan	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	1
+bytescan	@inline-missed	not inlinable -> __builtin_expect: function body not available	1
+bytescan	@text	m31	3337
+bytescan	@text	c	935
+dyncall	fn_main____Square___area	rt_stack_check	0
+dyncall	fn_main____Square___area	rc_inc	0
+dyncall	fn_main____Square___area	rc_dec	0
+dyncall	fn_main____Square___area	rt_alloc	0
+dyncall	fn_main____Square___area	rt_index*	0
+dyncall	fn_main____Square___area	rt_check_mutable	0
+dyncall	fn_main____Square___area	rt_str_*	0
+dyncall	fn_main____Square___area	fn_*	0
+dyncall	fn_main____Square___area	fn_ext	0
+dyncall	fn_main____Square___area	@static	1
+dyncall	fn_main____Square___area	@insns	8
+dyncall	fn_main____Square___area	@calls	1
+dyncall	fn_main____Rect___area	rt_stack_check	0
+dyncall	fn_main____Rect___area	rc_inc	0
+dyncall	fn_main____Rect___area	rc_dec	0
+dyncall	fn_main____Rect___area	rt_alloc	0
+dyncall	fn_main____Rect___area	rt_index*	0
+dyncall	fn_main____Rect___area	rt_check_mutable	0
+dyncall	fn_main____Rect___area	rt_str_*	0
+dyncall	fn_main____Rect___area	fn_*	0
+dyncall	fn_main____Rect___area	fn_ext	0
+dyncall	fn_main____Rect___area	@static	1
+dyncall	fn_main____Rect___area	@insns	8
+dyncall	fn_main____Rect___area	@calls	1
+dyncall	fn_main____Tri___area	rt_stack_check	0
+dyncall	fn_main____Tri___area	rc_inc	0
+dyncall	fn_main____Tri___area	rc_dec	0
+dyncall	fn_main____Tri___area	rt_alloc	0
+dyncall	fn_main____Tri___area	rt_index*	0
+dyncall	fn_main____Tri___area	rt_check_mutable	0
+dyncall	fn_main____Tri___area	rt_str_*	0
+dyncall	fn_main____Tri___area	fn_*	0
+dyncall	fn_main____Tri___area	fn_ext	0
+dyncall	fn_main____Tri___area	@static	1
+dyncall	fn_main____Tri___area	@insns	13
+dyncall	fn_main____Tri___area	@calls	1
+dyncall	@total	rt_stack_check	1
+dyncall	@total	rc_inc	2
+dyncall	@total	rc_dec	5
+dyncall	@total	rt_alloc	15
+dyncall	@total	rt_index*	2
+dyncall	@total	rt_check_mutable	0
+dyncall	@total	rt_str_*	0
+dyncall	@total	fn_*	0
+dyncall	@total	fn_ext	0
+dyncall	@total	@insns	460
+dyncall	@total	@calls	50
+dyncall	@inline-missed	not inlinable -> rt_trap: function body not available	21
+dyncall	@inline-missed	not inlinable -> rt_alloc: function body not available	14
+dyncall	@inline-missed	not inlinable -> rt_list_push: function body not available	7
+dyncall	@inline-missed	not inlinable -> rt_copy_register: function body not available	7
+dyncall	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	5
+dyncall	@inline-missed	not inlinable -> rc_dec: function body not available	4
+dyncall	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	3
+dyncall	@inline-missed	not inlinable -> rt_print: function body not available	2
+dyncall	@inline-missed	not inlinable -> rt_list_new: function body not available	2
+dyncall	@inline-missed	not inlinable -> rc_inc: function body not available	2
+dyncall	@inline-missed	not inlinable -> rt_stack_check: function body not available	1
+dyncall	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+dyncall	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+dyncall	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	1
+dyncall	@text	m31	1673
+dyncall	@text	c	741
+fannkuch	fn_main____fannkuch	rt_stack_check	1
+fannkuch	fn_main____fannkuch	rc_inc	0
+fannkuch	fn_main____fannkuch	rc_dec	3
+fannkuch	fn_main____fannkuch	rt_alloc	0
+fannkuch	fn_main____fannkuch	rt_index*	19
+fannkuch	fn_main____fannkuch	rt_check_mutable	0
+fannkuch	fn_main____fannkuch	rt_str_*	0
+fannkuch	fn_main____fannkuch	fn_*	0
+fannkuch	fn_main____fannkuch	fn_ext	0
+fannkuch	fn_main____fannkuch	@static	1
+fannkuch	fn_main____fannkuch	@insns	0
+fannkuch	fn_main____fannkuch	@calls	0
+fannkuch	@total	rt_stack_check	2
+fannkuch	@total	rc_inc	0
+fannkuch	@total	rc_dec	5
+fannkuch	@total	rt_alloc	1
+fannkuch	@total	rt_index*	21
+fannkuch	@total	rt_check_mutable	0
+fannkuch	@total	rt_str_*	0
+fannkuch	@total	fn_*	1
+fannkuch	@total	fn_ext	0
+fannkuch	@total	@insns	352
+fannkuch	@total	@calls	28
+fannkuch	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	19
+fannkuch	@inline-missed	not inlinable -> rt_trap: function body not available	18
+fannkuch	@inline-missed	not inlinable -> rt_array_new: function body not available	4
+fannkuch	@inline-missed	not inlinable -> rc_dec: function body not available	4
+fannkuch	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	3
+fannkuch	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	3
+fannkuch	@inline-missed	not inlinable -> rt_stack_check: function body not available	2
+fannkuch	@inline-missed	not inlinable -> rt_print: function body not available	2
+fannkuch	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+fannkuch	@inline-missed	not inlinable -> rt_index_set.part.0: call is unlikely and code size would grow	1
+fannkuch	@inline-missed	not inlinable -> rt_index_set_at.part.0: call is unlikely and code size would grow	1
+fannkuch	@inline-missed	not inlinable -> rt_frozen_trap: function body not available	1
+fannkuch	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+fannkuch	@inline-missed	not inlinable -> fn_main____fannkuch: --param max-inline-insns-auto limit reached	1
+fannkuch	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	1
+fannkuch	@inline-missed	not inlinable -> __builtin_expect: function body not available	1
+fannkuch	@text	m31	1505
+fannkuch	@text	c	462
+fib	fn_main____fib	rt_stack_check	1
+fib	fn_main____fib	rc_inc	0
+fib	fn_main____fib	rc_dec	0
+fib	fn_main____fib	rt_alloc	0
+fib	fn_main____fib	rt_index*	0
+fib	fn_main____fib	rt_check_mutable	0
+fib	fn_main____fib	rt_str_*	0
+fib	fn_main____fib	fn_*	2
+fib	fn_main____fib	fn_ext	2
+fib	fn_main____fib	@static	0
+fib	fn_main____fib	@insns	45
+fib	fn_main____fib	@calls	7
+fib	@total	rt_stack_check	53
+fib	@total	rc_inc	45
+fib	@total	rc_dec	107
+fib	@total	rt_alloc	46
+fib	@total	rt_index*	8
+fib	@total	rt_check_mutable	31
+fib	@total	rt_str_*	3
+fib	@total	fn_*	71
+fib	@total	fn_ext	3
+fib	@total	@insns	279
+fib	@total	@calls	47
+fib	@inline-missed	not inlinable -> rt_trap: function body not available	7
+fib	@inline-missed	not inlinable -> rc_dec: function body not available	7
+fib	@inline-missed	not inlinable -> rt_stack_check: function body not available	4
+fib	@inline-missed	not inlinable -> rc_inc: function body not available	4
+fib	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	2
+fib	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	2
+fib	@inline-missed	Not inlining: recursive call.	2
+fib	@inline-missed	not inlinable -> rt_panic: function body not available	2
+fib	@inline-missed	not inlinable -> rt_list_new: function body not available	2
+fib	@inline-missed	not inlinable -> rt_concat: function body not available	2
+fib	@inline-missed	not inlinable -> rt_alloc: function body not available	2
+fib	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	1
+fib	@inline-missed	not inlinable -> rt_str_parse_int: function body not available	1
+fib	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+fib	@inline-missed	not inlinable -> rt_print: function body not available	1
+fib	@inline-missed	not inlinable -> rt_list_push: function body not available	1
+fib	@inline-missed	not inlinable -> rt_int_to_str: function body not available	1
+fib	@inline-missed	not inlinable -> rt_exit_blocking: function body not available	1
+fib	@inline-missed	not inlinable -> rt_enter_blocking: function body not available	1
+fib	@inline-missed	not inlinable -> rt_copy_register: function body not available	1
+fib	@inline-missed	not inlinable -> rt_copy_child: function body not available	1
+fib	@inline-missed	not inlinable -> rt_bytes_utf8: function body not available	1
+fib	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+fib	@inline-missed	not inlinable -> rt_args: function body not available	1
+fib	@inline-missed	not inlinable -> fn_os____arguments: --param max-inline-insns-auto limit reached	1
+fib	@inline-missed	not inlinable -> fn_main____fib.part.0: --param max-inline-insns-auto limit reached	1
+fib	@text	m31	1091
+fib	@text	c	1255
+hashmap	fn_main____next	rt_stack_check	0
+hashmap	fn_main____next	rc_inc	0
+hashmap	fn_main____next	rc_dec	0
+hashmap	fn_main____next	rt_alloc	0
+hashmap	fn_main____next	rt_index*	0
+hashmap	fn_main____next	rt_check_mutable	0
+hashmap	fn_main____next	rt_str_*	0
+hashmap	fn_main____next	fn_*	0
+hashmap	fn_main____next	fn_ext	0
+hashmap	fn_main____next	@static	1
+hashmap	fn_main____next	@insns	0
+hashmap	fn_main____next	@calls	0
+hashmap	@total	rt_stack_check	1
+hashmap	@total	rc_inc	0
+hashmap	@total	rc_dec	2
+hashmap	@total	rt_alloc	1
+hashmap	@total	rt_index*	0
+hashmap	@total	rt_check_mutable	0
+hashmap	@total	rt_str_*	0
+hashmap	@total	fn_*	2
+hashmap	@total	fn_ext	0
+hashmap	@total	@insns	118
+hashmap	@total	@calls	14
+hashmap	@inline-missed	not inlinable -> rt_trap: function body not available	10
+hashmap	@inline-missed	not inlinable -> rt_print: function body not available	3
+hashmap	@inline-missed	not inlinable -> rt_map_has: function body not available	2
+hashmap	@inline-missed	not inlinable -> rt_map_get: function body not available	2
+hashmap	@inline-missed	not inlinable -> rt_stack_check: function body not available	1
+hashmap	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+hashmap	@inline-missed	not inlinable -> rt_map_set: function body not available	1
+hashmap	@inline-missed	not inlinable -> rt_map_new: function body not available	1
+hashmap	@inline-missed	not inlinable -> rt_map_len: function body not available	1
+hashmap	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+hashmap	@inline-missed	not inlinable -> rc_dec: function body not available	1
+hashmap	@text	m31	502
+hashmap	@text	c	889
+nbody	fn_main____planet	rt_stack_check	0
+nbody	fn_main____planet	rc_inc	0
+nbody	fn_main____planet	rc_dec	0
+nbody	fn_main____planet	rt_alloc	1
+nbody	fn_main____planet	rt_index*	0
+nbody	fn_main____planet	rt_check_mutable	0
+nbody	fn_main____planet	rt_str_*	0
+nbody	fn_main____planet	fn_*	0
+nbody	fn_main____planet	fn_ext	0
+nbody	fn_main____planet	@static	1
+nbody	fn_main____planet	@insns	0
+nbody	fn_main____planet	@calls	0
+nbody	fn_main____offset_momentum	rt_stack_check	0
+nbody	fn_main____offset_momentum	rc_inc	3
+nbody	fn_main____offset_momentum	rc_dec	3
+nbody	fn_main____offset_momentum	rt_alloc	0
+nbody	fn_main____offset_momentum	rt_index*	2
+nbody	fn_main____offset_momentum	rt_check_mutable	3
+nbody	fn_main____offset_momentum	rt_str_*	0
+nbody	fn_main____offset_momentum	fn_*	0
+nbody	fn_main____offset_momentum	fn_ext	0
+nbody	fn_main____offset_momentum	@static	1
+nbody	fn_main____offset_momentum	@insns	0
+nbody	fn_main____offset_momentum	@calls	0
+nbody	fn_main____energy	rt_stack_check	1
+nbody	fn_main____energy	rc_inc	2
+nbody	fn_main____energy	rc_dec	2
+nbody	fn_main____energy	rt_alloc	0
+nbody	fn_main____energy	rt_index*	2
+nbody	fn_main____energy	rt_check_mutable	0
+nbody	fn_main____energy	rt_str_*	0
+nbody	fn_main____energy	fn_*	1
+nbody	fn_main____energy	fn_ext	0
+nbody	fn_main____energy	@static	1
+nbody	fn_main____energy	@insns	113
+nbody	fn_main____energy	@calls	7
+nbody	fn_main____advance	rt_stack_check	1
+nbody	fn_main____advance	rc_inc	3
+nbody	fn_main____advance	rc_dec	3
+nbody	fn_main____advance	rt_alloc	0
+nbody	fn_main____advance	rt_index*	3
+nbody	fn_main____advance	rt_check_mutable	9
+nbody	fn_main____advance	rt_str_*	0
+nbody	fn_main____advance	fn_*	1
+nbody	fn_main____advance	fn_ext	0
+nbody	fn_main____advance	@static	1
+nbody	fn_main____advance	@insns	0
+nbody	fn_main____advance	@calls	0
+nbody	@total	rt_stack_check	70
+nbody	@total	rc_inc	36
+nbody	@total	rc_dec	103
+nbody	@total	rt_alloc	6
+nbody	@total	rt_index*	58
+nbody	@total	rt_check_mutable	12
+nbody	@total	rt_str_*	36
+nbody	@total	fn_*	398
+nbody	@total	fn_ext	0
+nbody	@total	@insns	1401
+nbody	@total	@calls	149
+nbody	@inline-missed	not inlinable -> rt_trap: function body not available	61
+nbody	@inline-missed	not inlinable -> rc_dec: function body not available	42
+nbody	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	32
+nbody	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	29
+nbody	@inline-missed	not inlinable -> rc_inc: function body not available	23
+nbody	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	13
+nbody	@inline-missed	not inlinable -> rt_list_push: function body not available	11
+nbody	@inline-missed	not inlinable -> rt_stack_check: function body not available	9
+nbody	@inline-missed	not inlinable -> rt_concat: function body not available	6
+nbody	@inline-missed	not inlinable -> rt_list_new: function body not available	5
+nbody	@inline-missed	not inlinable -> rt_len: function body not available	5
+nbody	@inline-missed	not inlinable -> rt_array_put: function body not available	5
+nbody	@inline-missed	not inlinable -> rt_alloc: function body not available	3
+nbody	@inline-missed	not inlinable -> fn___floatfmt____mul_add: --param max-inline-insns-auto limit reached	3
+nbody	@inline-missed	not inlinable -> rt_str_substr: function body not available	2
+nbody	@inline-missed	not inlinable -> rt_str_repeat: function body not available	2
+nbody	@inline-missed	not inlinable -> rt_print_str: function body not available	2
+nbody	@inline-missed	not inlinable -> rt_int_to_str: function body not available	2
+nbody	@inline-missed	not inlinable -> fn_main____energy: --param max-inline-insns-auto limit reached	2
+nbody	@inline-missed	not inlinable -> fn___floatfmt____fixed.constprop: --param max-inline-insns-auto limit reached	2
+nbody	@inline-missed	not inlinable -> __builtin_ia32_sqrtsd: function body not available	2
+nbody	@inline-missed	not inlinable -> __builtin_ia32_movsd: function body not available	2
+nbody	@inline-missed	not inlinable -> rt_str_join: function body not available	1
+nbody	@inline-missed	not inlinable -> rt_str_eq: function body not available	1
+nbody	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+nbody	@inline-missed	not inlinable -> rt_frozen_trap: function body not available	1
+nbody	@inline-missed	not inlinable -> rt_copy_register: function body not available	1
+nbody	@inline-missed	not inlinable -> rt_array_blank: function body not available	1
+nbody	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+nbody	@inline-missed	not inlinable -> fn_main____advance.constprop: --param max-inline-insns-auto limit reached	1
+nbody	@inline-missed	not inlinable -> fn___floatfmt____shift_right_even: --param max-inline-insns-auto limit reached	1
+nbody	@inline-missed	not inlinable -> fn___floatfmt____shift_left: --param max-inline-insns-auto limit reached	1
+nbody	@inline-missed	not inlinable -> fn___floatfmt____fixed_small.constprop: --param max-inline-insns-auto limit reached	1
+nbody	@inline-missed	not inlinable -> fn___floatfmt____big_decimal: --param max-inline-insns-auto limit reached	1
+nbody	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	1
+nbody	@inline-missed	not inlinable -> __builtin_expect: function body not available	1
+nbody	@text	m31	5999
+nbody	@text	c	1079
+resopt_opt_int	fn_main____half	rt_stack_check	0
+resopt_opt_int	fn_main____half	rc_inc	0
+resopt_opt_int	fn_main____half	rc_dec	0
+resopt_opt_int	fn_main____half	rt_alloc	0
+resopt_opt_int	fn_main____half	rt_index*	0
+resopt_opt_int	fn_main____half	rt_check_mutable	0
+resopt_opt_int	fn_main____half	rt_str_*	0
+resopt_opt_int	fn_main____half	fn_*	0
+resopt_opt_int	fn_main____half	fn_ext	0
+resopt_opt_int	fn_main____half	@static	1
+resopt_opt_int	fn_main____half	@insns	0
+resopt_opt_int	fn_main____half	@calls	0
+resopt_opt_int	@total	rt_stack_check	1
+resopt_opt_int	@total	rc_inc	0
+resopt_opt_int	@total	rc_dec	1
+resopt_opt_int	@total	rt_alloc	1
+resopt_opt_int	@total	rt_index*	0
+resopt_opt_int	@total	rt_check_mutable	0
+resopt_opt_int	@total	rt_str_*	0
+resopt_opt_int	@total	fn_*	1
+resopt_opt_int	@total	fn_ext	0
+resopt_opt_int	@total	@insns	38
+resopt_opt_int	@total	@calls	5
+resopt_opt_int	@inline-missed	not inlinable -> rt_trap: function body not available	7
+resopt_opt_int	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	3
+resopt_opt_int	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	2
+resopt_opt_int	@inline-missed	not inlinable -> rt_print: function body not available	2
+resopt_opt_int	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	1
+resopt_opt_int	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	1
+resopt_opt_int	@inline-missed	not inlinable -> rt_stack_check: function body not available	1
+resopt_opt_int	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+resopt_opt_int	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+resopt_opt_int	@text	m31	151
+resopt_opt_int	@text	c	136
+resopt_opt_str	fn_main____name	rt_stack_check	0
+resopt_opt_str	fn_main____name	rc_inc	1
+resopt_opt_str	fn_main____name	rc_dec	0
+resopt_opt_str	fn_main____name	rt_alloc	1
+resopt_opt_str	fn_main____name	rt_index*	1
+resopt_opt_str	fn_main____name	rt_check_mutable	0
+resopt_opt_str	fn_main____name	rt_str_*	0
+resopt_opt_str	fn_main____name	fn_*	0
+resopt_opt_str	fn_main____name	fn_ext	0
+resopt_opt_str	fn_main____name	@static	1
+resopt_opt_str	fn_main____name	@insns	0
+resopt_opt_str	fn_main____name	@calls	0
+resopt_opt_str	@total	rt_stack_check	1
+resopt_opt_str	@total	rc_inc	1
+resopt_opt_str	@total	rc_dec	2
+resopt_opt_str	@total	rt_alloc	2
+resopt_opt_str	@total	rt_index*	1
+resopt_opt_str	@total	rt_check_mutable	0
+resopt_opt_str	@total	rt_str_*	0
+resopt_opt_str	@total	fn_*	1
+resopt_opt_str	@total	fn_ext	0
+resopt_opt_str	@total	@insns	139
+resopt_opt_str	@total	@calls	13
+resopt_opt_str	@inline-missed	not inlinable -> rt_trap: function body not available	7
+resopt_opt_str	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	2
+resopt_opt_str	@inline-missed	not inlinable -> rt_print: function body not available	2
+resopt_opt_str	@inline-missed	not inlinable -> rt_alloc: function body not available	2
+resopt_opt_str	@inline-missed	not inlinable -> rc_dec: function body not available	2
+resopt_opt_str	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	2
+resopt_opt_str	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	1
+resopt_opt_str	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	1
+resopt_opt_str	@inline-missed	not inlinable -> rt_stack_check: function body not available	1
+resopt_opt_str	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+resopt_opt_str	@inline-missed	not inlinable -> rt_len: function body not available	1
+resopt_opt_str	@inline-missed	not inlinable -> rt_copy_register: function body not available	1
+resopt_opt_str	@inline-missed	not inlinable -> rt_copy_child: function body not available	1
+resopt_opt_str	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+resopt_opt_str	@inline-missed	not inlinable -> rc_inc: function body not available	1
+resopt_opt_str	@text	m31	518
+resopt_opt_str	@text	c	139
+resopt_res16	fn_main____take	rt_stack_check	0
+resopt_res16	fn_main____take	rc_inc	0
+resopt_res16	fn_main____take	rc_dec	0
+resopt_res16	fn_main____take	rt_alloc	0
+resopt_res16	fn_main____take	rt_index*	0
+resopt_res16	fn_main____take	rt_check_mutable	0
+resopt_res16	fn_main____take	rt_str_*	0
+resopt_res16	fn_main____take	fn_*	0
+resopt_res16	fn_main____take	fn_ext	0
+resopt_res16	fn_main____take	@static	1
+resopt_res16	fn_main____take	@insns	0
+resopt_res16	fn_main____take	@calls	0
+resopt_res16	@total	rt_stack_check	1
+resopt_res16	@total	rc_inc	0
+resopt_res16	@total	rc_dec	1
+resopt_res16	@total	rt_alloc	1
+resopt_res16	@total	rt_index*	0
+resopt_res16	@total	rt_check_mutable	0
+resopt_res16	@total	rt_str_*	0
+resopt_res16	@total	fn_*	1
+resopt_res16	@total	fn_ext	0
+resopt_res16	@total	@insns	53
+resopt_res16	@total	@calls	6
+resopt_res16	@inline-missed	not inlinable -> rt_trap: function body not available	7
+resopt_res16	@inline-missed	not inlinable -> rt_print: function body not available	3
+resopt_res16	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	2
+resopt_res16	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	1
+resopt_res16	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	1
+resopt_res16	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	1
+resopt_res16	@inline-missed	not inlinable -> rt_stack_check: function body not available	1
+resopt_res16	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+resopt_res16	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+resopt_res16	@text	m31	196
+resopt_res16	@text	c	204
+resopt_res32	fn_main____take	rt_stack_check	0
+resopt_res32	fn_main____take	rc_inc	0
+resopt_res32	fn_main____take	rc_dec	0
+resopt_res32	fn_main____take	rt_alloc	0
+resopt_res32	fn_main____take	rt_index*	0
+resopt_res32	fn_main____take	rt_check_mutable	0
+resopt_res32	fn_main____take	rt_str_*	0
+resopt_res32	fn_main____take	fn_*	0
+resopt_res32	fn_main____take	fn_ext	0
+resopt_res32	fn_main____take	@static	1
+resopt_res32	fn_main____take	@insns	0
+resopt_res32	fn_main____take	@calls	0
+resopt_res32	@total	rt_stack_check	1
+resopt_res32	@total	rc_inc	0
+resopt_res32	@total	rc_dec	1
+resopt_res32	@total	rt_alloc	1
+resopt_res32	@total	rt_index*	0
+resopt_res32	@total	rt_check_mutable	0
+resopt_res32	@total	rt_str_*	0
+resopt_res32	@total	fn_*	1
+resopt_res32	@total	fn_ext	0
+resopt_res32	@total	@insns	60
+resopt_res32	@total	@calls	7
+resopt_res32	@inline-missed	not inlinable -> rt_trap: function body not available	9
+resopt_res32	@inline-missed	not inlinable -> rt_print: function body not available	3
+resopt_res32	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	2
+resopt_res32	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	1
+resopt_res32	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	1
+resopt_res32	@inline-missed	not inlinable -> rt_stack_check: function body not available	1
+resopt_res32	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+resopt_res32	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+resopt_res32	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	1
+resopt_res32	@text	m31	230
+resopt_res32	@text	c	275
+sha256	fn_main____rotr	rt_stack_check	0
+sha256	fn_main____rotr	rc_inc	0
+sha256	fn_main____rotr	rc_dec	0
+sha256	fn_main____rotr	rt_alloc	0
+sha256	fn_main____rotr	rt_index*	0
+sha256	fn_main____rotr	rt_check_mutable	0
+sha256	fn_main____rotr	rt_str_*	0
+sha256	fn_main____rotr	fn_*	0
+sha256	fn_main____rotr	fn_ext	0
+sha256	fn_main____rotr	@static	1
+sha256	fn_main____rotr	@insns	0
+sha256	fn_main____rotr	@calls	0
+sha256	fn_main____compress	rt_stack_check	1
+sha256	fn_main____compress	rc_inc	0
+sha256	fn_main____compress	rc_dec	0
+sha256	fn_main____compress	rt_alloc	0
+sha256	fn_main____compress	rt_index*	32
+sha256	fn_main____compress	rt_check_mutable	0
+sha256	fn_main____compress	rt_str_*	0
+sha256	fn_main____compress	fn_*	10
+sha256	fn_main____compress	fn_ext	0
+sha256	fn_main____compress	@static	1
+sha256	fn_main____compress	@insns	516
+sha256	fn_main____compress	@calls	14
+sha256	fn_main____sha256	rt_stack_check	1
+sha256	fn_main____sha256	rc_inc	1
+sha256	fn_main____sha256	rc_dec	4
+sha256	fn_main____sha256	rt_alloc	0
+sha256	fn_main____sha256	rt_index*	4
+sha256	fn_main____sha256	rt_check_mutable	0
+sha256	fn_main____sha256	rt_str_*	0
+sha256	fn_main____sha256	fn_*	3
+sha256	fn_main____sha256	fn_ext	0
+sha256	fn_main____sha256	@static	1
+sha256	fn_main____sha256	@insns	289
+sha256	fn_main____sha256	@calls	35
+sha256	@total	rt_stack_check	3
+sha256	@total	rc_inc	1
+sha256	@total	rc_dec	11
+sha256	@total	rt_alloc	1
+sha256	@total	rt_index*	36
+sha256	@total	rt_check_mutable	0
+sha256	@total	rt_str_*	0
+sha256	@total	fn_*	15
+sha256	@total	fn_ext	0
+sha256	@total	@insns	897
+sha256	@total	@calls	69
+sha256	@inline-missed	not inlinable -> rt_trap: function body not available	58
+sha256	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	41
+sha256	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	22
+sha256	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	14
+sha256	@inline-missed	not inlinable -> rc_dec: function body not available	10
+sha256	@inline-missed	not inlinable -> rt_array_put: function body not available	8
+sha256	@inline-missed	not inlinable -> rt_stack_check: function body not available	3
+sha256	@inline-missed	not inlinable -> rt_bytes_fill: function body not available	3
+sha256	@inline-missed	not inlinable -> fn_main____compress: --param max-inline-insns-auto limit reached	3
+sha256	@inline-missed	not inlinable -> rt_print_str: function body not available	2
+sha256	@inline-missed	not inlinable -> rt_bytes_hex: function body not available	2
+sha256	@inline-missed	not inlinable -> fn_main____sha256: --param max-inline-insns-auto limit reached	2
+sha256	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+sha256	@inline-missed	not inlinable -> rt_index_set.part.0: call is unlikely and code size would grow	1
+sha256	@inline-missed	not inlinable -> rt_frozen_trap: function body not available	1
+sha256	@inline-missed	not inlinable -> rt_bytes_set.part.0: call is unlikely and code size would grow	1
+sha256	@inline-missed	not inlinable -> rt_bytes_set_at.part.0: call is unlikely and code size would grow	1
+sha256	@inline-missed	not inlinable -> rt_bytes_new: function body not available	1
+sha256	@inline-missed	not inlinable -> rt_array_new: function body not available	1
+sha256	@inline-missed	not inlinable -> rt_array_blank: function body not available	1
+sha256	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+sha256	@inline-missed	not inlinable -> rc_inc: function body not available	1
+sha256	@inline-missed	not inlinable -> __builtin_expect: function body not available	1
+sha256	@text	m31	3722
+sha256	@text	c	1997
+spectral	fn_main____entry	rt_stack_check	0
+spectral	fn_main____entry	rc_inc	0
+spectral	fn_main____entry	rc_dec	0
+spectral	fn_main____entry	rt_alloc	0
+spectral	fn_main____entry	rt_index*	0
+spectral	fn_main____entry	rt_check_mutable	0
+spectral	fn_main____entry	rt_str_*	0
+spectral	fn_main____entry	fn_*	0
+spectral	fn_main____entry	fn_ext	0
+spectral	fn_main____entry	@static	1
+spectral	fn_main____entry	@insns	28
+spectral	fn_main____entry	@calls	2
+spectral	fn_main____times	rt_stack_check	1
+spectral	fn_main____times	rc_inc	0
+spectral	fn_main____times	rc_dec	0
+spectral	fn_main____times	rt_alloc	0
+spectral	fn_main____times	rt_index*	2
+spectral	fn_main____times	rt_check_mutable	0
+spectral	fn_main____times	rt_str_*	0
+spectral	fn_main____times	fn_*	1
+spectral	fn_main____times	fn_ext	0
+spectral	fn_main____times	@static	1
+spectral	fn_main____times	@insns	78
+spectral	fn_main____times	@calls	4
+spectral	fn_main____times_transposed	rt_stack_check	1
+spectral	fn_main____times_transposed	rc_inc	0
+spectral	fn_main____times_transposed	rc_dec	0
+spectral	fn_main____times_transposed	rt_alloc	0
+spectral	fn_main____times_transposed	rt_index*	2
+spectral	fn_main____times_transposed	rt_check_mutable	0
+spectral	fn_main____times_transposed	rt_str_*	0
+spectral	fn_main____times_transposed	fn_*	1
+spectral	fn_main____times_transposed	fn_ext	0
+spectral	fn_main____times_transposed	@static	1
+spectral	fn_main____times_transposed	@insns	78
+spectral	fn_main____times_transposed	@calls	4
+spectral	fn_main____times_ata	rt_stack_check	1
+spectral	fn_main____times_ata	rc_inc	0
+spectral	fn_main____times_ata	rc_dec	0
+spectral	fn_main____times_ata	rt_alloc	0
+spectral	fn_main____times_ata	rt_index*	0
+spectral	fn_main____times_ata	rt_check_mutable	0
+spectral	fn_main____times_ata	rt_str_*	0
+spectral	fn_main____times_ata	fn_*	2
+spectral	fn_main____times_ata	fn_ext	0
+spectral	fn_main____times_ata	@static	1
+spectral	fn_main____times_ata	@insns	0
+spectral	fn_main____times_ata	@calls	0
+spectral	@total	rt_stack_check	71
+spectral	@total	rc_inc	28
+spectral	@total	rc_dec	96
+spectral	@total	rt_alloc	3
+spectral	@total	rt_index*	59
+spectral	@total	rt_check_mutable	0
+spectral	@total	rt_str_*	36
+spectral	@total	fn_*	394
+spectral	@total	fn_ext	0
+spectral	@total	@insns	1236
+spectral	@total	@calls	124
+spectral	@inline-missed	not inlinable -> rt_trap: function body not available	65
+spectral	@inline-missed	not inlinable -> rc_dec: function body not available	35
+spectral	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	24
+spectral	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	22
+spectral	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	15
+spectral	@inline-missed	not inlinable -> rc_inc: function body not available	15
+spectral	@inline-missed	not inlinable -> rt_list_push: function body not available	11
+spectral	@inline-missed	not inlinable -> rt_stack_check: function body not available	10
+spectral	@inline-missed	not inlinable -> rt_concat: function body not available	6
+spectral	@inline-missed	not inlinable -> rt_list_new: function body not available	5
+spectral	@inline-missed	not inlinable -> rt_len: function body not available	5
+spectral	@inline-missed	not inlinable -> rt_array_new: function body not available	3
+spectral	@inline-missed	not inlinable -> fn___floatfmt____mul_add: --param max-inline-insns-auto limit reached	3
+spectral	@inline-missed	not inlinable -> rt_str_substr: function body not available	2
+spectral	@inline-missed	not inlinable -> rt_str_repeat: function body not available	2
+spectral	@inline-missed	not inlinable -> rt_int_to_str: function body not available	2
+spectral	@inline-missed	not inlinable -> rt_index_set.part.0: call is unlikely and code size would grow	2
+spectral	@inline-missed	not inlinable -> fn_main____entry: --param max-inline-insns-auto limit reached	2
+spectral	@inline-missed	not inlinable -> rt_str_join: function body not available	1
+spectral	@inline-missed	not inlinable -> rt_str_eq: function body not available	1
+spectral	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+spectral	@inline-missed	not inlinable -> rt_print_str: function body not available	1
+spectral	@inline-missed	not inlinable -> rt_frozen_trap: function body not available	1
+spectral	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+spectral	@inline-missed	not inlinable -> fn_main____times_transposed: --param max-inline-insns-auto limit reached	1
+spectral	@inline-missed	not inlinable -> fn_main____times: --param max-inline-insns-auto limit reached	1
+spectral	@inline-missed	not inlinable -> fn___floatfmt____shift_right_even: --param max-inline-insns-auto limit reached	1
+spectral	@inline-missed	not inlinable -> fn___floatfmt____shift_left: --param max-inline-insns-auto limit reached	1
+spectral	@inline-missed	not inlinable -> fn___floatfmt____fixed_small.constprop: --param max-inline-insns-auto limit reached	1
+spectral	@inline-missed	not inlinable -> fn___floatfmt____fixed.constprop: --param max-inline-insns-auto limit reached	1
+spectral	@inline-missed	not inlinable -> fn___floatfmt____big_decimal: --param max-inline-insns-auto limit reached	1
+spectral	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	1
+spectral	@inline-missed	not inlinable -> __builtin_ia32_sqrtsd: function body not available	1
+spectral	@inline-missed	not inlinable -> __builtin_ia32_movsd: function body not available	1
+spectral	@inline-missed	not inlinable -> __builtin_expect: function body not available	1
+spectral	@text	m31	5247
+spectral	@text	c	511
+stdlib_format	fn_main____Lcg___next	rt_stack_check	0
+stdlib_format	fn_main____Lcg___next	rc_inc	1
+stdlib_format	fn_main____Lcg___next	rc_dec	1
+stdlib_format	fn_main____Lcg___next	rt_alloc	0
+stdlib_format	fn_main____Lcg___next	rt_index*	3
+stdlib_format	fn_main____Lcg___next	rt_check_mutable	0
+stdlib_format	fn_main____Lcg___next	rt_str_*	0
+stdlib_format	fn_main____Lcg___next	fn_*	0
+stdlib_format	fn_main____Lcg___next	fn_ext	0
+stdlib_format	fn_main____Lcg___next	@static	1
+stdlib_format	fn_main____Lcg___next	@insns	86
+stdlib_format	fn_main____Lcg___next	@calls	5
+stdlib_format	fn_main____run	rt_stack_check	1
+stdlib_format	fn_main____run	rc_inc	0
+stdlib_format	fn_main____run	rc_dec	26
+stdlib_format	fn_main____run	rt_alloc	7
+stdlib_format	fn_main____run	rt_index*	2
+stdlib_format	fn_main____run	rt_check_mutable	0
+stdlib_format	fn_main____run	rt_str_*	2
+stdlib_format	fn_main____run	fn_*	12
+stdlib_format	fn_main____run	fn_ext	0
+stdlib_format	fn_main____run	@static	1
+stdlib_format	fn_main____run	@insns	0
+stdlib_format	fn_main____run	@calls	0
+stdlib_format	@total	rt_stack_check	80
+stdlib_format	@total	rc_inc	94
+stdlib_format	@total	rc_dec	254
+stdlib_format	@total	rt_alloc	58
+stdlib_format	@total	rt_index*	41
+stdlib_format	@total	rt_check_mutable	31
+stdlib_format	@total	rt_str_*	76
+stdlib_format	@total	fn_*	204
+stdlib_format	@total	fn_ext	0
+stdlib_format	@total	@insns	3368
+stdlib_format	@total	@calls	463
+stdlib_format	@inline-missed	not inlinable -> rc_dec: function body not available	121
+stdlib_format	@inline-missed	not inlinable -> rt_trap: function body not available	110
+stdlib_format	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	55
+stdlib_format	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	46
+stdlib_format	@inline-missed	not inlinable -> rc_inc: function body not available	45
+stdlib_format	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	43
+stdlib_format	@inline-missed	not inlinable -> rt_stack_check: function body not available	32
+stdlib_format	@inline-missed	not inlinable -> rt_alloc: function body not available	28
+stdlib_format	@inline-missed	not inlinable -> rt_concat: function body not available	18
+stdlib_format	@inline-missed	not inlinable -> rt_list_push: function body not available	15
+stdlib_format	@inline-missed	not inlinable -> rt_len: function body not available	13
+stdlib_format	@inline-missed	not inlinable -> rt_exit_blocking: function body not available	11
+stdlib_format	@inline-missed	not inlinable -> rt_enter_blocking: function body not available	11
+stdlib_format	@inline-missed	not inlinable -> rt_panic: function body not available	10
+stdlib_format	@inline-missed	not inlinable -> rt_list_new: function body not available	10
+stdlib_format	@inline-missed	not inlinable -> rt_int_to_str: function body not available	9
+stdlib_format	@inline-missed	not inlinable -> rt_bytes_new: function body not available	9
+stdlib_format	@inline-missed	not inlinable -> rt_copy_child: function body not available	8
+stdlib_format	@inline-missed	not inlinable -> rt_copy_register: function body not available	7
+stdlib_format	@inline-missed	not inlinable -> fn_io____from_errno: --param max-inline-insns-auto limit reached	6
+stdlib_format	@inline-missed	not inlinable -> rt_bytes_extend: function body not available	5
+stdlib_format	@inline-missed	not inlinable -> fn_main____Lcg___next: --param max-inline-insns-auto limit reached	5
+stdlib_format	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	5
+stdlib_format	@inline-missed	not inlinable -> fn_io____Writer___put: --param max-inline-insns-auto limit reached	4
+stdlib_format	@inline-missed	not inlinable -> rt_str_to_bytes: function body not available	3
+stdlib_format	@inline-missed	not inlinable -> rt_str_byte_at: function body not available	3
+stdlib_format	@inline-missed	not inlinable -> rt_bytes_substr: function body not available	3
+stdlib_format	@inline-missed	not inlinable -> fn_io____Writer___flush_pending: --param max-inline-insns-auto limit reached	3
+stdlib_format	@inline-missed	not inlinable -> fn___floatfmt____mul_add: --param max-inline-insns-auto limit reached	3
+stdlib_format	@inline-missed	not inlinable -> rt_str_substr: function body not available	2
+stdlib_format	@inline-missed	not inlinable -> rt_str_repeat: function body not available	2
+stdlib_format	@inline-missed	not inlinable -> rt_str_eq: function body not available	2
+stdlib_format	@inline-missed	not inlinable -> rt_out_flush: function body not available	2
+stdlib_format	@inline-missed	not inlinable -> rt_drop_leave: function body not available	2
+stdlib_format	@inline-missed	not inlinable -> rt_drop_enter: function body not available	2
+stdlib_format	@inline-missed	not inlinable -> rt_bytes_utf8: function body not available	2
+stdlib_format	@inline-missed	not inlinable -> rt_bytes_truncate: function body not available	2
+stdlib_format	@inline-missed	not inlinable -> rt_bytes_push: function body not available	2
+stdlib_format	@inline-missed	not inlinable -> rt_bytes_fill: function body not available	2
+stdlib_format	@inline-missed	not inlinable -> fn_io____Writer___fail: --param max-inline-insns-auto limit reached	2
+stdlib_format	@inline-missed	not inlinable -> fn_io____Writer___check_writable.part.0: call is unlikely and code size would grow	2
+stdlib_format	@inline-missed	not inlinable -> fn_io____File___release: --param max-inline-insns-auto limit reached	2
+stdlib_format	@inline-missed	not inlinable -> fn_io____File___fill: --param max-inline-insns-auto limit reached	2
+stdlib_format	@inline-missed	not inlinable -> fn_io____File___fill_keeping: --param max-inline-insns-auto limit reached	2
+stdlib_format	@inline-missed	not inlinable -> fn_io____Error___to_str: --param max-inline-insns-auto limit reached	2
+stdlib_format	@inline-missed	not inlinable -> fn_io____eprint: --param max-inline-insns-auto limit reached	2
+stdlib_format	@inline-missed	not inlinable -> rt_write_str: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_write: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_str_join: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_seek: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_read: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_read_chunk: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_print_str: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_open: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_index_set.part.0: call is unlikely and code size would grow	1
+stdlib_format	@inline-missed	not inlinable -> rt_fstat: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_frozen_trap: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_close: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_bytes_set_at.part.0: call is unlikely and code size would grow	1
+stdlib_format	@inline-missed	not inlinable -> rt_bytes_ends_with: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> rt_args: function body not available	1
+stdlib_format	@inline-missed	not inlinable -> fn_text____group_digits.constprop: --param max-inline-insns-auto limit reached	1
+stdlib_format	@inline-missed	not inlinable -> fn_os____arguments: --param max-inline-insns-auto limit reached	1
+stdlib_format	@inline-missed	not inlinable -> fn_main____run: --param max-inline-insns-auto limit reached	1
+stdlib_format	@inline-missed	not inlinable -> fn_io____Writer___accept.part.0: --param max-inline-insns-auto limit reached	1
+stdlib_format	@inline-missed	not inlinable -> fn_io____File___unread.part.0: call is unlikely and code size would grow	1
+stdlib_format	@inline-missed	not inlinable -> fn___floatfmt____shift_right_even: --param max-inline-insns-auto limit reached	1
+stdlib_format	@inline-missed	not inlinable -> fn___floatfmt____shift_left: --param max-inline-insns-auto limit reached	1
+stdlib_format	@inline-missed	not inlinable -> fn___floatfmt____fixed_small.constprop: --param max-inline-insns-auto limit reached	1
+stdlib_format	@inline-missed	not inlinable -> fn___floatfmt____fixed.constprop: --param max-inline-insns-auto limit reached	1
+stdlib_format	@inline-missed	not inlinable -> fn___floatfmt____big_decimal: --param max-inline-insns-auto limit reached	1
+stdlib_format	@inline-missed	not inlinable -> __builtin_expect: function body not available	1
+stdlib_format	@text	m31	13422
+stdlib_format	@text	c	1135
+stdlib_math	@total	rt_stack_check	68
+stdlib_math	@total	rc_inc	28
+stdlib_math	@total	rc_dec	93
+stdlib_math	@total	rt_alloc	3
+stdlib_math	@total	rt_index*	51
+stdlib_math	@total	rt_check_mutable	0
+stdlib_math	@total	rt_str_*	36
+stdlib_math	@total	fn_*	397
+stdlib_math	@total	fn_ext	0
+stdlib_math	@total	@insns	3839
+stdlib_math	@total	@calls	255
+stdlib_math	@inline-missed	not inlinable -> rt_trap: function body not available	120
+stdlib_math	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	82
+stdlib_math	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	38
+stdlib_math	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	38
+stdlib_math	@inline-missed	not inlinable -> rc_dec: function body not available	38
+stdlib_math	@inline-missed	not inlinable -> rt_stack_check: function body not available	33
+stdlib_math	@inline-missed	not inlinable -> rt_list_push: function body not available	17
+stdlib_math	@inline-missed	not inlinable -> rc_inc: function body not available	15
+stdlib_math	@inline-missed	not inlinable -> fn_math____scale2: --param max-inline-insns-auto limit reached	11
+stdlib_math	@inline-missed	not inlinable -> __builtin_copysign: function body not available	9
+stdlib_math	@inline-missed	not inlinable -> rt_list_new: function body not available	8
+stdlib_math	@inline-missed	not inlinable -> rt_concat: function body not available	6
+stdlib_math	@inline-missed	not inlinable -> fn_math____exponent_of: --param max-inline-insns-auto limit reached	6
+stdlib_math	@inline-missed	not inlinable -> rt_len: function body not available	5
+stdlib_math	@inline-missed	not inlinable -> fn_math____sin_kernel: --param max-inline-insns-auto limit reached	4
+stdlib_math	@inline-missed	not inlinable -> fn_math____cos_kernel: --param max-inline-insns-auto limit reached	4
+stdlib_math	@inline-missed	not inlinable -> fn_math____reduce_half_pi: --param max-inline-insns-auto limit reached	3
+stdlib_math	@inline-missed	not inlinable -> fn___floatfmt____mul_add: --param max-inline-insns-auto limit reached	3
+stdlib_math	@inline-missed	not inlinable -> __builtin_expect: function body not available	3
+stdlib_math	@inline-missed	not inlinable -> rt_str_substr: function body not available	2
+stdlib_math	@inline-missed	not inlinable -> rt_str_repeat: function body not available	2
+stdlib_math	@inline-missed	not inlinable -> rt_int_to_str: function body not available	2
+stdlib_math	@inline-missed	not inlinable -> rt_index_set_at.part.0: call is unlikely and code size would grow	2
+stdlib_math	@inline-missed	not inlinable -> fn_math____pow_whole: --param max-inline-insns-auto limit reached	2
+stdlib_math	@inline-missed	not inlinable -> fn_math____atan_series: --param max-inline-insns-auto limit reached	2
+stdlib_math	@inline-missed	not inlinable -> __builtin_ia32_sqrtsd: function body not available	2
+stdlib_math	@inline-missed	not inlinable -> __builtin_ia32_movsd: function body not available	2
+stdlib_math	@inline-missed	not inlinable -> rt_str_join: function body not available	1
+stdlib_math	@inline-missed	not inlinable -> rt_str_eq: function body not available	1
+stdlib_math	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+stdlib_math	@inline-missed	not inlinable -> rt_print_str: function body not available	1
+stdlib_math	@inline-missed	not inlinable -> rt_frozen_trap: function body not available	1
+stdlib_math	@inline-missed	not inlinable -> rt_f2i_trap: function body not available	1
+stdlib_math	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+stdlib_math	@inline-missed	not inlinable -> fn_math____reduce_large: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn_math____pow_whole.part.0: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn_math____log_wide: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn_math____log_table: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn_math____hypot: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn_math____exp_wide_edges: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn_math____exp_table: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn_math____cbrt: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn_math____atan.part.0: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn_math____atan2: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn___floatfmt____shift_right_even: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn___floatfmt____shift_left: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn___floatfmt____fixed_small.constprop: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn___floatfmt____fixed.constprop: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> fn___floatfmt____big_decimal: --param max-inline-insns-auto limit reached	1
+stdlib_math	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	1
+stdlib_math	@text	m31	18306
+stdlib_math	@text	c	856
+stdlib_text	fn_main____Lcg___next	rt_stack_check	0
+stdlib_text	fn_main____Lcg___next	rc_inc	1
+stdlib_text	fn_main____Lcg___next	rc_dec	1
+stdlib_text	fn_main____Lcg___next	rt_alloc	0
+stdlib_text	fn_main____Lcg___next	rt_index*	3
+stdlib_text	fn_main____Lcg___next	rt_check_mutable	0
+stdlib_text	fn_main____Lcg___next	rt_str_*	0
+stdlib_text	fn_main____Lcg___next	fn_*	0
+stdlib_text	fn_main____Lcg___next	fn_ext	0
+stdlib_text	fn_main____Lcg___next	@static	1
+stdlib_text	fn_main____Lcg___next	@insns	86
+stdlib_text	fn_main____Lcg___next	@calls	5
+stdlib_text	@total	rt_stack_check	30
+stdlib_text	@total	rc_inc	51
+stdlib_text	@total	rc_dec	109
+stdlib_text	@total	rt_alloc	6
+stdlib_text	@total	rt_index*	69
+stdlib_text	@total	rt_check_mutable	0
+stdlib_text	@total	rt_str_*	55
+stdlib_text	@total	fn_*	83
+stdlib_text	@total	fn_ext	0
+stdlib_text	@total	@insns	1509
+stdlib_text	@total	@calls	191
+stdlib_text	@inline-missed	not inlinable -> rt_trap: function body not available	79
+stdlib_text	@inline-missed	not inlinable -> rc_dec: function body not available	42
+stdlib_text	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns	39
+stdlib_text	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	23
+stdlib_text	@inline-missed	not inlinable -> __builtin_unreachable: unreachable	21
+stdlib_text	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	20
+stdlib_text	@inline-missed	not inlinable -> rt_list_push: function body not available	20
+stdlib_text	@inline-missed	not inlinable -> rc_inc: function body not available	20
+stdlib_text	@inline-missed	not inlinable -> rt_str_byte_at: function body not available	11
+stdlib_text	@inline-missed	not inlinable -> rt_bytes_push: function body not available	10
+stdlib_text	@inline-missed	not inlinable -> rt_concat: function body not available	9
+stdlib_text	@inline-missed	not inlinable -> rt_list_new: function body not available	8
+stdlib_text	@inline-missed	not inlinable -> rt_len: function body not available	7
+stdlib_text	@inline-missed	not inlinable -> fn_main____Lcg___next: --param max-inline-insns-auto limit reached	7
+stdlib_text	@inline-missed	not inlinable -> rt_stack_check: function body not available	6
+stdlib_text	@inline-missed	not inlinable -> rt_panic: function body not available	5
+stdlib_text	@inline-missed	not inlinable -> rt_int_to_str: function body not available	5
+stdlib_text	@inline-missed	not inlinable -> rt_alloc: function body not available	5
+stdlib_text	@inline-missed	not inlinable -> fn_unicode____is_in_ranges: --param max-inline-insns-auto limit reached	4
+stdlib_text	@inline-missed	not inlinable -> rt_str_join: function body not available	3
+stdlib_text	@inline-missed	not inlinable -> rt_str_to_bytes: function body not available	2
+stdlib_text	@inline-missed	not inlinable -> rt_str_substr: function body not available	2
+stdlib_text	@inline-missed	not inlinable -> rt_copy_register: function body not available	2
+stdlib_text	@inline-missed	not inlinable -> rt_copy_child: function body not available	2
+stdlib_text	@inline-missed	not inlinable -> rt_bytes_utf8: function body not available	2
+stdlib_text	@inline-missed	not inlinable -> fn___text____from_chars: --param max-inline-insns-auto limit reached	2
+stdlib_text	@inline-missed	not inlinable -> rt_str_split: function body not available	1
+stdlib_text	@inline-missed	not inlinable -> rt_str_parse_int: function body not available	1
+stdlib_text	@inline-missed	not inlinable -> rt_str_find: function body not available	1
+stdlib_text	@inline-missed	not inlinable -> rt_str_find_from: function body not available	1
+stdlib_text	@inline-missed	not inlinable -> rt_str_eq: function body not available	1
+stdlib_text	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+stdlib_text	@inline-missed	not inlinable -> rt_print_str: function body not available	1
+stdlib_text	@inline-missed	not inlinable -> rt_frozen_trap: function body not available	1
+stdlib_text	@inline-missed	not inlinable -> rt_bytes_new: function body not available	1
+stdlib_text	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+stdlib_text	@inline-missed	not inlinable -> fn_unicode____run_delta.constprop: --param max-inline-insns-auto limit reached	1
+stdlib_text	@inline-missed	not inlinable -> fn_unicode____lower: --param max-inline-insns-auto limit reached	1
+stdlib_text	@inline-missed	not inlinable -> fn_unicode____ascii_case.constprop: --param max-inline-insns-auto limit reached	1
+stdlib_text	@inline-missed	not inlinable -> fn_text____split_whitespace: --param max-inline-insns-auto limit reached	1
+stdlib_text	@inline-missed	not inlinable -> fn___text____chars: --param max-inline-insns-auto limit reached	1
+stdlib_text	@inline-missed	not inlinable -> __builtin_expect: function body not available	1
+stdlib_text	@text	m31	6381
+stdlib_text	@text	c	1651
+trees	fn_main____build	rt_stack_check	1
+trees	fn_main____build	rc_inc	0
+trees	fn_main____build	rc_dec	0
+trees	fn_main____build	rt_alloc	1
+trees	fn_main____build	rt_index*	0
+trees	fn_main____build	rt_check_mutable	0
+trees	fn_main____build	rt_str_*	0
+trees	fn_main____build	fn_*	2
+trees	fn_main____build	fn_ext	2
+trees	fn_main____build	@static	0
+trees	fn_main____build	@insns	47
+trees	fn_main____build	@calls	8
+trees	fn_main____check	rt_stack_check	1
+trees	fn_main____check	rc_inc	1
+trees	fn_main____check	rc_dec	3
+trees	fn_main____check	rt_alloc	0
+trees	fn_main____check	rt_index*	0
+trees	fn_main____check	rt_check_mutable	0
+trees	fn_main____check	rt_str_*	0
+trees	fn_main____check	fn_*	2
+trees	fn_main____check	fn_ext	2
+trees	fn_main____check	@static	0
+trees	fn_main____check	@insns	37
+trees	fn_main____check	@calls	7
+trees	@total	rt_stack_check	3
+trees	@total	rc_inc	1
+trees	@total	rc_dec	7
+trees	@total	rt_alloc	3
+trees	@total	rt_index*	0
+trees	@total	rt_check_mutable	0
+trees	@total	rt_str_*	0
+trees	@total	fn_*	6
+trees	@total	fn_ext	6
+trees	@total	@insns	334
+trees	@total	@calls	64
+trees	@inline-missed	not inlinable -> fn_main____check: --param max-inline-insns-auto limit reached	6
+trees	@inline-missed	not inlinable -> rt_trap: function body not available	5
+trees	@inline-missed	not inlinable -> rc_dec: function body not available	5
+trees	@inline-missed	Not inlining: recursive call.	4
+trees	@inline-missed	not inlinable -> rt_stack_check: function body not available	3
+trees	@inline-missed	not inlinable -> rt_copy_child: function body not available	2
+trees	@inline-missed	not inlinable -> rt_alloc: function body not available	2
+trees	@inline-missed	will not early inline: A->B, growth N exceeds --param early-inlining-insns divided by number of calls	1
+trees	@inline-missed	will not early inline: A->B, call is cold and code would grow at least by N	1
+trees	@inline-missed	not inlinable -> rt_run_program: function body not available	1
+trees	@inline-missed	not inlinable -> rt_print: function body not available	1
+trees	@inline-missed	not inlinable -> rt_copy_register: function body not available	1
+trees	@inline-missed	not inlinable -> rt_args_init: function body not available	1
+trees	@inline-missed	not inlinable -> rc_inc: function body not available	1
+trees	@inline-missed	not inlinable -> fn_main____build.part.0: --param max-inline-insns-auto limit reached	1
+trees	@text	m31	1268
+trees	@text	c	6350

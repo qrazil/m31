@@ -1,0 +1,23 @@
+# ab m9-f2-after-f3 direct: before vs after m31 binaries, interleaved ABBA
+# date: 2026-12-22T02:14:37-06:00; base: e1179c4caca6bb9cb4e822417a268eb16c96a3a2; patch: f2-inline-rc.patch (cf72e250a19c)
+# pinned to core 11 with taskset; rounds: 11 plus one untimed run each
+# load average at start: 1.12 1.12 1.09
+# time = median user+sys CPU seconds; delta% = after/before - 1; spread% = max IQR/median; NOISY when spread% > 10
+# workload            before     after   delta%  spread% load
+bytescan              1.3359    1.3208     -1.1      3.6 1.07
+dyncall               2.2568    1.6172    -28.3      1.9 1.03
+fannkuch              0.8278    0.8458     +2.2      0.4 1.09
+fib                   1.5649    1.5739     +0.6      2.5 1.10
+hashmap               0.8545    0.8563     +0.2      1.0 1.14
+nbody                 1.0266    0.6733    -34.4      0.9 1.10
+resopt_opt_int        0.7613    0.7624     +0.1      0.7 1.22
+resopt_opt_str        3.8938    3.6842     -5.4      1.8 1.27
+resopt_res16          0.4541    0.4534     -0.2      1.3 2.19
+resopt_res32          0.2993    0.2990     -0.1      1.5 2.18
+sha256                1.8278    1.8279     +0.0      0.6 1.62
+spectral              1.2515    1.2546     +0.2      2.2 1.38
+stdlib_format         1.6253    1.5978     -1.7      4.9 1.27
+stdlib_math           2.2215    2.2360     +0.7      0.8 1.14
+stdlib_text           3.2957    3.0876     -6.3      2.1 1.16
+trees                 1.1102    1.0684     -3.8      1.7 1.25
+# load average at end: 1.25 1.22 1.16

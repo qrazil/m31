@@ -1,37 +1,56 @@
 # m31 against C: where the time goes
 
-Checkpoint M2 of the C-parity run (branch `perf/c-parity`, cut from v0.15.0,
-01c89d8). The goal is m31/C <= 1.10x median CPU time on every workload, except
-a short list of measured exceptions. **This page is measurement only: no fix
-has landed yet.** It answers two questions with numbers: where m31's extra
-time comes from, and what Result and Option cost. It also ranks the fixes.
+The scoreboard of the C-parity run (branch `perf/c-parity`, cut from
+v0.15.0, 01c89d8). The goal was m31/C <= 1.10x median CPU time on every
+workload, except a short list of measured exceptions. This page is the
+**final state (M9, 2026-12-22)**: every number in the tables below is from
+the branch tip, re-measured from a clean clone and a clean build, with the
+M2 checkpoint (2026-12-15, before any fix) as the "before" column. It
+answers where m31's extra time comes from, what Result and Option cost, and
+what is left. `scripts/parity-check.sh` guards it (M8).
 
-Headline (2026-12-15, i7-8750H, gcc 14.2.1, `-O2 -ffp-contract=off`):
+Headline (2026-12-22, i7-8750H, gcc 14.2.1, `-O2 -ffp-contract=off`):
 
-- **0 of 13 workloads are at parity. The geometric mean is 3.31x C.**
-- The biggest single cost is the **stack probe**: a call to `rt_stack_check` at
-  the top of every emitted function. Removing it wins 22% (geometric mean) and
-  up to 65% (fib). That is fix F3.
-- Next comes **external linkage** of emitted functions, which stops gcc
-  inlining small callees: +13% geometric mean and +67% on resopt_res32 (F1).
-  Then **overflow checks**: +11%, and +39% on spectral, where they block
-  vectorization. That one is language-level.
-- **Out-of-line refcounting** matters only where references move in a loop:
-  +24% on dyncall and +11% on nbody (F2).
-- **Scalar Result and Option cost no allocation** (0.00 allocations per
-  operation). Their gap to C is call overhead (probe, no inlining, overflow
-  checks), not representation. Two exceptions: the nested 32-byte layout (its
-  C twin is 24% slower than the merged layout F4 would give) and boxed
-  `Option<str>` (10.15x C, 0.88 allocations per operation).
+- **3 of 16 workloads are at parity** (resopt_opt_int 0.65x, resopt_res16
+  0.91x, resopt_res32 0.57x). **The geometric mean is 2.08x C, down from
+  3.54x** (the 13 M2 workloads: 2.04x, down from 3.31x).
+- **Landed:** F1 (internal linkage, `274c156`), F3 (stack-probe elision in
+  probe leaves, `64d4a80` + `d81877b`), S1 (math built-ins and fast paths,
+  `d09d8c4` + `eace0ef`), S2 (text and format fast paths, `32cb124`).
+  **Measured and not landed** under the owner's Q3 rule (>= 10% on >= 2
+  workloads): F2 (inline RC fast path) and F4 (Result tag merge).
+- **Largest wins:** nbody 10.16x -> 2.52x (S1's `sqrtsd`, F3), resopt_res32
+  3.28x -> 0.57x (F1), sha256 6.01x -> 2.54x and spectral 6.13x -> 3.01x
+  (F3), stdlib_math 5.97x -> 2.33x (S1), stdlib_text 6.35x -> 3.16x and
+  stdlib_format 2.71x -> 1.61x (S2).
+- **Result and Option:** a scalar payload costs nothing against C
+  (0.00 allocations per operation, 0.57x to 0.91x C on the tip). Only a
+  reference payload costs: boxed `Option<str>` is 9.00x C with 0.88
+  allocations per operation (Exceptions, JSON plan JF3).
+- **13 workloads stay over 1.10x**, each in Exceptions below with its
+  measured cause. What is left is outside what this run was approved to
+  change: overflow, bounds and frozen checks the compiler cannot yet prove
+  away (L1-L3, JSON plan JF2), the probe in recursive non-leaf functions
+  (fib, sin/cos/tan), out-of-line refcounting (F2), `str.byte_at` as a
+  runtime call (C1), the allocation and refcount traffic of `str`-heavy and
+  node-heavy code (trees, stdlib_text, stdlib_format), and boxed
+  reference-payload enums.
+- **Machine drift.** The C twins ran 7% to 27% faster on 2026-12-22 than on
+  2026-12-15 (median about 11%; trees' malloc-bound twin 27%), so part of
+  each "change" is the machine, not m31. trees went from 3.05x to 3.58x for
+  that reason alone: v0.15.0's compiler and runtime timed directly against
+  the tip's on trees are 1.2% *slower*, not faster
+  (`results/2026-12-22-ab-m9-trees-tip-vs-v0150-direct.txt`).
 
 ## How it was measured
 
-- **Workloads.** `bench/parity/workloads/`: 13 programs, each with a C twin
-  that runs the same algorithm (see `bench/parity/README.md` for each fairness
-  note).
+- **Workloads.** `bench/parity/workloads/`: 16 programs, each with a C twin
+  that runs the same algorithm (see `bench/parity/README.md` for each
+  fairness note). M2 had 13; S1 added stdlib_math and S2 added stdlib_text
+  and stdlib_format, the benchmark repo's three stdlib workloads.
 - **Timing.** `bench/parity/run.sh`: m31 and C run alternately, pinned to one
   core, and stdout is checked on every run. The number is the median
-  user+sys CPU time. The baseline has 11 rounds; each knob has 5.
+  user+sys CPU time. The scoreboard run has 11 rounds; each knob has 5.
 - **Static analysis.** `bench/parity/emitstat.sh` counts call sites in the
   emitted C, objdump sizes, and gcc's reasons for missed inlining.
 - **Dynamic counts.** `bench/parity/counters.sh` runs a build with
@@ -47,70 +66,94 @@ Headline (2026-12-15, i7-8750H, gcc 14.2.1, `-O2 -ffp-contract=off`):
   - `glibc-static` is not installed either, so the `static-link` knob fell
     back to a non-PIE build (`-fno-pie -no-pie`); every results header
     records this.
-- **Noise.** The host is shared, and every heavy step ran through
-  `heavy --mem 2G`. Each step waited for the 1-minute load average to drop
-  below 2 before starting. Load can still rise during a run, and each row
-  records the highest value seen (1.4 to 2.8). One baseline row
-  (resopt_res16, 11.8% spread) was NOISY. It was rerun with 11 rounds
-  (`2026-12-15-baseline-101209.txt`, 5.7% spread), and that row replaces it.
-  Three surprising knob results were rerun and reproduced: fannkuch
-  nooverflow and nofrozen, and fib static-fns.
+- **The final run.** A clean clone of `perf/c-parity` at `e1179c4`, a fresh
+  `./dev build` (the release `m31c` hashes to `4f385340b7db`, the same
+  binary M8's twelve threshold runs used), `ablate.sh check` (every knob
+  builds and prints `expected.txt` on every workload), then
+  `ablate.sh sweep -l final`: the 11-round scoreboard run, every knob with 5
+  rounds, cvariants and the census, each step through `heavy --mem 2G`,
+  waiting for the 1-minute load average to drop below 2. Load during the
+  timed rows was 1.4 to 2.4; no scoreboard row is NOISY (spread <= 7.0%).
+  The final ratios sit inside M8's twelve tip runs (`thresholds.txt`
+  comments): bytescan 2.955 against a median of 2.950, fib 3.514 against
+  3.466, trees 3.579 against 3.487.
+- **Noise at M2.** One M2 baseline row (resopt_res16, 11.8% spread) was
+  NOISY; it was rerun with 11 rounds (`2026-12-15-baseline-101209.txt`, 5.7%
+  spread), and that row replaces it. Three surprising M2 knob results were
+  rerun and reproduced: fannkuch nooverflow and nofrozen, and fib
+  static-fns.
 
 Regenerate (each step through heavy, one at a time):
 
-    bench/parity/ablate.sh sweep                 # baseline -n 11, every knob -n 5, cvariants, census
-    bench/parity/report.sh > tables.md           # the two sections below
+    bench/parity/ablate.sh check                 # every knob builds and prints expected.txt
+    bench/parity/ablate.sh sweep -l final        # scoreboard -n 11, every knob -n 5, cvariants, census
+    bench/parity/report.sh > tables.md           # Scoreboard and Breakdown
     bench/parity/report.sh --resopt              # the Result and Option tables
-    bench/parity/report.sh --fixes               # the fix ranking table
-    bench/parity/report.sh --check               # this page holds all three verbatim
+    bench/parity/report.sh --shares              # the share table under Exceptions
+    bench/parity/report.sh --fixes               # the M2 fix ranking table (always M2's files)
+    bench/parity/report.sh --check               # this page holds all four verbatim
+    bench/parity/verdicts.sh                     # every row over 1.10x is in Exceptions or Remaining gaps
+
+`PARITY_LABEL=baseline bench/parity/report.sh` prints the M2 checkpoint's
+tables as they were (git `1828fce` has that page).
 
 ## Scoreboard
 
-Generated by `bench/parity/report.sh` from `bench/parity/results/2026-12-15-baseline.txt` + `bench/parity/results/2026-12-15-baseline-101209.txt` (a later file's row replaces
+Generated by `bench/parity/report.sh` from `bench/parity/results/2026-12-22-final.txt` (a later file's row replaces
 an earlier one's for the same workload). CPU time is the median user+sys
 of the timed runs (m31 and C alternating, pinned to one core). PARITY means m31/C <= 1.10x;
 NOISY means one side's interquartile range was over 10% of its median.
+"before" is m31/C before the fixes: M2's baseline (`bench/parity/results/2026-12-15-baseline.txt` + `bench/parity/results/2026-12-15-baseline-101209.txt`), or for a
+workload M2 did not have, the run before the S1 or S2 fix that added it (`bench/parity/results/2026-12-17-s1-before.txt`, `bench/parity/results/2026-12-21-s2-before.txt`). "change" is
+after / before - 1: negative means m31 moved closer to C. The C twins also drift between
+the two dates, so a change of a few percent is not a measured effect of the fixes.
 
-| workload | m31 (s) | C (s) | m31/C | spread | load | verdict |
-|---|---:|---:|---:|---:|---:|---|
-| bytescan | 1.4424 | 0.4858 | 2.97x | 2.7% | 1.85 | GAP |
-| dyncall | 3.0537 | 0.9451 | 3.23x | 3.9% | 1.85 | GAP |
-| fannkuch | 0.9306 | 0.6120 | 1.52x | 2.3% | 1.75 | GAP |
-| fib | 1.8377 | 0.5072 | 3.62x | 4.4% | 1.77 | GAP |
-| hashmap | 0.9748 | 0.8261 | 1.18x | 5.9% | 1.85 | GAP |
-| nbody | 4.5312 | 0.4460 | 10.16x | 1.7% | 1.82 | GAP |
-| resopt_opt_int | 1.6056 | 1.3317 | 1.21x | 2.3% | 1.82 | GAP |
-| resopt_opt_str | 5.1521 | 0.5076 | 10.15x | 3.8% | 2.16 | GAP |
-| resopt_res16 | 1.1038 | 0.5450 | 2.02x | 5.7% | 1.76 | GAP |
-| resopt_res32 | 1.9709 | 0.6002 | 3.28x | 3.1% | 2.02 | GAP |
-| sha256 | 4.7977 | 0.7987 | 6.01x | 1.0% | 1.95 | GAP |
-| spectral | 2.8861 | 0.4704 | 6.13x | 0.9% | 2.76 | GAP |
-| trees | 1.3296 | 0.4361 | 3.05x | 4.3% | 2.76 | GAP |
-| **geometric mean** | | | **3.31x** | | | 0 of 13 at parity |
+| workload | before m31/C | from | m31 (s) | C (s) | after m31/C | change | spread | load | verdict |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---|
+| bytescan | 2.97x | M2 | 1.3401 | 0.4535 | 2.96x | 0% | 7.0% | 2.39 | GAP |
+| dyncall | 3.23x | M2 | 2.2593 | 0.8148 | 2.77x | -14% | 4.2% | 2.43 | GAP |
+| fannkuch | 1.52x | M2 | 0.8290 | 0.5566 | 1.49x | -2% | 1.1% | 2.43 | GAP |
+| fib | 3.62x | M2 | 1.5882 | 0.4519 | 3.51x | -3% | 3.4% | 2.11 | GAP |
+| hashmap | 1.18x | M2 | 0.8517 | 0.7310 | 1.17x | -1% | 1.2% | 2.07 | GAP |
+| nbody | 10.16x | M2 | 1.0227 | 0.4052 | 2.52x | -75% | 2.4% | 2.07 | GAP |
+| resopt_opt_int | 1.21x | M2 | 0.7677 | 1.1803 | 0.65x | -46% | 1.7% | 1.91 | PARITY |
+| resopt_opt_str | 10.15x | M2 | 3.8849 | 0.4316 | 9.00x | -11% | 5.0% | 1.79 | GAP |
+| resopt_res16 | 2.02x | M2 | 0.4554 | 0.5019 | 0.91x | -55% | 6.9% | 1.56 | PARITY |
+| resopt_res32 | 3.28x | M2 | 0.3005 | 0.5247 | 0.57x | -83% | 2.1% | 1.62 | PARITY |
+| sha256 | 6.01x | M2 | 1.8305 | 0.7207 | 2.54x | -58% | 0.5% | 1.62 | GAP |
+| spectral | 6.13x | M2 | 1.2772 | 0.4245 | 3.01x | -51% | 2.8% | 1.41 | GAP |
+| stdlib_format | 2.71x | S2 | 1.6269 | 1.0116 | 1.61x | -41% | 2.7% | 1.37 | GAP |
+| stdlib_math | 5.97x | S1 | 2.2023 | 0.9448 | 2.33x | -61% | 0.8% | 1.36 | GAP |
+| stdlib_text | 6.35x | S2 | 3.2997 | 1.0456 | 3.16x | -50% | 2.5% | 1.36 | GAP |
+| trees | 3.05x | M2 | 1.1412 | 0.3189 | 3.58x | +17% | 1.9% | 1.98 | GAP |
+| **geometric mean** | **3.54x** | | | | **2.08x** | -41% | | | 3 of 16 at parity |
 
 ## Breakdown
 
 ### Static and dynamic census
 
 Static: call sites in the emitted C, whole program including the stdlib it pulls in
-(`bench/parity/emitstat.sh`, `bench/parity/results/2026-12-15-census-emitstat.tsv`). "ext calls" are calls to `fn_*` functions
+(`bench/parity/emitstat.sh`, `bench/parity/results/2026-12-22-census-emitstat.tsv`). "ext calls" are calls to `fn_*` functions
 with external linkage. Dynamic: calls counted at run time by the `RT_COUNT_OPS` build
-(`bench/parity/counters.sh`, `bench/parity/results/2026-12-15-census-counters.txt`); `rc_live` is objects still live at exit.
+(`bench/parity/counters.sh`, `bench/parity/results/2026-12-22-census-counters.txt`); `rc_live` is objects still live at exit.
 
 | workload | probe sites | rc_inc sites | rc_dec sites | alloc sites | ext calls | .text m31/C (B) | probes run | rc_inc run | rc_dec run | allocs run | rc_live |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bytescan | 4 | 2 | 9 | 2 | 3 | 3620 / 935 | 301 | 2 | 9 | 7 | 0 |
-| dyncall | 8 | 2 | 5 | 15 | 0 | 1769 / 741 | 202.4M | 202.4M | 202.4M | 1030 | 0 |
-| fannkuch | 2 | 0 | 5 | 1 | 1 | 1591 / 462 | 4 | 0 | 10 | 10 | 0 |
-| fib | 71 | 45 | 107 | 46 | 71 | 15272 / 1255 | 597.2M | 4 | 9 | 5 | 0 |
-| hashmap | 2 | 0 | 2 | 1 | 2 | 570 / 889 | 8.0M | 0 | 8 | 8 | 0 |
-| nbody | 111 | 30 | 108 | 13 | 355 | 40646 / 1079 | 336.0M | 120.0M | 120.0M | 32 | 0 |
-| resopt_opt_int | 2 | 0 | 1 | 1 | 1 | 222 / 136 | 200.0M | 0 | 0 | 0 | 0 |
-| resopt_opt_str | 2 | 1 | 2 | 2 | 1 | 539 / 139 | 160.0M | 140.0M | 300.0M | 140.0M | 0 |
-| resopt_res16 | 2 | 0 | 1 | 1 | 1 | 292 / 204 | 300.0M | 0 | 0 | 0 | 0 |
-| resopt_res32 | 2 | 0 | 1 | 1 | 1 | 481 / 275 | 200.0M | 0 | 0 | 0 | 0 |
-| sha256 | 4 | 1 | 11 | 1 | 15 | 4244 / 1997 | 1.43G | 151 | 759 | 608 | 0 |
-| spectral | 111 | 22 | 101 | 10 | 351 | 39051 / 511 | 360.0M | 5 | 22 | 17 | 0 |
+| bytescan | 3 | 2 | 9 | 2 | 0 | 3337 / 935 | 201 | 2 | 9 | 7 | 0 |
+| dyncall | 1 | 2 | 5 | 15 | 0 | 1673 / 741 | 1 | 202.4M | 202.4M | 1030 | 0 |
+| fannkuch | 2 | 0 | 5 | 1 | 0 | 1505 / 462 | 4 | 0 | 10 | 10 | 0 |
+| fib | 53 | 45 | 107 | 46 | 3 | 1091 / 1255 | 597.2M | 4 | 9 | 5 | 0 |
+| hashmap | 1 | 0 | 2 | 1 | 0 | 502 / 889 | 1 | 0 | 8 | 8 | 0 |
+| nbody | 70 | 36 | 103 | 6 | 0 | 5999 / 1079 | 6.0M | 120.0M | 120.0M | 32 | 0 |
+| resopt_opt_int | 1 | 0 | 1 | 1 | 0 | 151 / 136 | 1 | 0 | 0 | 0 | 0 |
+| resopt_opt_str | 1 | 1 | 2 | 2 | 0 | 518 / 139 | 1 | 140.0M | 300.0M | 140.0M | 0 |
+| resopt_res16 | 1 | 0 | 1 | 1 | 0 | 196 / 204 | 1 | 0 | 0 | 0 | 0 |
+| resopt_res32 | 1 | 0 | 1 | 1 | 0 | 230 / 275 | 1 | 0 | 0 | 0 | 0 |
+| sha256 | 3 | 1 | 11 | 1 | 0 | 3722 / 1997 | 2.5M | 151 | 759 | 608 | 0 |
+| spectral | 71 | 28 | 96 | 3 | 0 | 5247 / 511 | 67 | 7 | 23 | 16 | 0 |
+| stdlib_format | 80 | 94 | 254 | 58 | 0 | 13422 / 1135 | 12.0M | 16.0M | 38.5M | 22.5M | 0 |
+| stdlib_math | 68 | 28 | 93 | 3 | 0 | 18306 / 856 | 240.3M | 3 | 8 | 5 | 0 |
+| stdlib_text | 30 | 51 | 109 | 6 | 0 | 6381 / 1651 | 1.8M | 63.6M | 83.5M | 19.9M | 0 |
 | trees | 3 | 1 | 7 | 3 | 6 | 1268 / 6350 | 41.9M | 21.0M | 41.9M | 10.5M | 0 |
 
 ### Ablation: share of the gap per knob (upper bounds)
@@ -123,197 +166,196 @@ UPPER BOUND on the matching fix, not a promise. Changes within a few percent are
 in units of C time, over the gap (ratio - 1); the knobs overlap, so it can pass 100%.
 "unexplained" is what no knob accounts for. PARITY rows have no gap to explain.
 
-Files: `bench/parity/results/2026-12-15-ablate-nostackcheck.txt`, `bench/parity/results/2026-12-15-ablate-static-fns.txt` + `bench/parity/results/2026-12-15-ablate-static-fns-101253.txt`, `bench/parity/results/2026-12-15-ablate-inline-rc.txt`, `bench/parity/results/2026-12-15-ablate-inline-strbyte.txt`, `bench/parity/results/2026-12-15-ablate-nooverflow.txt` + `bench/parity/results/2026-12-15-ablate-nooverflow-101231.txt`, `bench/parity/results/2026-12-15-ablate-nobounds.txt`, `bench/parity/results/2026-12-15-ablate-nofrozen.txt` + `bench/parity/results/2026-12-15-ablate-nofrozen-101243.txt`, `bench/parity/results/2026-12-15-ablate-static-link.txt`, `bench/parity/results/2026-12-15-ablate-slowcall.txt`.
+Files: `bench/parity/results/2026-12-22-ablate-nostackcheck.txt`, `bench/parity/results/2026-12-22-ablate-static-fns.txt`, `bench/parity/results/2026-12-22-ablate-inline-rc.txt`, `bench/parity/results/2026-12-22-ablate-inline-strbyte.txt`, `bench/parity/results/2026-12-22-ablate-nooverflow.txt`, `bench/parity/results/2026-12-22-ablate-nobounds.txt`, `bench/parity/results/2026-12-22-ablate-nofrozen.txt`, `bench/parity/results/2026-12-22-ablate-static-link.txt`, `bench/parity/results/2026-12-22-ablate-slowcall.txt`.
 
 | workload | m31/C | nostackcheck | static-fns | inline-rc | inline-strbyte | nooverflow | nobounds | nofrozen | static-link | slowcall | explained | unexplained |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bytescan | 2.97x | -2% | -3% | -7% | +29% | +7% | +10% | +6% | -2% | -6% | 77% | 23% |
-| dyncall | 3.23x | +20% | +4% | +24% | +2% | +10% | 0% | 0% | +1% | -1% | 88% | 12% |
-| fannkuch | 1.52x | -2% | -2% | 0% | -1% | -17% | +5% | +23% | -1% | 0% | 82% | 18% |
-| fib | 3.62x | +65% | -10% | +6% | 0% | +15% | -2% | -1% | -2% | -42% | 118% | 0% (knobs overlap) |
-| hashmap | 1.18x | 0% | -3% | +1% | -1% | -2% | 0% | -2% | -1% | -2% | 5% | 95% |
-| nbody | 10.16x | +16% | +2% | +11% | +2% | +4% | +3% | +3% | +2% | -4% | 47% | 53% |
-| resopt_opt_int | 1.21x | +31% | +28% | +3% | +1% | +27% | -1% | -2% | -1% | -7% | 530% | 0% (knobs overlap) |
-| resopt_opt_str | 10.15x | +1% | +5% | +4% | +1% | +1% | -2% | +2% | +1% | -3% | 16% | 84% |
-| resopt_res16 | 2.02x | -2% | +32% | +2% | -1% | +24% | -1% | -3% | -5% | -53% | 115% | 0% (knobs overlap) |
-| resopt_res32 | 3.28x | +16% | +67% | -1% | +1% | +6% | 0% | -1% | +3% | -10% | 135% | 0% (knobs overlap) |
-| sha256 | 6.01x | +54% | -3% | 0% | -1% | +11% | +12% | +4% | 0% | -27% | 98% | 2% |
-| spectral | 6.13x | +37% | +11% | +2% | +2% | +39% | -5% | +4% | +3% | -18% | 115% | 0% (knobs overlap) |
-| trees | 3.05x | +6% | -5% | +4% | -1% | -2% | +1% | -1% | -3% | -5% | 16% | 84% |
-| **geometric mean** | | +22% | +13% | +4% | +3% | +11% | +2% | +3% | 0% | -13% | | |
+| bytescan | 2.96x | -2% | -2% | 0% | +30% | +7% | +7% | +8% | 0% | +4% | 79% | 21% |
+| dyncall | 2.77x | +2% | -1% | +30% | 0% | +5% | +4% | -2% | +2% | +6% | 68% | 32% |
+| fannkuch | 1.49x | -1% | -1% | -3% | 0% | -2% | +6% | +21% | 0% | 0% | 80% | 20% |
+| fib | 3.51x | +59% | -11% | +10% | -2% | +20% | -1% | 0% | +1% | -30% | 126% | 0% (knobs overlap) |
+| hashmap | 1.17x | +1% | 0% | 0% | 0% | +1% | 0% | 0% | 0% | +1% | 16% | 84% |
+| nbody | 2.52x | 0% | +2% | +27% | 0% | -1% | +4% | +11% | +1% | +2% | 76% | 24% |
+| resopt_opt_int | 0.65x | 0% | -1% | -1% | -2% | 0% | 0% | -2% | -3% | +1% | - | - |
+| resopt_opt_str | 9.00x | +1% | 0% | +2% | 0% | -1% | -4% | -1% | -1% | +2% | 3% | 97% |
+| resopt_res16 | 0.91x | -7% | -5% | -2% | -4% | -10% | -4% | -7% | -5% | -24% | - | - |
+| resopt_res32 | 0.57x | -5% | -3% | -2% | -3% | -6% | -2% | -6% | -3% | -23% | - | - |
+| sha256 | 2.54x | -8% | 0% | 0% | 0% | +11% | +13% | -9% | 0% | -9% | 40% | 60% |
+| spectral | 3.01x | +11% | -1% | +4% | -2% | +48% | -1% | +11% | +2% | -1% | 113% | 0% (knobs overlap) |
+| stdlib_format | 1.61x | +2% | 0% | +4% | +5% | +3% | +3% | +3% | +2% | +1% | 60% | 40% |
+| stdlib_math | 2.33x | +20% | 0% | 0% | 0% | +3% | -1% | 0% | 0% | -14% | 41% | 59% |
+| stdlib_text | 3.16x | -1% | +1% | +5% | +1% | +1% | +1% | +1% | 0% | -3% | 17% | 83% |
+| trees | 3.58x | +8% | +1% | +7% | +2% | +5% | +2% | +2% | +2% | -3% | 40% | 60% |
+| **geometric mean** | | +7% | -1% | +6% | +2% | +6% | +2% | +2% | 0% | -5% | | |
 
 ## Where the extra latency comes from, per workload
 
-These readings combine the census, the counts and the knobs above. The
-counts come from `2026-12-15-census-counters.txt`. "+N%" is a knob's
-ablation win.
+These readings combine the tip's census, counts and knobs above
+(`2026-12-22-census-*`, `2026-12-22-ablate-*`). "+N%" is a knob's ablation
+win, "share" its share of the gap (table under Exceptions). The M2 readings
+these replace are in git (`1828fce`); what changed is said per workload.
 
-- **fib (3.62x).** It makes 597214063 probe calls: 20 x 29860703 calls of
-  `fib(35)`, plus 3 for the setup. This is the exact count the plan
-  predicted. Removing the probe wins +65%, and the `-` and `+` overflow
-  checks +15%.
-  - static-fns is **-10%, reproduced**. The disassembly (gcc 14, -O2)
-    shows why: the extern `fib` is split into an entry and a `fib.part.0`
-    body that tests its recursive calls' base case (`n < 2`) inline, so a
-    leaf costs a compare; the static `fib` is plain recursion, where every
-    leaf is a full call with its own probe. (This section first said gcc
-    inlines `fib` into itself; the disassembly shows the reverse.) F1
-    therefore keeps directly self-recursive functions extern; see "F1,
-    landed" under Fix order.
-- **dyncall (3.23x).** 202.4M vtable calls, each with a probe in the callee
-  and an `rc_inc` and `rc_dec` around it (202.4M of each). inline-rc wins
-  +24%, nostackcheck +20% and nooverflow +10%. The knobs explain 88% of the
-  gap.
-- **sha256 (6.01x).** 1.43G probe calls. They come from `rotr` and the other
-  small helpers, which run 3 to 6 times per schedule word and per round.
-  Removing the probe wins +54%, bounds checks +12% and overflow checks +11%.
-  The rest is the u32 emulation (a mask after every add, and a rotate built
-  from two shifts, an or and a mask), which no knob isolates. C twins size
-  it: the twin with m31's masked int64 words is 1.49x the `uint32_t` twin
-  (`2026-12-15-cvariants-105529.txt`). See Exceptions and
-  `docs/decisions/parity-rotl32-u32.md`.
-- **spectral (6.13x).** nooverflow wins +39% and nostackcheck +37%. Both
-  stop gcc vectorizing the inner loop:
-  - the checked `+` and `*` in `A(i, j)`;
-  - the probe call in the non-inlined `entry`, which the README
-    already noted.
-- **nbody (10.16x).** The knobs explain only 47%:
-  - probe +16%, over 336M probe calls;
-  - inline-rc +11%, over 120M `rc_inc`/`rc_dec`: every `bodies[i]` read
-    retains a reference element.
-
-  The rest is software `math.sqrt` against one `sqrtsd`. S1 makes `sqrt` a
-  compiler built-in. The benchmark repo measured `math.sqrt` at 54 ns
-  against C's 2.2 ns.
-- **resopt_opt_int (1.21x), resopt_res16 (2.02x), resopt_res32 (3.28x).**
-  See Result and Option below. Their gap is call overhead: static-fns wins
-  +28%, +32% and +67%; nostackcheck +31%, -2% and +16%; nooverflow +27%,
-  +24% and +6%.
-- **bytescan (2.97x).** It makes 301 probe calls and almost no refcount
-  traffic. Its cost is `str.byte_at`, an out-of-line call into rt.c for every
-  byte. Per round that is about 3.3M calls (1 per byte counting, 1 per byte
-  encoding, 4 per 3 bytes of alphabet lookup), times 100 rounds.
-  - The extra knob **inline-strbyte**, an inline accessor with the same
-    bounds check, wins **+29%**. Bounds checks on `bytes` win +10%.
-  - inline-rc is -7% on a workload with 9 `rc_dec` calls, so that is a code
-    layout effect, not refcounting.
-- **trees (3.05x).** 84% unexplained. Per run it does 10.5M allocations,
-  21.0M `rc_inc` and 41.9M `rc_dec`. Two costs are not refcount *calls*:
-  - the allocation and release path itself: `rt_alloc`, then the drop
-    function and the `rc_release` queue on free, where C uses `malloc` and
-    one `release()` walk;
-  - a bigger node: a 16-byte object header, plus the tag and two pointers,
-    where C uses 16 bytes. Peak RSS is 19.4 MiB against 9.8 MiB.
-
-  No knob removes these, so trees is an exception until a dedicated
-  measurement (allocator or node layout) sizes it.
-- **hashmap (1.18x).** 95% unexplained. Two reasons, both seen in the
-  emitted C: every map operation is a call into the runtime TU, and
-  `match (m.get(k))` lowers to `rt_map_has` then `rt_map_get`, two probes
-  per hit where C probes once. A single-probe lowering would address it.
-  That is a lowering change outside F1 to F4.
-- **fannkuch (1.52x).**
-  - nofrozen wins **+23%, reproduced** (`2026-12-15-ablate-nofrozen-101243.txt`):
-    `rt_check_mutable` runs on every `Array<int>` store in the flip loop.
-  - nooverflow is **-17%, reproduced** (`2026-12-15-ablate-nooverflow-101231.txt`). That is a codegen side effect
-    (gcc lays out the wrapping loop worse; the static instruction count of
-    `fannkuch` is about the same, 384 against 378), not a negative cost of
-    the checks.
-- **resopt_opt_str (10.15x).** 0.88 allocations, 0.88 `rc_inc` and 1.88
-  `rc_dec` per call. No knob wins more than 5%, because the cost is the box
-  itself. See Result and Option.
-
+- **fib (3.51x, was 3.62x).** Still 597,214,063 probe calls: F3 skips the
+  probe only in *probe leaves* (functions that call no m31 function,
+  cannot park and have at most 512 bytes of locals), and `fib` calls
+  itself. nostackcheck wins +59% (share 82%),
+  nooverflow +20% (the `-` and `+` checks). static-fns is -11%, which is
+  why F1 keeps a directly self-recursive function extern (gcc's split
+  `fib.part.0` tests the base case inline). Closing it needs a cheaper
+  probe for recursive functions, which no approved fix covers.
+- **stdlib_math (2.33x, was 5.97x before S1).** S1 made `sqrt`, `floor`,
+  `round` and the rest instructions and took the allocation out of trig.
+  What is left: 240.3M probe calls (sin, cos, tan and their reduction keep
+  the probe; nostackcheck +20%, share 36%), and the algorithms themselves:
+  per call `pow` 5.35x libm, `hypot` 4.22x, `cbrt` 3.24x, `log` 3.35x,
+  `exp` 3.02x (S1 per-call table under Fix order).
+- **nbody (2.52x, was 10.16x).** S1 turned `math.sqrt` into one `sqrtsd`,
+  and F3 took the probe count from 336M to 6.0M. Now the largest cost is
+  refcounting: 120M `rc_inc` and 120M `rc_dec`, because every `bodies[i]`
+  read retains a reference element. inline-rc wins +27% (share 44%, F2),
+  nofrozen +11% (the field stores' `rt_check_mutable`).
+- **dyncall (2.77x, was 3.23x).** F3 removed all 202.4M probes (1 left).
+  What is left is the `rc_inc`/`rc_dec` pair around each of the 202.4M
+  vtable calls: inline-rc +30% (share 47%, F2). 32% is not explained by any
+  knob: the indirect call through the vtable, where the C twin's function
+  pointer call carries no reference.
+- **sha256 (2.54x, was 6.01x).** F3 took the probe count from 1.43G to
+  2.5M (`rotr` and the other helpers are probe leaves now). Left: nobounds
+  +13% and nooverflow +11%, and the u32 emulation that no knob isolates (a
+  mask after every add, and a rotate built from two shifts, an or and a
+  mask). The C twin with m31's masked int64 words is 1.49x the `uint32_t`
+  twin (`2026-12-15-cvariants-105529.txt`; `docs/decisions/parity-rotl32-u32.md`).
+  nostackcheck and nofrozen are -8% and -9% with 2.5M probes and no frozen
+  check in the loop: code layout, not cost.
+- **spectral (3.01x, was 6.13x).** F3 removed the probe from `entry`
+  (67 probe calls left). nooverflow wins +48% (share 72%): the checked `+`
+  and `*` in `entry(row, column)` stop gcc vectorizing the inner loop.
+  That is L1 (JSON plan JF2).
+- **stdlib_text (3.16x, was 6.35x before S2).** S2 gave `unicode.lower`
+  and `upper` an ASCII pass and `split_whitespace` an inline scan. Left:
+  19.9M allocations and 83.5M `rc_dec` per run (22 allocations a line: the
+  pieces, a `substr` per word, the lowered and replaced lines), where the C
+  twin splits in place and mallocs once a line. No knob wins more than +5%
+  (83% unexplained): the cost is the allocation and release path itself.
+- **stdlib_format (1.61x, was 2.71x before S2).** S2's `to_fixed`,
+  `group_digits` and `Writer.put` paths. Left: 22.5M allocations (11 a
+  record: every `str` is a heap object, where C formats into stack
+  buffers); the knobs explain 60% between them, none more than +5%.
+- **trees (3.58x, was 3.05x).** No fix touched it, and it did not get
+  slower: the tip against v0.15.0's compiler and runtime, timed directly,
+  is 1.2% faster (`2026-12-22-ab-m9-trees-tip-vs-v0150-direct.txt`; the
+  same run's ratios 3.43x tip and 3.55x v0.15.0). The C twin, which is
+  malloc-bound, ran 27% faster than at M2. Per run: 10.5M allocations,
+  21.0M `rc_inc`, 41.9M `rc_dec` and 41.9M probes (`build` and `check` recurse);
+  nostackcheck +8%, inline-rc +7%, 60% unexplained. The rest is the
+  allocation and release path (`rt_alloc`, the drop function and the
+  `rc_release` queue against `malloc` and one `release()` walk) and a
+  bigger node (a 16-byte object header plus tag and two pointers against
+  C's 16 bytes; RSS 19.4 MiB against 9.8 MiB).
+- **bytescan (2.96x, unchanged).** `str.byte_at` is an out-of-line call
+  into rt.c for every byte (about 3.3M per round). inline-strbyte wins
+  +30% (share 46%, C1, not approved); nofrozen, nobounds and nooverflow +7%
+  to +8% each.
+- **fannkuch (1.49x, unchanged).** `rt_check_mutable` on every
+  `Array<int>` store in the flip loop: nofrozen +21% (share 63%, L3),
+  nobounds +6%.
+- **hashmap (1.17x, unchanged).** 84% unexplained. Every map operation is
+  a call into the runtime TU, and `match (m.get(k))` lowers to
+  `rt_map_has` then `rt_map_get`, two probes per hit where C probes once.
+  A single-probe lowering would address it; it is not in this plan.
+- **resopt_opt_str (9.00x, was 10.15x).** 0.88 allocations, 0.88 `rc_inc`
+  and 1.88 `rc_dec` per call; no knob wins more than +2% (97%
+  unexplained). The cost is the box. See Result and Option.
+- **resopt_opt_int, resopt_res16, resopt_res32 (0.65x, 0.91x, 0.57x; were
+  1.21x, 2.02x, 3.28x).** At parity. F1 lets gcc inline `take`/`half`,
+  which the C twin forbids with `noinline`; F3 removed their probes.
 
 ## Result and Option
 
 Four workloads, each with a `noinline` C twin of the same shape (see
-`bench/parity/README.md`). All the numbers below are in
-`bench/parity/results/2026-12-15-resopt.txt`, which is this output of
-`report.sh --resopt` saved next to its inputs.
+`bench/parity/README.md`). The numbers are the tip's; the M2 numbers they
+replace (before F1 and F3) are quoted in the verdict.
 
-m31 against the primary C twin, from `bench/parity/results/2026-12-15-baseline.txt` + `bench/parity/results/2026-12-15-baseline-101209.txt`; allocations and refcount calls per
-operation from `bench/parity/results/2026-12-15-census-counters.txt` (all of the program's calls over the loop's operations, so
+m31 against the primary C twin, from `bench/parity/results/2026-12-22-final.txt`; allocations and refcount calls per
+operation from `bench/parity/results/2026-12-22-census-counters.txt` (all of the program's calls over the loop's operations, so
 setup adds a little). ns/op is the median CPU time over the operations.
 
 | workload | ops | m31 ns/op | C ns/op | m31/C | allocs/op | rc_inc/op | rc_dec/op |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| resopt_opt_int | 200000000 | 8.03 | 6.66 | 1.21x | 0.00 | 0.00 | 0.00 |
-| resopt_res16 | 300000000 | 3.68 | 1.82 | 2.02x | 0.00 | 0.00 | 0.00 |
-| resopt_res32 | 200000000 | 9.85 | 3.00 | 3.28x | 0.00 | 0.00 | 0.00 |
-| resopt_opt_str | 160000000 | 32.20 | 3.17 | 10.15x | 0.88 | 0.88 | 1.88 |
+| resopt_opt_int | 200000000 | 3.84 | 5.90 | 0.65x | 0.00 | 0.00 | 0.00 |
+| resopt_res16 | 300000000 | 1.52 | 1.67 | 0.91x | 0.00 | 0.00 | 0.00 |
+| resopt_res32 | 200000000 | 1.50 | 2.62 | 0.57x | 0.00 | 0.00 | 0.00 |
+| resopt_opt_str | 160000000 | 24.28 | 2.70 | 9.00x | 0.88 | 0.88 | 1.88 |
 
 C layouts and inlining, each `c_variants` line timed as its own twin against the same m31
-program in one run (`bench/parity/results/2026-12-15-cvariants.txt`). For resopt_res32 the nested32 -> merged24 change is
+program in one run (`bench/parity/results/2026-12-22-cvariants.txt`). For resopt_res32 the nested32 -> merged24 change is
 the upper bound for F4 (tag merge); flat16 needs narrower ints and is a bound only.
 
 | variant | C ns/op | m31 ns/op (same run) | m31/C | C vs primary |
 |---|---:|---:|---:|---:|
-| resopt_opt_int.inline0 | 6.39 | 7.69 | 1.20x | +0.0% |
-| resopt_opt_int.inline1 | 3.90 | 7.88 | 2.02x | -39.0% |
-| resopt_opt_str.inline0 | 3.09 | 31.31 | 10.13x | +0.0% |
-| resopt_opt_str.inline1 | 2.29 | 31.56 | 13.80x | -26.0% |
-| resopt_res16.inline0 | 1.95 | 3.83 | 1.96x | +0.0% |
-| resopt_res16.inline1 | 1.65 | 3.88 | 2.35x | -15.4% |
-| resopt_res32.flat16 | 2.18 | 9.74 | 4.48x | -27.2% |
-| resopt_res32.merged24 | 2.28 | 9.77 | 4.29x | -23.8% |
-| resopt_res32.nested32 | 2.99 | 9.68 | 3.24x | +0.0% |
+| resopt_opt_int.inline0 | 5.80 | 3.83 | 0.66x | +0.0% |
+| resopt_opt_int.inline1 | 3.59 | 3.86 | 1.07x | -38.2% |
+| resopt_opt_str.inline0 | 2.73 | 24.43 | 8.95x | +0.0% |
+| resopt_opt_str.inline1 | 2.12 | 24.53 | 11.56x | -22.3% |
+| resopt_res16.inline0 | 1.65 | 1.52 | 0.92x | +0.0% |
+| resopt_res16.inline1 | 1.52 | 1.52 | 1.00x | -8.0% |
+| resopt_res32.flat16 | 2.01 | 1.50 | 0.75x | -24.8% |
+| resopt_res32.merged24 | 2.07 | 1.50 | 0.72x | -22.3% |
+| resopt_res32.nested32 | 2.67 | 1.50 | 0.56x | +0.0% |
 
 **Verdict.** A Result or Option with a scalar payload is a value enum. It is
 returned in registers when it fits (16 bytes) and through a hidden pointer
-when it does not (32 bytes), and it **never allocates**: 0.00 allocations and
-0.00 refcount calls per operation for resopt_opt_int, resopt_res16 and
-resopt_res32. What these three still pay against C is the cost of the call
-around them, not the enum:
+when it does not (32 bytes), and it **never allocates**: 0.00 allocations
+and 0.00 refcount calls per operation for resopt_opt_int, resopt_res16 and
+resopt_res32. On the tip all three are **faster than their C twins**
+(0.65x, 0.91x, 0.57x): F1 lets gcc inline `half`/`take`, which the twins
+keep out of line on purpose, and F3 removed the probe. The twins that may
+inline (`inline1`) bring C to 1.07x and 1.00x of m31: even then the scalar
+enum is at parity. Their M2 gap (1.21x, 2.02x, 3.28x: 8.03, 3.68 and 9.85
+ns/op against 6.66, 1.82 and 3.00) was all call overhead, not
+representation: extern linkage (static-fns +28%, +32%, +67%), the probe
+(nostackcheck +31% and +16%) and overflow checks (nooverflow +27% and +24%).
 
-- `take`/`half` is extern, so gcc will not inline it; static-fns wins +28%,
-  +32% and +67%.
-- Every call runs the probe; nostackcheck wins +31% on resopt_opt_int and
-  +16% on resopt_res32.
-- The loop's LCG and the payload arithmetic are overflow-checked;
-  nooverflow wins +27% and +24%.
-
-The layout is a real cost only at 32 bytes. The C twin with m31's nested
-layout costs 2.99 ns/op. The merged 24-byte layout that F4 would give costs
-2.28 ns/op (-23.8%), and the narrowed 16-byte layout 2.18 ns/op (-27.2%).
-flat16 needs narrower ints and is a bound only. In m31's own time that
-difference is about 7% (0.71 of 9.85 ns). Once F1 lets gcc inline `take`,
-the layout may never reach memory in this loop. F4 therefore has to be
-measured after F1, with a callee that stays out of line.
-Measured after F1 and F3, F4 won 1.0% on resopt_res32, so it was not landed
-(see "F4, measured and not landed" under Fix order).
+The layout is a real cost only at 32 bytes, and only when the callee stays
+out of line. The C twin with m31's nested layout costs 2.67 ns/op on the
+tip, the merged 24-byte layout F4 would give 2.07 (-22.3%), the narrowed
+16-byte layout 2.01 (-24.8%). With F1, m31's `take` is inlined and costs
+1.50 ns/op whatever the layout, which is why F4 measured -1.0% and was not
+landed (see "F4, measured and not landed" under Fix order).
 
 `Option<str>` is the expensive case. A reference payload makes the Option a
-heap box: 0.88 allocations, 0.88 `rc_inc` and 1.88 `rc_dec` per call
-(7 of 8 calls return `Some`). That gives 32.20 ns/op against C's 3.17
-(10.15x), and no knob wins more than 5%. Closing it needs reference-payload
-value enums: a two-word `{tag, pointer}` value, or a one-word niche
-`Option<ref>`, with no box
-(`docs/decisions/parity-ref-payload-enums.md`). That is work owned by the
-JSON plan's JF3, and it is an exception here.
+heap box: 0.88 allocations, 0.88 `rc_inc` and 1.88 `rc_dec` per call (7 of
+8 calls return `Some`). That gives 24.28 ns/op against C's 2.70 (9.00x;
+M2: 32.20 against 3.17, 10.15x), and no knob wins more than +2%. Closing it
+needs reference-payload value enums: a two-word `{tag, pointer}` value, or
+a one-word niche `Option<ref>`, with no box
+(`docs/decisions/parity-ref-payload-enums.md`). That is the JSON plan's
+JF3, and it is an exception here.
 
 ## Exceptions
 
-Every workload over 1.10x is in exactly one of two tables: **Exceptions**
-(this section), which the approved fixes are not expected to close, and
-**Remaining gaps** (next), which F1 to F4, S1 and S2 are expected to close.
-`bench/parity/verdicts.sh` checks that each row over 1.10x in the newest
-runs (`final` once M9 has written it, `baseline` until then) has one row
-here with the same m31/C, an ablation share and a status that is
-`permanent` or `pending`. "Share of the gap" is a knob's
-(ratio_base - ratio_knob) / (ratio_base - 1), from `report.sh --shares`
-below. M9 re-runs everything on the tip, after the fixes land, and moves
-rows between the tables.
+Every workload over 1.10x on the tip is in exactly one of two tables:
+**Exceptions** (this section), which nothing approved in this run closes,
+and **Remaining gaps** (next), which an approved fix is still expected to
+close. `bench/parity/verdicts.sh` checks that each row over 1.10x in the
+`final` run has one row here with the same m31/C, an ablation share and a
+status that is `permanent` or `pending`. "Share of the gap" is a knob's
+(ratio_base - ratio_knob) / (ratio_base - 1) on the tip, from
+`report.sh --shares` below.
 
 | workload | m31/C | cause (measured) | share of the gap | status | what would close it | owner / approval | decision doc |
 |---|---:|---|---|---|---|---|---|
-| resopt_opt_str | 10.15x | boxed `Option<str>`: 0.88 allocs, 0.88 `rc_inc` and 1.88 `rc_dec` per call; 32.20 against 3.17 ns/op | all knobs together 16%, largest static-fns +6%; the other 84% is the box (malloc + free is about 93% of the gap by the JSON audit's unit cost) | pending JF3 | reference-payload value enums, `{tag, pointer}` or a niche `Option<ref>` | JSON plan JF3 | `docs/decisions/parity-ref-payload-enums.md` |
-| sha256 | 6.01x | the probe on 1.43G `rotr` calls; then no 32-bit word: a mask after every add and a 35-instruction rotate with two shift-range checks, against one `ror` | nostackcheck +65% (F3, approved), nobounds +15%, nooverflow +13%; the C twin with m31's masked int64 words is 1.49x its `uint32_t` twin (0.37 of the 5.01 gap, about 10%), and is the floor without a language change | pending a decision on `rotr32`/`rotl32` | `rotr32`/`rotl32` int methods: the rot64 twin is 1.11x u32 (recovers 77% of the masking cost); a `u32` type would close the rest and is not proposed | the language owner; a future run | `docs/decisions/parity-rotl32-u32.md` |
-| spectral | 6.13x | the checked `+` and `*` in `entry(row, column)` in a 3000 x 3000 loop, and the probe in the non-inlined `entry` | nooverflow +46%, nostackcheck +44% (F3), static-fns +13% (F1) | pending JF2 (L1), after F1 and F3 | overflow-check elimination from loop range facts; part may fold in gcc once F1 inlines `entry` | JSON plan JF2 | `docs/decisions/parity-bce-overflow.md` |
-| nbody | 10.16x | 336M probe calls, 120M `rc_inc`/`rc_dec` (every `bodies[i]` retains), and software `math.sqrt` (54 ns against 2.2 ns in the benchmark repo), which no knob isolates | nostackcheck +18% (F3), inline-rc +12% (F2); 53% unexplained by the knobs, mostly `sqrt` | pending S1 and F3, re-measured at M9; F2 measured +9.2% and not landed (Q3, see Fix order); an array of value structs is permanent (language-level, not proposed) | S1 (`sqrt` as a compiler built-in), F3; F2 if it clears 10% after F3 | this run (S1, F2, F3 approved) | - |
-| trees | 3.05x | 10.5M `rt_alloc`, 21.0M `rc_inc`, 41.9M `rc_dec` per run; the allocation and release path and a 2x larger node (RSS 19.4 against 9.8 MiB) | 84% unexplained by any knob; largest nostackcheck +9%, inline-rc +6% | pending a decision (allocator or node layout, not in this plan) | a size-class allocator or a smaller node header; needs its own measurement | the owner | - |
-| hashmap | 1.18x | every map operation is a call into the runtime TU, and `match (m.get(k))` lowers to `rt_map_has` then `rt_map_get`, two probes per hit | 95% unexplained by any knob; largest inline-rc +4% | pending a decision (single-probe `get` lowering, not in this plan) | one lookup for `match (m.get(k))` | the owner | - |
-| fannkuch | 1.52x | `rt_check_mutable` on every `Array<int>` store in the flip loop | nofrozen +67% (reproduced); nooverflow -49% is a layout side effect (reproduced) | pending L3 | frozen-check hoisting by loop versioning, with the `const` block as a barrier (a compiler pass, no language change) | a future run (or JF2) | `docs/decisions/parity-bce-overflow.md` |
-| bytescan | 2.97x | `str.byte_at` is an out-of-line call into rt.c for every byte, about 3.3M per round | inline-strbyte +44%, nobounds +15% | pending the owner's decision on C1 | C1: `rt_str_byte_at` as a static inline in rt.h; the JSON plan's J7 plans the same move | the owner (not pre-approved), or J7 | - |
+| resopt_opt_str | 9.00x | boxed `Option<str>`: 0.88 allocs, 0.88 `rc_inc` and 1.88 `rc_dec` per call; 24.28 against 2.70 ns/op | no knob over +2% (inline-rc); 97% is the box | pending phase 2 (reference-payload enums, with JF3) | reference-payload value enums, `{tag, pointer}` or a niche `Option<ref>` | owner-approved for phase 2 (2026-12-16); JSON plan JF3 | `docs/decisions/parity-ref-payload-enums.md` |
+| fib | 3.51x | 597.2M probe calls (20 x `fib(35)`): F3 skips leaves only, and `fib` recurses; the `-` and `+` overflow checks | nostackcheck +82%, nooverflow +28%; static-fns -15% | pending a decision (a cheaper probe for recursive functions is in neither this plan nor phase 2) | a probe that is not a call (an inline compare against a cached limit) or a guard page; the overflow share is L1 (phase 2) | the owner | - |
+| trees | 3.58x | 10.5M `rt_alloc`, 21.0M `rc_inc`, 41.9M `rc_dec` and 41.9M probes per run; the allocation and release path and a 2x node (RSS 19.4 against 9.8 MiB). Not a regression: the tip is 1.2% faster than v0.15.0 directly; the C twin got 27% faster | nostackcheck +12%, inline-rc +10%; 60% unexplained | pending phase 2 (counted arena, 8-byte header, typed free) | the phase 2 arena and object header (plan answers `phase2_arena`, `phase2_header`, `phase2_freeing`) | owner-approved for phase 2 | - |
+| stdlib_text | 3.16x | 19.9M allocations and 83.5M `rc_dec` per run (22 allocations a line: pieces, a `substr` per word, the lowered and replaced lines); C splits in place | inline-rc +8%; 83% unexplained (the allocation path) | pending phase 2 (8-byte header, typed free) and a slices decision | a cheaper allocation and release path; `substr` without a copy (slices, perf board "Later") | phase 2 (owner-approved); slices need a decision | - |
+| spectral | 3.01x | the checked `+` and `*` in `entry(row, column)` stop gcc vectorizing the inner loop | nooverflow +72%, nofrozen +17%, nostackcheck +16% (layout: 67 probes run) | pending phase 2 (L1, with JF2) | overflow-check elimination from loop range facts | owner-approved for phase 2; JSON plan JF2 | `docs/decisions/parity-bce-overflow.md` |
+| bytescan | 2.96x | `str.byte_at` is an out-of-line call into rt.c for every byte, about 3.3M per round | inline-strbyte +46%, nofrozen +12%, nobounds +11%, nooverflow +10% | pending phase 2 (C1) | C1: `rt_str_byte_at` as a static inline in rt.h; the JSON plan's J7 plans the same move | owner-approved for phase 2 (2026-12-16), or J7 | - |
+| sha256 | 2.54x | no 32-bit word: a mask after every add and a rotate from two shifts, an or and a mask; bounds and overflow checks | nobounds +22%, nooverflow +18%; the masked-int64 C twin is 1.49x the `uint32_t` twin | pending phase 2 (`rotr32`/`rotl32`, L1, L2) | `rotr32`/`rotl32` int methods (the rot64 twin is 1.11x u32); a `u32` type is not proposed | owner-approved for phase 2 | `docs/decisions/parity-rotl32-u32.md` |
+| stdlib_math | 2.33x | 240.3M probe calls (sin, cos, tan and their reduction call other functions, so they are not probe leaves); `pow`, `cbrt`, `hypot`, `log`, `exp` are 3x to 5.35x libm per call | nostackcheck +36%; 59% unexplained (the algorithms) | pending a decision (per-function fast paths with their own error analysis, as S1 did for exp and log) | `pow` without `log_wide`, a `cbrt` seed, a cheaper `hypot`; the probe as for fib | the owner; a future run | - |
+| hashmap | 1.17x | every map operation is a call into the runtime TU, and `match (m.get(k))` lowers to `rt_map_has` then `rt_map_get`, two probes per hit | no knob over +5% (nostackcheck); 84% unexplained | pending phase 2 (single-probe `get`) | one lookup for `match (m.get(k))` | owner-approved for phase 2 | - |
+| fannkuch | 1.49x | `rt_check_mutable` on every `Array<int>` store in the flip loop | nofrozen +63%, nobounds +17% | pending phase 2 (L3) | frozen-check hoisting by loop versioning, with the `const` block as a barrier | owner-approved for phase 2 | `docs/decisions/parity-bce-overflow.md` |
+| stdlib_format | 1.61x | 22.5M allocations per run (11 a record: every `str` is a heap object; C formats into stack buffers) | inline-strbyte +13%, inline-rc +10%, nooverflow +9%, nobounds +9%; 40% unexplained | pending phase 2 (header, typed free, C1) | a cheaper allocation path; C1 | owner-approved for phase 2 | - |
 
 Share of the gap per knob, for every workload over 1.10x: (ratio_base - ratio_knob) /
 (ratio_base - 1), in units of C time, from the same files as the ablation table. 100%
@@ -322,59 +364,73 @@ is an upper bound, and the knobs overlap.
 
 | workload | m31/C | nostackcheck | static-fns | inline-rc | inline-strbyte | nooverflow | nobounds | nofrozen | static-link | largest |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| bytescan | 2.97x | -3% | -4% | -11% | +44% | +10% | +15% | +8% | -3% | inline-strbyte +44% |
-| dyncall | 3.23x | +29% | +5% | +35% | +3% | +14% | 0% | 0% | +1% | inline-rc +35% |
-| fannkuch | 1.52x | -7% | -6% | +1% | -2% | -49% | +13% | +67% | -2% | nofrozen +67% |
-| fib | 3.62x | +89% | -13% | +9% | 0% | +20% | -3% | -2% | -3% | nostackcheck +89% |
-| hashmap | 1.18x | +1% | -19% | +4% | -8% | -11% | -1% | -13% | -7% | inline-rc +4% |
-| nbody | 10.16x | +18% | +3% | +12% | +2% | +4% | +3% | +3% | +2% | nostackcheck +18% |
-| resopt_opt_int | 1.21x | +182% | +164% | +20% | +9% | +156% | -8% | -11% | -5% | nostackcheck +182% |
-| resopt_opt_str | 10.15x | +1% | +6% | +4% | +1% | +2% | -2% | +2% | +1% | static-fns +6% |
-| resopt_res16 | 2.02x | -4% | +63% | +4% | -2% | +47% | -1% | -6% | -11% | static-fns +63% |
-| resopt_res32 | 3.28x | +23% | +97% | -1% | +2% | +8% | +1% | -2% | +4% | static-fns +97% |
-| sha256 | 6.01x | +65% | -3% | 0% | -1% | +13% | +15% | +5% | 0% | nostackcheck +65% |
-| spectral | 6.13x | +44% | +13% | +2% | +2% | +46% | -6% | +4% | +4% | nooverflow +46% |
-| trees | 3.05x | +9% | -7% | +6% | -2% | -3% | +1% | -1% | -5% | nostackcheck +9% |
+| bytescan | 2.96x | -2% | -3% | 0% | +46% | +10% | +11% | +12% | 0% | inline-strbyte +46% |
+| dyncall | 2.77x | +3% | -2% | +47% | +1% | +8% | +6% | -3% | +3% | inline-rc +47% |
+| fannkuch | 1.49x | -2% | -3% | -10% | -1% | -7% | +17% | +63% | -1% | nofrozen +63% |
+| fib | 3.51x | +82% | -15% | +15% | -3% | +28% | -2% | 0% | +1% | nostackcheck +82% |
+| hashmap | 1.17x | +5% | +2% | +1% | +1% | +4% | -3% | -1% | +2% | nostackcheck +5% |
+| nbody | 2.52x | 0% | +3% | +44% | +1% | -1% | +7% | +19% | +2% | inline-rc +44% |
+| resopt_opt_str | 9.00x | +1% | 0% | +2% | 0% | -1% | -4% | -1% | -1% | inline-rc +2% |
+| sha256 | 2.54x | -13% | 0% | +1% | -1% | +18% | +22% | -16% | 0% | nobounds +22% |
+| spectral | 3.01x | +16% | -1% | +6% | -3% | +72% | -1% | +17% | +2% | nooverflow +72% |
+| stdlib_format | 1.61x | +6% | 0% | +10% | +13% | +9% | +9% | +8% | +4% | inline-strbyte +13% |
+| stdlib_math | 2.33x | +36% | 0% | -1% | +1% | +5% | -1% | -1% | 0% | nostackcheck +36% |
+| stdlib_text | 3.16x | -1% | +2% | +8% | +2% | +1% | +2% | +2% | 0% | inline-rc +8% |
+| trees | 3.58x | +12% | +1% | +10% | +3% | +6% | +3% | +3% | +3% | nostackcheck +12% |
 
 ## Remaining gaps
 
-Workloads over 1.10x today that the approved fixes are expected to close.
-Each stays here, with its measured number, until M9 re-runs it on the tip;
-whatever is left over 1.10x then moves to Exceptions with its reason.
+Workloads over 1.10x on the tip that an approved fix is still expected to
+narrow. Both are F2's: re-measured on the tip at M9 (after F3 and S1 took
+the probe and `sqrt` out of their time), the unchanged
+`bench/parity/patches/f2-inline-rc.patch` wins **-28.3% on dyncall and
+-35.3% on nbody** (m31/C ratio; the m31 binaries timed directly: -28.3% and
+-34.4%), with no other workload worse than fannkuch +3.1% (direct +2.2%)
+(`results/2026-12-22-ab-m9-f2-after-f3-{before,after,direct}.txt`, `ab.sh
+-n 11 --all` from a clean clone at `e1179c4`; load average 0.8 to 2.2,
+spread <= 4.9%, outputs OK). That meets the owner's Q3 rule (>= 10% on >= 2
+workloads). F2 is owner-approved (`F2_F3_F4`) on that rule plus a passing
+full `./gates.sh` with sanitize.sh, so it is **ready to land**; it was not
+landed in M9, which is measurement and documentation only. After it lands,
+both rows stay over 1.10x (about 1.99x and 1.66x) and move to Exceptions.
 
 | workload | m31/C | cause (measured) | share of the gap | status | expected to close by | decision doc |
 |---|---:|---|---|---|---|---|
-| fib | 3.62x | 597.2M probe calls (20 x `fib(35)`); the `-` and `+` overflow checks | nostackcheck +89% (F3), nooverflow +20%; static-fns -13% (static `fib` loses gcc's split leaf test) | pending F3, re-measured at M9 | F3; F1 must not regress it | - |
-| dyncall | 3.23x | 202.4M vtable calls, each with a probe and an `rc_inc`/`rc_dec` pair | inline-rc +35% (F2), nostackcheck +29% (F3), nooverflow +14% | pending F3, re-measured at M9; F2 measured +23.7% but not landed (Q3: one workload >= 10%, see Fix order) | F3; F2 if re-measured >= 10% on 2 workloads after F3; the overflow share is L1 (JF2) | `docs/decisions/parity-bce-overflow.md` |
-| resopt_opt_int | 1.21x | call overhead around a scalar `Option`: extern `take`, the probe, the checked LCG | nostackcheck +182%, static-fns +164%, nooverflow +156% (each alone closes it) | pending F1 and F3, re-measured at M9 | F1, F3 | - |
-| resopt_res16 | 2.02x | the same call overhead; 16-byte Result in registers, 0 allocations | static-fns +63% (F1), nooverflow +47% | pending F1, re-measured at M9 | F1; the overflow share is L1 (JF2) | `docs/decisions/parity-bce-overflow.md` |
-| resopt_res32 | 3.28x | the same call overhead, plus a 32-byte nested layout returned through memory | static-fns +97% (F1), nostackcheck +23% (F3); C twin nested32 -> merged24 -23.8% (F4) | pending F1 and F3, re-measured at M9; F4 measured -1.0% after F1 and not landed (Q3, see Fix order) | F1, F3; narrower ints (flat16, a further -4%) are language-level and not proposed | - |
+| dyncall | 2.77x | an out-of-line `rc_inc`/`rc_dec` pair around each of 202.4M vtable calls (F3 already removed the probes) | inline-rc +47%; the F2 patch measured -28.3% | pending F2 landing (approved, clears Q3 on the tip) | F2 to about 1.99x; the rest (the indirect call) is an exception | - |
+| nbody | 2.52x | 120M `rc_inc`/`rc_dec` (every `bodies[i]` read retains), and `rt_check_mutable` on the field stores | inline-rc +44%, nofrozen +19%; the F2 patch measured -35.3% | pending F2 landing (approved, clears Q3 on the tip) | F2 to about 1.66x; nofrozen is L3 (phase 2); an array of value structs is language-level, not proposed | `docs/decisions/parity-bce-overflow.md` |
 
 ## Next
 
-1. **Land the approved fixes** in the plan's order (F1, F2 in parallel, F3,
-   then F4), then S1 and S2, each quoting `run.sh -n 11 --all` before and
-   after, each kept only under Q3's rule.
-2. **M8**: `scripts/parity-check.sh`, the regression guard (not wired into
-   `gates.sh`).
-3. **M9**: `bench/parity/run.sh -n 11 --all -l final`, then re-run
-   `ablate.sh nooverflow`, `nobounds` and `nofrozen` on the tip, because F1's
-   inlining may already let gcc fold some overflow checks. Rewrite both
-   tables above from those numbers and run `bench/parity/verdicts.sh`, which
-   must exit 0.
-4. **Owner decisions this page asks for**, each with its numbers above:
-   - `rotr32`/`rotl32` int methods (sha256): `docs/decisions/parity-rotl32-u32.md`;
-   - C1, `str.byte_at` inline (bytescan), unless J7 lands it first;
-   - L3, frozen-check hoisting (fannkuch): a future run or JF2;
-   - trees (allocator or node layout) and hashmap (single-probe `get`):
-     each needs its own measurement before a design.
-5. **The JSON plan** (`feat/json-fast`) owns JF2 (L1, L2) and JF3
-   (reference-payload enums). When it rebases onto `perf/c-parity`, re-run
-   `bench/parity/run.sh -n 11 --all` and move spectral, resopt_opt_str and
-   the overflow and bounds shares out of the tables as they close.
+1. **Land F2** (approved, now over the Q3 bar; see Remaining gaps): apply
+   `bench/parity/patches/f2-inline-rc.patch`, run the full `./gates.sh`
+   with sanitize.sh, commit with the M9 numbers, re-run
+   `ablate.sh sweep -l final`, regenerate this page and re-baseline
+   `bench/parity/thresholds.txt` for dyncall and nbody (their old lines
+   would no longer catch a regression).
+2. **Merge** `perf/c-parity` (the owner's queue: the v0.16.0 merge with
+   `feat/json-fast` and the load suite). Nothing on this branch is pushed.
+3. **Phase 2** (owner-approved 2026-12-16, queued after the JSON run) covers
+   most Exceptions: L1-L3 (spectral, sha256, fannkuch, part of fib),
+   reference-payload enums (resopt_opt_str, with JF3), `rotr32`/`rotl32`
+   (sha256), single-probe `get` (hashmap), C1 (bytescan, stdlib_format),
+   and the arena, 8-byte header and typed free (trees, stdlib_text,
+   stdlib_format). Re-run `ablate.sh sweep -l final` after each and move
+   rows as they close.
+4. **Owner decisions this page still asks for**, in no plan yet:
+   - a cheaper probe for recursive functions (fib: nostackcheck share 82%;
+     stdlib_math 36%);
+   - per-function fast paths for `pow`, `cbrt` and `hypot` (3.2x to 5.4x
+     libm per call);
+   - slices, so `substr` does not copy (stdlib_text).
+5. **The regression guard** `scripts/parity-check.sh` (M8) is not wired into
+   `gates.sh`; that needs the owner's approval (about 4 minutes per run).
 6. **Tools this host lacks**: `perf` (cycle and instruction counts) and
    `glibc-static` (a true `-static` build for L4). Both need a system
    package install, which was not approved.
+7. **The benchmark repo's `run.sh`** compiles C and m31 with `-O2` but
+   without `-ffp-contract=off`, so its float results can differ from this
+   suite's (which matches `build.sh`). Not changed here: this run does not
+   commit there.
 
 ## Fix order
 
@@ -513,6 +569,24 @@ re-measures it.
   place, but whether it is kept is decided by measuring after F1. If
   resopt_res32 does not gain >= 10%, F4 is reverted and recorded as an
   exception with that number.
+
+**F3, landed** (`64d4a80`, fixed by `d81877b`). `src/middle/probe.rs`
+marks a function a *probe leaf* when it calls no m31 function (no call, no
+interface call, no spawn), cannot park, and has at most 512 bytes of C
+locals; `emit_func` skips `rt_stack_check` there. The scheduler sets the
+stack limit 32 KiB (`RT_STACK_GUARD`) above the stack base, so a passing
+probe promises room for a leaf and the runtime helpers below it (the
+usable green-thread stack is `LANG_STACK_SIZE` minus 32 KiB, in the
+CHANGELOG). `d81877b` keeps the probe in every runtime callback target
+(vtable entries, lambdas, destructors, TypeInfo cmp/hash/eq, spawn
+targets) unless it reaches no runtime code at all, so every call cycle,
+direct or through the runtime, holds a probed frame; corpus traps
+981-986 pin it. Measured with `bench/parity/ab.sh -n 11 --all`
+(`results/2026-12-16-ab-f3b-{before,after}.txt`): sha256 -54.5%,
+resopt_res32 -50.2%, resopt_res16 -33.5%, resopt_opt_int -26.8%, spectral
+-18.4%, dyncall -15.2% (the m31/C ratio), nothing worse than trees +1.2%.
+fib is unchanged (-0.6%): it is recursive, so not a leaf. Full `./gates.sh`
+exited 0 on `64d4a80`, and again on the tip at M9.
 
 **F4, measured and not landed (Q3 rule).** The fix: a value enum whose
 variant carries one value enum with a union stores one tag word for both
@@ -793,8 +867,9 @@ branch.
 
 `bench/parity/ablate.sh --list`. All of them are measurement only, applied
 to a tmp copy of the emitted C through `bench/parity/ablate/abl.h`, which is
-included right after `rt.h`. `git diff 01c89d8 -- runtime/ src/` shows only
-the M1c counter changes.
+included right after `rt.h`. None of them is in the runtime or the
+compiler: `git diff 01c89d8 -- runtime/ src/` shows the M1c counters and
+the landed fixes (F1, F3, S1) only.
 
 | knob | removes | stands for |
 |---|---|---|
