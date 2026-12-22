@@ -24,7 +24,10 @@
 #        runtime compiled as separate objects (rt.c, scheduler.c, and the
 #        reactor and context switch runtime/arch.sh picks), -lm
 #   C:   $CC $PARITY_CFLAGS -pthread main.c -lm
-#   PARITY_CFLAGS defaults to "-O2 -ffp-contract=off" (same as build.sh).
+#   PARITY_CFLAGS defaults to "-O2 -ffp-contract=off" plus the code-placement
+#   flags of runtime/arch.sh (rt_place_cflags $CC), the same as build.sh, for
+#   both sides: on the i7-8750H a hot loop's jump placement alone moved
+#   m31 fannkuch about 20% (docs/perf-board.md, "JF2 measurements").
 #
 # Timing: CPU time = user + sys of the child (wait4 rusage, microseconds),
 # peak RSS from the same rusage. One untimed run of each binary checks its
@@ -87,7 +90,7 @@ WL=${PARITY_WORKLOADS:-$ROOT/bench/parity/workloads}
 RES=${PARITY_RESULTS:-$ROOT/bench/parity/results}
 BUILD=${PARITY_BUILD:-$ROOT/tmp/parity-build}
 CC=${CC:-cc}
-CFLAGS=${PARITY_CFLAGS:--O2 -ffp-contract=off}
+CFLAGS=${PARITY_CFLAGS:--O2 -ffp-contract=off $(rt_place_cflags "$CC")}
 M31C=${M31C:-}
 if [ -z "$M31C" ]; then
     for c in "target/release/$LANG_BIN" "target/debug/$LANG_BIN"; do

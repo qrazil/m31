@@ -16,6 +16,11 @@ change landed on master.
   static-literal probe under gcc and clang. `-ffp-contract=off` now also
   builds programs in apps/build.sh, bench/ab/ab.sh, bench/json/run.py and
   scripts/nr-build.sh, as it does in build.sh and scripts/run.sh.
+- **The parity runner builds with the placement flags.** bench/parity/run.sh
+  adds `rt_place_cflags` to both sides, as build.sh does; without it the
+  merged tip failed fannkuch on code layout alone. bench/parity/thresholds.txt
+  is re-baselined from six padded runs of perf/c-parity's tip 8c57bab
+  (docs/c-parity.md, "Regression guard").
 
 ### Changed (feat/json-fast JF3, work in progress: enums with one reference payload are values)
 

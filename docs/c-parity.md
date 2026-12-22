@@ -433,6 +433,26 @@ is median x 1.10 (the worst-x-1.02 floor did not bind on these runs).
 `thresholds.sh` refuses result files from different m31c builds and warns
 on files from a dirty tree.
 
+**Placement flags (feat/json-fast JM, 2026-12-22).** Since the merge into
+feat/json-fast, `run.sh` builds both sides with the code-placement flags
+of `runtime/arch.sh` (`rt_place_cflags`, `-Wa,-mbranches-within-32B-boundaries`
+under gcc), as `build.sh` builds every shipped program since JF2
+(docs/perf-board.md, "JF2 measurements"). Without them the merged tip
+failed fannkuch (1.644 and 1.650 against 1.63) on layout alone: the same
+fannkuch C built from the merged m31c ran 0.88 s unpadded and 0.70 s
+padded, against 0.76-0.78 s for perf/c-parity's own C unpadded; the
+emitted C differs from the pre-merge branch's only in F1's `static`, and
+the merged C with `static` removed ran 0.81 s. The padding speeds up both sides, the C twins too, so the
+lines were re-baselined from six padded `run.sh -n 5 --all` runs of
+perf/c-parity's tip `8c57bab` (same m31c build `4f385340b7db` as the lines
+above; `bench/parity/results/2026-12-22-padded-8c57bab-{1..6}.txt`). Most
+lines dropped (fannkuch 1.63 -> 1.39, bytescan 3.36 -> 2.85, dyncall
+2.24 -> 1.91, sha256 2.79 -> 2.45); resopt_res32 (0.61 -> 0.75), resopt_opt_int
+(0.71 -> 0.79) and fib (4.07 -> 4.55) rose because their C twins gained more
+than the m31 side. The merged tip `f7ea06d` passes them (load 1.5-1.8):
+fannkuch 1.307, resopt_res16 0.868, resopt_opt_str 9.170, fib 4.315,
+bytescan 1.423, sha256 2.122.
+
 Why six runs and the rerun: the first M8T baseline used three runs, which
 saw fib at 3.42-3.64 and set its line at 3.80. On the same build fib then
 measured 3.56-3.94 in later runs and 4.30 once (spread 18%, NOISY), so the
