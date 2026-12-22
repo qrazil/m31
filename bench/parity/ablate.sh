@@ -19,10 +19,10 @@
 #       time each c_variants line of a workload as its own C twin against
 #       the same m31 program, into results/<date>-cvariants.txt. A row is
 #       named <workload>.<variant>, e.g. resopt_res32.merged24.
-#   bench/parity/ablate.sh sweep [-n N] [-b N]
+#   bench/parity/ablate.sh sweep [-n N] [-b N] [-l label]
 #       everything M2 needs, one heavy job at a time: run.sh -n B (default
-#       11) -l baseline --all, every knob with -n N (default 5) --all,
-#       cvariants, census. Inside each heavy slot it waits for the 1-minute
+#       11) -l label (default baseline; M9 used final) --all, every knob
+#       with -n N (default 5) --all, cvariants, census. Inside each heavy slot it waits for the 1-minute
 #       load average to drop below PARITY_MAX_LOAD (default 2) before timing.
 #
 # Knobs live in bench/parity/ablate/<knob>.sh (see run.sh, "Ablation hook");
@@ -182,11 +182,11 @@ cmd_cvariants() {
 }
 
 cmd_sweep() {
-    local n=5 nb=11 k
-    while [ $# -gt 0 ]; do case $1 in -n) n=$2; shift 2 ;; -b) nb=$2; shift 2 ;; *) die "sweep: unknown argument $1" ;; esac; done
+    local n=5 nb=11 label=baseline k
+    while [ $# -gt 0 ]; do case $1 in -n) n=$2; shift 2 ;; -b) nb=$2; shift 2 ;; -l) label=$2; shift 2 ;; *) die "sweep: unknown argument $1" ;; esac; done
     # Each timed step waits for the load inside the heavy slot, so the wait
     # is over when the timing starts, not when the slot was first asked for.
-    heavy "$0" _quiet bench/parity/run.sh -n "$nb" -l baseline --all || true
+    heavy "$0" _quiet bench/parity/run.sh -n "$nb" -l "$label" --all || true
     for k in $(knobs); do
         heavy "$0" _quiet bench/parity/run.sh -n "$n" --ablate "$k" --all || true
     done
