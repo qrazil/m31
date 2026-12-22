@@ -21,7 +21,8 @@
 #
 # thresholds.txt: one line per workload, "<workload> <max_ratio>  # comment";
 # blank lines and lines starting with # are ignored. A threshold is the
-# measured ratio on the post-fix tip x 1.10, rounded up to two decimals.
+# worst ratio over several runs of the post-fix tip x 1.10, rounded up to
+# two decimals (bench/parity/thresholds.sh, ./dev parity-thresholds, writes it).
 #
 # Fails (exit 1) when
 #   - any output is WRONG-OUTPUT or BUILD-FAIL (run.sh exits 1),

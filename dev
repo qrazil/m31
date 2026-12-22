@@ -50,6 +50,8 @@ Parity (m31 vs C, see docs/c-parity.md once it exists):
                        (RT_COUNT_OPS dynamic counts)
   parity-check         scripts/parity-check.sh (regression guard;
                        PARITY_ABLATE=<knob> for self-test)
+  parity-thresholds    bench/parity/thresholds.sh [-m margin] <results...>
+                       (thresholds.txt from tip runs; not heavy)
 
   help                 this list
 
@@ -121,6 +123,10 @@ case $verb in
     parity-check)
         need scripts/parity-check.sh parity-check
         heavy_run 2G bash scripts/parity-check.sh "$@"
+        ;;
+    parity-thresholds)
+        need bench/parity/thresholds.sh parity-thresholds
+        exec bash bench/parity/thresholds.sh "$@"
         ;;
     *)
         echo "dev: unknown verb '$verb'" >&2
