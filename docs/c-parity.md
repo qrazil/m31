@@ -413,39 +413,58 @@ re-measurement predicted (about 1.99x and 1.66x). Both are still over
 
 `./dev parity-check` (`scripts/parity-check.sh`, M8, tightened in M8T)
 runs every workload at `-n 5` against `bench/parity/thresholds.txt` and
-fails on a wrong output or a ratio over its line. The lines were
-re-baselined on the F2 tip (`f09ce13`, m31c `4f385340b7db`) from three
+fails on a wrong output or a ratio over its line. A workload over its
+line is rerun once (`run.sh -n 5 <those workloads>`) and counts as
+REGRESSED only when it is over its line in both runs; one that clears is
+printed as noise. A real slowdown repeats, so this costs no bite, and the
+rerun only costs time when something is over.
+
+The lines were re-baselined on the F2 tip (m31c `4f385340b7db`) from six
 `./dev parity-run -n 5 --all` runs
-(`bench/parity/results/2026-12-22-m8t-rebase-{1,2,3}.txt`): each line is
-max(median ratio x 1.10, worst ratio x 1.02), rounded up, so a 10%
+(`bench/parity/results/2026-12-22-m8t-rebase-{1..6}.txt`; 1-3 at
+`f09ce13`, 4-6 at `94c2649`, both clean, same compiler build): each line
+is max(median ratio x 1.10, worst ratio x 1.02), rounded up, so a 10%
 slowdown against the C twin fails it. dyncall's line went from 3.11 to
-2.25 and nbody's from 2.81 to 1.83, so undoing F2 (dyncall back to about
-2.77x, nbody to about 2.52x, the M9 numbers) would fail both; every line is now median x 1.10 (the worst-x-1.02
-floor did not bind on these runs). `thresholds.sh` refuses result files
-from different m31c builds and warns on files from a dirty tree.
+2.24 and nbody's from 2.81 to 1.82, so undoing F2 (dyncall back to about
+2.77x, nbody to about 2.52x, the M9 numbers) would fail both. Every line
+is median x 1.10 (the worst-x-1.02 floor did not bind on these runs).
+`thresholds.sh` refuses result files from different m31c builds and warns
+on files from a dirty tree.
 
-Measured on the re-baselined tip (2026-12-22, load 1.5-2.4):
+Why six runs and the rerun: the first M8T baseline used three runs, which
+saw fib at 3.42-3.64 and set its line at 3.80. On the same build fib then
+measured 3.56-3.94 in later runs and 4.30 once (spread 18%, NOISY), so the
+check false-failed on the unchanged tip about one run in two. Six runs put
+fib's median at 3.70 and its line at 4.07; the rerun catches the rest (in
+one of the checks below spectral was 3% over in the first pass and under
+on the rerun). fib is the noisiest workload on this machine: its m31 side
+alone moves from 1.54 s to 2.10 s between runs, so a 10% change in fib is
+near its noise floor at `-n 5`.
 
-- `./dev parity-check`: PASS, 16 of 16 under their lines, elapsed 4m06s
-  (`results/2026-12-22-m8t-check.txt`).
+Measured on the re-baselined tip `84f4439` (2026-12-22, load 1.2-2.1):
+
+- `./dev parity-check`, three runs: PASS, PASS, PASS. Elapsed 3m44s,
+  4m29s (spectral 3.483 > 3.37 in the first pass, 3.191 on the
+  rerun) and 4m24s. fib 3.785, 3.643, 3.691 against 4.07.
 - `./dev parity-check --selftest` (knob `slowcall2`, two extra `noipa`
-  calls per function, at least 2 workloads must be REGRESSED): PASS, 5
-  REGRESSED: fib +92% and stdlib_math +32% over their lines, and
-  resopt_opt_str, spectral, sha256 by 0-2%. Elapsed 4m25s
-  (`results/2026-12-22-m8t-selftest-slowcall2.txt`). A second run with the
-  final script: PASS, 4 REGRESSED, fib +93%, stdlib_math +32%,
-  resopt_opt_str +3%, spectral +1%, elapsed 4m16s
-  (`results/2026-12-22-m8t-selftest-slowcall2-2.txt`).
-- `PARITY_ABLATE=slowcall` (one call): FAIL as it should, 4 REGRESSED,
-  fib +39%, resopt_opt_str +32%, spectral +3%, stdlib_math +2%. Elapsed
-  4m43s (`results/2026-12-22-m8t-check-slowcall.txt`). Only fib clears
-  its line by a wide margin with one call, which is why the self-test uses
-  two. The extra calls sit next to the stack probe, which F3 removed from
-  leaf functions, so only call-heavy workloads move far; the others move
-  by a few percent either way, depending on code layout.
+  calls per function, at least 2 workloads must be REGRESSED in both
+  runs): SELFTEST PASS. First pass fib +72%, stdlib_math +29%, sha256
+  +4%; on the rerun fib +39% and stdlib_math +29% again, sha256 cleared.
+  Elapsed 6m14s.
+- `PARITY_ABLATE=slowcall` (one call): FAIL as it should, 4 REGRESSED in
+  both runs: fib +29%, resopt_opt_str +5%, resopt_res32 +21% then +4%,
+  stdlib_math +2%. Elapsed 6m04s. Only fib clears its line by a wide
+  margin with one call, which is why the self-test uses two. The extra
+  calls sit next to the stack probe, which F3 removed from leaf
+  functions, so only call-heavy workloads move far; the others move by a
+  few percent either way, depending on code layout.
 
-The guard is not wired into `gates.sh`; that needs the owner's approval
-(about 4-5 minutes per run).
+Result files: `results/2026-12-22-m8t2-*.txt` (the `-confirm` files are
+the reruns). Earlier M8T runs against the three-run lines are in
+`results/2026-12-22-m8t-{check,check-slowcall,selftest-slowcall2,selftest-slowcall2-2}.txt`.
+
+A clean check takes about 4 minutes; one with a rerun up to about 6. The
+guard is not wired into `gates.sh`; that needs the owner's approval.
 
 ## Next
 
@@ -948,4 +967,4 @@ the landed fixes (F1, F3, S1) only.
 | nofrozen | `rt_check_mutable` on field and element stores | L3 |
 | static-link | `-static`; without glibc-static, a non-PIE build | L4 |
 | slowcall | adds one `noipa` call per function: a known slowdown (-13% geometric mean) for the M8 regression guard's self-test | - |
-| slowcall2 | adds two `noipa` calls per function: the known slowdown `parity-check.sh --selftest` uses (fib +92%, stdlib_math +32% over their thresholds) | - |
+| slowcall2 | adds two `noipa` calls per function: the known slowdown `parity-check.sh --selftest` uses (fib +72%, stdlib_math +29% over their M8T lines) | - |
