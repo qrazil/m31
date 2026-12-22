@@ -380,6 +380,20 @@ instead. Moving the runtime into its own translation unit hides the static
 objects from that analysis and is clean under `-O0` and `-O2` with
 `-Wall -Wextra`.
 
+**What may be inline, then, is everything that cannot free.** Since
+2026-12-15 (the C-parity work, docs/c-parity.md, fix F2) `rc_inc` and the
+FAST path of `rc_dec` are `static inline` in `rt.h`: the immortal test and
+the count update, nothing else. When the count is about to reach zero the
+inline `rc_dec` calls `rc_dec_last`, out of line in `rt.c`, and only that
+function -- and the release queue, drop functions and `free()` behind it --
+can free. The emitted code's TU therefore still never contains a path from a
+static literal to `free()`, and the warning stays gone: gates.sh "runtime
+stays separate TU" compiles a TU holding a static literal that it retains
+and releases through `rt.h`, under gcc and clang at -O0/-O2/-O3, with and
+without heap watch, and fails on any warning; it also fails if
+`rc_dec_last` or `rc_release` gets a body in `rt.h`. The rule is no longer
+"rc_inc/rc_dec are out of line" but "**the free path is out of line**".
+
 `-flto` reintroduces the warning, so LTO is deliberately not used. If LTO
 ever becomes worth having, the alternative is to **drop immortality and
 heap-allocate literals once at startup**, so no static `Obj` exists at all —
@@ -389,21 +403,34 @@ entirely.
 ```c
 /* rt.h — included by emitted code */
 #define RC_IMMORTAL (-1)
-typedef struct Obj { long rc; int64_t len; const char *data; } Obj;
-void    rc_inc(Obj *o);
-void    rc_dec(Obj *o);
-int64_t rt_len(Obj *o);
-void    rt_print(int64_t v);
+typedef struct Obj { long rc; const TypeInfo *ty; } Obj;
+void rc_dec_last(Obj *o);                  /* rt.c: may free */
+static inline void rc_inc(Obj *o) {
+    if (o->rc == RC_IMMORTAL) return;
+    o->rc++;
+}
+static inline void rc_dec(Obj *o) {
+    long rc = o->rc;
+    if (rc == RC_IMMORTAL) return;
+    if ((rc & RC_COUNT) > 1) { o->rc = rc - 1; return; }
+    rc_dec_last(o);                        /* last reference: out of line */
+}
 
 /* rt.c — its own translation unit */
-void rc_dec(Obj *o) {
+void rc_dec_last(Obj *o) {
     if (o->rc == RC_IMMORTAL) return;
-    RC_ASSERT(o->rc > 0, "decrement below zero");
-    if (--o->rc == 0) { RC_TRACK_FREE(); free(o); }
+    RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
+    if ((--o->rc & RC_COUNT) == 0) { /* drop, RC_TRACK_FREE(), free */ }
 }
 ```
 
-`alloc` calls `RC_TRACK_ALLOC()`; `rc_dec` calls `RC_TRACK_FREE()` on the
+The sketch leaves out the flags (`RC_FROZEN`, `RC_BUSY`, ...) and the
+release queue; `runtime/rt.h` and `runtime/rt.c` have them.
+
+The before/after timings of the inline fast path are in the F2 commit
+and in docs/c-parity.md.
+
+`alloc` calls `RC_TRACK_ALLOC()`; `rc_dec_last` calls `RC_TRACK_FREE()` on the
 transition to zero. Under `-DRC_DEBUG` the two must balance at exit, which is
 oracle layer 4.
 

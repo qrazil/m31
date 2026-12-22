@@ -535,9 +535,16 @@ literal object, and it warns with `-Wfree-nonheap-object`. The `RC_IMMORTAL`
 guard makes that path unreachable at runtime, but the compiler cannot prove
 it. `gates.sh` enforces both. Full reasoning in `docs/ir-v0.md` §7.1.
 
-**Refcount operations stay IR-level.** No backend may inline `rc_inc`/`rc_dec`
-by hand. That is what keeps atomic-vs-non-atomic a lowering switch instead of
-a rewrite when concurrency lands.
+Since the C-parity work (docs/c-parity.md, F2) the retain/release fast path
+-- the immortal test and the count update -- is `static inline` in
+`runtime/rt.h`; the path that can free (`rc_dec_last`) stays out of line in
+`rt.c`. The rule `gates.sh` enforces is that **the free path** never enters
+the emitted code's translation unit.
+
+**Refcount operations stay IR-level.** No backend may open-code `rc_inc`/`rc_dec`
+by hand: emitted code calls them by name, and only `runtime/rt.h` defines what
+they do. That is what keeps atomic-vs-non-atomic a lowering switch -- one
+header -- instead of a rewrite when concurrency lands.
 
 ## Provisional
 

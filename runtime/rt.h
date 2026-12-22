@@ -296,8 +296,50 @@ typedef struct {
     const char *data;
 } Str;
 
-void rc_inc(Obj *o);
-void rc_dec(Obj *o);
+/* Retain and release (docs/ir-v0.md §7.1). The fast path is inline, here:
+ * the immortal test and the count update, nothing else. Everything that can
+ * free -- the last reference going, the drop function, the release queue,
+ * the busy trap, the RC_DEBUG underflow assert -- is rc_dec_last, out of
+ * line in rt.c. That split is load-bearing: an inline path that reaches
+ * free() lets gcc see a free of a static literal object and warn
+ * -Wfree-nonheap-object (gates.sh "runtime stays separate TU" checks it).
+ *
+ * Emitted code still says rc_inc/rc_dec and nothing else, so whether they
+ * are atomic stays a choice made here, not in any backend.
+ *
+ * rc_dec's test is on the count bits alone (RC_COUNT masks off the flags and
+ * heap watch's fields): more than one reference, decrement in place and
+ * return; one (or, in a buggy program, none), hand the object to rt.c, which
+ * re-reads the word, asserts and releases. An immortal object has every bit
+ * set, so it is tested for first.
+ *
+ * -DRT_COUNT_OPS counts every call, the immortal early return included
+ * (runtime/rc_debug.h), through one out-of-line call: the counters live in
+ * rt.c, and the counted build is never timed. */
+void rc_dec_last(Obj *o);
+#ifdef RT_COUNT_OPS
+void rt_count_rc(bool dec);
+#define RT_COUNT_RC(dec) rt_count_rc(dec)
+#else
+#define RT_COUNT_RC(dec) ((void)0)
+#endif
+
+static inline void rc_inc(Obj *o) {
+    RT_COUNT_RC(false);
+    if (o->rc == RC_IMMORTAL) return;
+    o->rc++;
+}
+
+static inline void rc_dec(Obj *o) {
+    RT_COUNT_RC(true);
+    long rc = o->rc;
+    if (rc == RC_IMMORTAL) return;
+    if (__builtin_expect((rc & RC_COUNT) > 1, 1)) {
+        o->rc = rc - 1;
+        return;
+    }
+    rc_dec_last(o);
+}
 
 /* The queue `rc_dec` releases a graph with, saved across a destructor's body
  * (runtime/rt.c, "a destructor's body is top-level code"). Emitted code

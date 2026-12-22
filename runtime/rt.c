@@ -121,11 +121,17 @@ static inline bool hw_watching(void) {
 #define HW_ONLY(...)
 #endif
 
-void rc_inc(Obj *o) {
-    RT_COUNT(rc_inc);
-    if (o->rc == RC_IMMORTAL) return;
-    o->rc++;
+/* rc_inc and rc_dec are static inline in rt.h; this file keeps only what
+ * can free (rc_dec_last, below) and, in a counting build, the counters. */
+#ifdef RT_COUNT_OPS
+void rt_count_rc(bool dec) {
+    if (dec) {
+        RT_COUNT(rc_dec);
+    } else {
+        RT_COUNT(rc_inc);
+    }
 }
+#endif
 
 /* --- releasing a graph, without recursing ------------------------------
  *
@@ -262,8 +268,12 @@ __attribute__((cold)) static _Noreturn void rt_busy_gone_trap(long rc) {
             "`hash` or `eq` dropped the very map being looked in");
 }
 
-void rc_dec(Obj *o) {
-    RT_COUNT(rc_dec);
+/* rt.h's rc_dec found at most one reference left: the slow path, out of
+ * line so no inline caller sees the free() (docs/ir-v0.md §7.1). It is
+ * written as the whole release, not just the zero case -- it re-reads the
+ * word and tests the count again -- so it stays correct whatever the inline
+ * test is. Not counted: rc_dec already counted the call. */
+void rc_dec_last(Obj *o) {
     if (o->rc == RC_IMMORTAL) return;
     RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
     /* The flags and heap watch's fields sit above the count (rt.h), so the
