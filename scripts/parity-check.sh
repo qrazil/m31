@@ -14,7 +14,8 @@
 #               (knob slowcall2, two extra noipa calls per emitted function;
 #               PARITY_ABLATE overrides the knob) and exit 0 only when at
 #               least PARITY_SELFTEST_MIN (default 2) workloads are
-#               REGRESSED and every output is right; exit 1 otherwise.
+#               REGRESSED (in both runs, as below) and every output is right;
+#               exit 1 otherwise.
 #
 # Steps:
 #   1. cargo build --release (a no-op when m31c is fresh), so the check
@@ -23,7 +24,14 @@
 #      (PARITY_RESULTS overrides), never into bench/parity/results/.
 #   3. Compare each row's ratio (m31_med / c_med) with
 #      bench/parity/thresholds.txt (PARITY_THRESHOLDS overrides).
-#   4. Print this script's own elapsed time ("parity-check: elapsed ..."):
+#   4. Confirm: rerun only the workloads that were REGRESSED in step 3, once
+#      (run.sh -n N <those workloads>, label check-confirm), and count a
+#      workload as REGRESSED only when it is above its line in both runs.
+#      Those cleared on the rerun are printed as noise. Why: on the unchanged
+#      M8T tip (ce59c6e) fib measured 3.42-3.85 across check runs against a
+#      line of 3.80 (the 3-run baseline saw only 3.42-3.64), so a single pass
+#      false-failed about one run in two; a real slowdown repeats.
+#   5. Print this script's own elapsed time ("parity-check: elapsed ..."):
 #      from its start to its exit, so the wait for the tree lock and for
 #      heavy (./dev parity-check takes both first) is not in it.
 #
@@ -35,7 +43,8 @@
 #
 # Fails (exit 1) when
 #   - any output is WRONG-OUTPUT or BUILD-FAIL (run.sh exits 1),
-#   - any workload's ratio is above its threshold,
+#   - any workload's ratio is above its threshold in the first pass and
+#     again on the confirm rerun,
 #   - a workload has no threshold, or a threshold names no workload.
 # Each failure is printed as "REGRESSED <workload> ...", "WRONG <workload>",
 # "NO-THRESHOLD <workload>" or "NO-WORKLOAD <workload>".
@@ -102,68 +111,115 @@ if [ "${PARITY_NO_BUILD:-0}" != 1 ]; then
 fi
 
 label=check${knob:+-ablate-$knob}
-args=(-n "$rounds" "${core_args[@]}" -l "$label")
-[ -n "$knob" ] && args+=(--ablate "$knob")
 
-log=$OUT/$label.log
-echo "parity-check: run.sh ${args[*]} --all (thresholds: ${TH#"$ROOT"/})"
-set +e
-PARITY_RESULTS=$OUT bash bench/parity/run.sh "${args[@]}" --all >"$log" 2>&1
-rc=$?
-set -e
-cat "$log"
-case $rc in
-    0|1) ;;
-    *) echo "parity-check: run.sh failed (exit $rc)" >&2; exit 2 ;;
-esac
+# run_pass <label> <workload args...>: run.sh into $OUT, log to $OUT/<label>.log,
+# sets $res to the results file. Exit 2 on a setup failure.
+run_pass() {
+    local lab=$1; shift
+    local args=(-n "$rounds" "${core_args[@]}" -l "$lab")
+    [ -n "$knob" ] && args+=(--ablate "$knob")
+    local log=$OUT/$lab.log
+    echo "parity-check: run.sh ${args[*]} $* (thresholds: ${TH#"$ROOT"/})"
+    set +e
+    PARITY_RESULTS=$OUT bash bench/parity/run.sh "${args[@]}" "$@" >"$log" 2>&1
+    rc=$?
+    set -e
+    cat "$log"
+    case $rc in
+        0|1) ;;
+        *) echo "parity-check: run.sh failed (exit $rc)" >&2; exit 2 ;;
+    esac
+    # run.sh ends with "results: <path>".
+    res=$(sed -n 's/^results: //p' "$log" | tail -1)
+    [ -n "$res" ] && [ -f "$res" ] || { echo "parity-check: run.sh wrote no results file in $OUT" >&2; exit 2; }
+}
 
-# run.sh ends with "results: <path>".
-res=$(sed -n 's/^results: //p' "$log" | tail -1)
-[ -n "$res" ] && [ -f "$res" ] || { echo "parity-check: run.sh wrote no results file in $OUT" >&2; exit 2; }
+# compare <results> <tag> [only-workloads...]: print each row against its
+# threshold; regressed names go to $OUT/<tag>.regressed, the count of other
+# problems (WRONG, NO-THRESHOLD, NO-WORKLOAD) to $OUT/<tag>.other. With a
+# list of workloads, only those rows count and NO-WORKLOAD is not checked.
+compare() {
+    local f=$1 tag=$2; shift 2
+    echo
+    echo "parity-check: ratio vs threshold, $tag (${f#"$ROOT"/})"
+    awk -v only="$*" -v regf="$OUT/$tag.regressed" -v othf="$OUT/$tag.other" '
+        BEGIN { n = split(only, o, " "); for (i = 1; i <= n; i++) want[o[i]] = 1; printf "" > regf }
+        FNR == NR {
+            sub(/#.*/, "")
+            if (NF == 0) next
+            if (NF != 2 || $2 !~ /^[0-9]+(\.[0-9]+)?$/) {
+                printf "parity-check: bad thresholds line %d: %s\n", FNR, $0 > "/dev/stderr"
+                bad = 1; next
+            }
+            th[$1] = $2; next
+        }
+        /^#/ || NF == 0 { next }
+        n && !($1 in want) { next }
+        {
+            w = $1; ratio = $6; out = $11; seen[w] = 1
+            if (out != "OK") { printf "  WRONG        %-16s output %s\n", w, out; other++; next }
+            if (!(w in th)) { printf "  NO-THRESHOLD %-16s ratio %s\n", w, ratio; other++; next }
+            if (ratio + 0 > th[w] + 0) {
+                printf "  REGRESSED    %-16s ratio %s > threshold %s (+%.0f%%)\n", w, ratio, th[w], (ratio / th[w] - 1) * 100
+                print w > regf
+            } else {
+                printf "  ok           %-16s ratio %s <= %s\n", w, ratio, th[w]
+            }
+        }
+        END {
+            if (!n) for (w in th) if (!(w in seen)) { printf "  NO-WORKLOAD  %-16s threshold %s has no row\n", w, th[w]; other++ }
+            print other + 0 > othf
+            if (bad) exit 2
+        }' "$TH" "$f" || exit 2
+}
+
+run_pass "$label" --all
+rc1=$rc
+res1=$res
+compare "$res1" first
+mapfile -t reg1 <"$OUT/first.regressed"
+other=$(cat "$OUT/first.other")
+
+# Confirm: rerun only the REGRESSED workloads once; a workload fails only
+# when it is above its line in both runs. On the unchanged tip fib alone
+# drifted 3.42-3.85 (line 3.80) between runs; a real slowdown repeats.
+confirmed=()
+rc2=0
+if [ ${#reg1[@]} -gt 0 ]; then
+    echo
+    echo "parity-check: ${#reg1[@]} REGRESSED in the first pass (${reg1[*]}); rerunning them once to confirm"
+    run_pass "$label-confirm" "${reg1[@]}"
+    rc2=$rc
+    res2=$res
+    compare "$res2" confirm "${reg1[@]}"
+    mapfile -t confirmed <"$OUT/confirm.regressed"
+    other=$(( other + $(cat "$OUT/confirm.other") ))
+fi
 
 echo
-echo "parity-check: ratio vs threshold (${res#"$ROOT"/})"
-awk -v knob="$knob" -v selftest="$selftest" -v smin="$selftest_min" '
-    FNR == NR {
-        sub(/#.*/, "")
-        if (NF == 0) next
-        if (NF != 2 || $2 !~ /^[0-9]+(\.[0-9]+)?$/) {
-            printf "parity-check: bad thresholds line %d: %s\n", FNR, $0 > "/dev/stderr"
-            bad = 1; next
-        }
-        th[$1] = $2; next
-    }
-    /^#/ || NF == 0 { next }
-    {
-        w = $1; ratio = $6; out = $11; seen[w] = 1
-        if (out != "OK") { printf "  WRONG        %-16s output %s\n", w, out; fail++; other++; next }
-        if (!(w in th)) { printf "  NO-THRESHOLD %-16s ratio %s\n", w, ratio; fail++; other++; next }
-        if (ratio + 0 > th[w] + 0) {
-            printf "  REGRESSED    %-16s ratio %s > threshold %s (+%.0f%%)\n", w, ratio, th[w], (ratio / th[w] - 1) * 100
-            reg = reg " " w; nreg++; fail++
-        } else {
-            printf "  ok           %-16s ratio %s <= %s\n", w, ratio, th[w]
-        }
-    }
-    END {
-        for (w in th) if (!(w in seen)) { printf "  NO-WORKLOAD  %-16s threshold %s has no row\n", w, th[w]; fail++; other++ }
-        if (bad) exit 2
-        if (reg != "") printf "parity-check: regressed (%d):%s\n", nreg, reg
-        if (selftest) {
-            if (other == 0 && nreg >= smin) {
-                printf "parity-check: SELFTEST PASS, the guard bit: %d workload(s) REGRESSED under ablate %s (need >= %d)\n", nreg, knob, smin
-                exit 0
-            }
-            printf "parity-check: SELFTEST FAIL: %d workload(s) REGRESSED under ablate %s (need >= %d), %d other problem(s)\n", nreg, knob, smin, other
-            exit 1
-        }
-        if (fail) {
-            printf "parity-check: FAIL, %d problem(s)%s\n", fail, (knob != "" ? " (ablate " knob ")" : "")
-            exit 1
-        }
-        print "parity-check: PASS" (knob != "" ? " (ablate " knob ")" : "")
-    }' "$TH" "$res" && status=0 || status=$?
+nreg=${#confirmed[@]}
+cleared=()
+for w in "${reg1[@]}"; do
+    [[ " ${confirmed[*]} " == *" $w "* ]] || cleared+=("$w")
+done
+[ ${#cleared[@]} -gt 0 ] && echo "parity-check: cleared on rerun (noise, not counted): ${cleared[*]}"
+[ $nreg -gt 0 ] && echo "parity-check: regressed in both runs ($nreg): ${confirmed[*]}"
+[ $rc1 = 1 ] || [ $rc2 = 1 ] && [ "$other" = 0 ] && other=1
 
-echo "parity-check: results in ${res#"$ROOT"/}"
-[ $rc = 1 ] && [ $status = 0 ] && status=1
+if [ $selftest = 1 ]; then
+    if [ "$other" = 0 ] && [ $nreg -ge "$selftest_min" ]; then
+        echo "parity-check: SELFTEST PASS, the guard bit: $nreg workload(s) REGRESSED in both runs under ablate $knob (need >= $selftest_min)"
+        status=0
+    else
+        echo "parity-check: SELFTEST FAIL: $nreg workload(s) REGRESSED in both runs under ablate $knob (need >= $selftest_min), $other other problem(s)"
+        status=1
+    fi
+elif [ $nreg -gt 0 ] || [ "$other" != 0 ]; then
+    echo "parity-check: FAIL, $((nreg + other)) problem(s)${knob:+ (ablate $knob)}"
+    status=1
+else
+    echo "parity-check: PASS${knob:+ (ablate $knob)}"
+    status=0
+fi
+echo "parity-check: results in ${res1#"$ROOT"/}${res2:+ and ${res2#"$ROOT"/}}"
 exit $status
