@@ -29,8 +29,9 @@
 #      workload as REGRESSED only when it is above its line in both runs.
 #      Those cleared on the rerun are printed as noise. Why: on the unchanged
 #      M8T tip (ce59c6e) fib measured 3.42-3.85 across check runs against a
-#      line of 3.80 (the 3-run baseline saw only 3.42-3.64), so a single pass
-#      false-failed about one run in two; a real slowdown repeats.
+#      line of 3.80 (the earlier 3-run baseline saw only 3.42-3.64), so a
+#      single pass false-failed about one run in two; a real slowdown
+#      repeats. The six-run line (84f4439) is 4.07.
 #   5. Print this script's own elapsed time ("parity-check: elapsed ..."):
 #      from its start to its exit, so the wait for the tree lock and for
 #      heavy (./dev parity-check takes both first) is not in it.
@@ -182,7 +183,8 @@ other=$(cat "$OUT/first.other")
 
 # Confirm: rerun only the REGRESSED workloads once; a workload fails only
 # when it is above its line in both runs. On the unchanged tip fib alone
-# drifted 3.42-3.85 (line 3.80) between runs; a real slowdown repeats.
+# drifted 3.42-3.85 (earlier three-run line 3.80) between runs; a real
+# slowdown repeats.
 confirmed=()
 rc2=0
 if [ ${#reg1[@]} -gt 0 ]; then

@@ -416,7 +416,9 @@ runs every workload at `-n 5` against `bench/parity/thresholds.txt` and
 fails on a wrong output or a ratio over its line. A workload over its
 line is rerun once (`run.sh -n 5 <those workloads>`) and counts as
 REGRESSED only when it is over its line in both runs; one that clears is
-printed as noise. A real slowdown repeats, so this costs no bite, and the
+printed as noise. The rerun gives up some sensitivity near a line: a
+regression close to fib's noise floor can clear on the rerun. In exchange
+it stops the false failures; a slowdown well past the noise repeats. The
 rerun only costs time when something is over.
 
 The lines were re-baselined on the F2 tip (m31c `4f385340b7db`) from six

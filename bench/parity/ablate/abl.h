@@ -38,16 +38,18 @@ __attribute__((noipa)) static void abl_slowcall(void) { __asm__ volatile(""); }
 /* slowcall2: the same with two extra calls per emitted function, the known
  * slowdown of the guard's self-test (parity-check.sh --selftest). With one
  * call, stdlib_math lands only 2% over its median x 1.10 threshold; with
- * two it lands 32% over, and fib 92% (M8T, f09ce13). */
+ * two it lands 32% over, and fib 92% (M8T, f09ce13, measured against the
+ * earlier three-run lines of ce59c6e). */
 #ifdef ABL_SLOWCALL2
 __attribute__((noipa)) static void abl_slowcall(void) { __asm__ volatile(""); }
 #define rt_stack_check() (rt_stack_check(), abl_slowcall(), abl_slowcall())
 #endif
 
 /* inline-rc: the non-atomic retain/release fast path inlined into the
- * caller, the shape F2 proposes. The immortal test and the count update are
- * inline; reaching zero (or a count with flags to look at) calls the real,
- * out-of-line rc_dec, which re-reads the count and does the release. */
+ * caller, the shape F2 proposed. Since F2 landed (bb54db1) this knob
+ * duplicates the static inline fast path in runtime/rt.h, and its rc_dec call
+ * resolves to that rt.h inline (whose free path is rc_dec_last in rt.c). It
+ * is kept so older ablation results stay reproducible. */
 #ifdef ABL_INLINE_RC
 static inline void abl_rc_inc(Obj *o) {
     if (o->rc == RC_IMMORTAL) return;

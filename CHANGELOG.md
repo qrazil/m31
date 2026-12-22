@@ -60,7 +60,7 @@ The C-parity work (docs/c-parity.md). Same programs, same output; faster.
   release queue, `free`) is a call into rt.c, so no static literal is ever
   seen passed to `free()` and `-Wfree-nonheap-object` stays away. The rule
   gates.sh enforces is now "the free path is out of line" (docs/ir-v0.md
-  §7.1); LTO stays off. dyncall -28% and nbody -35% m31 CPU time.
+  §7.1); LTO stays off. dyncall -28% and nbody -34% m31 CPU time.
 - **`float(n)` and `int(x)`** are inline in rt.h instead of calls into
   rt.c; only the out-of-range trap stays out of line.
 - **Green-thread stacks**: the usable stack is `LANG_STACK_SIZE` minus
