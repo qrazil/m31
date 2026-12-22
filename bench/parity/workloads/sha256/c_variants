@@ -1,0 +1,8 @@
+# First line is the primary twin: uint32_t words, one ror per rotate.
+-DWORD=u32
+# int64 words masked after every add, rotate = 2 shifts + or + mask: m31's
+# shape today without its checks (sizes the missing u32).
+-DWORD=mask64
+# int64 words masked after every add, native 32-bit rotate: what a rotr32
+# int method alone would give.
+-DWORD=rot64

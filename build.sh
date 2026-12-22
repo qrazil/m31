@@ -51,6 +51,10 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # runtime both: without it a build has none of its code (rt.h, RT_HEAPWATCH).
 # --simd=scalar forces the portable scalar lowering of the vector helpers
 # m31c emits into out.c (docs/simd-decision.md).
-"$CC" -O2 -pthread $RT_PLACE_CFLAGS $hw $simd -I runtime -o "$out" "$tmp/out.c" \
+# -ffp-contract=off: a C compiler may otherwise fuse `a * b + c` into one
+# fused multiply-add, which rounds once instead of twice, so float results
+# would differ between targets with and without FMA and lib/math.m31's
+# exact-arithmetic steps would break. Same flag as scripts/run.sh.
+"$CC" -O2 -ffp-contract=off -pthread $RT_PLACE_CFLAGS $hw $simd -I runtime -o "$out" "$tmp/out.c" \
     runtime/rt.c runtime/scheduler.c "$RT_REACTOR_C" "$RT_CTX_ASM"
 echo "$out"

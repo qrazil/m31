@@ -5,7 +5,23 @@ change landed on master.
 
 ## Unreleased (local branch feat/neo-reader-libs)
 
-### Changed (feat/json-fast JF3: enums with one reference payload are values)
+### Changed (feat/json-fast JM: perf/c-parity and 0.15.0 merged in)
+
+- **perf/c-parity (on master 0.15.0) is merged into feat/json-fast.** The
+  refcount fast path both branches inlined keeps F2's shape (`rc_dec`
+  decrements in place while the count is above one and hands the rest to
+  `rc_dec_last` in rt.c; `RT_COUNT_OPS` counters) with JF1's channel
+  branch in the immortal test (`rt_chan_retain`/`rt_chan_release`, cold).
+  gates.sh keeps both checks: no `free`/`realloc` in rt.h's code, and the
+  static-literal probe under gcc and clang. `-ffp-contract=off` now also
+  builds programs in apps/build.sh, bench/ab/ab.sh, bench/json/run.py and
+  scripts/nr-build.sh, as it does in build.sh and scripts/run.sh.
+
+### Changed (feat/json-fast JF3, work in progress: enums with one reference payload are values)
+
+- **Off by default:** the tier below is unfinished and runs only with
+  `M31C_REF_VALUE_ENUMS` set in m31c's environment; without it every enum
+  that carries a reference is lowered as before.
 
 - **An enum that carries at most one reference per variant, and is never
   stored inside anything, is a value** (docs/value-enums.md §7,
@@ -17,7 +33,7 @@ change landed on master.
   the type boxed, decided from the declarations; a `const` local or block,
   a lambda capture, `spawn` or moving a payload out demotes it and lowers
   again. `Module::verify` panics if one reaches a field, a payload, a
-  runtime call, `EnumTake` or `EnumClone`. corpus/core/990.
+  runtime call, `EnumTake` or `EnumClone`. corpus/core/990 (parked in tests/wip/jf3/ until JF3 lands).
 
 ### Changed (feat/json-fast JF2: loop fields in registers, const-aware hoisting, bounds checks)
 
@@ -270,6 +286,199 @@ change landed on master.
   `tests/compress/test_deflate.sh` on runs.bin (383 octets against 107)
   and zeros.bin (916 against 221). 8b1103a fixed it by keeping runs at
   distance 1 in the long-match shortcut.
+
+## Unreleased (perf/c-parity)
+
+The C-parity work (docs/c-parity.md). Same programs, same output; faster.
+
+### Added
+
+- **`math.fma(x, y, addend)`**: `x * y + addend` rounded once, as C's `fma`, exact
+  (bound 0 in tests/math/bounds.txt). Written in the language like the rest
+  of `math`, and compiled to the CPU's fused multiply-add where there is
+  one (below).
+
+### Changed
+
+- **`math.sqrt`, `trunc`, `floor`, `ceil`, `round`, `fabs`, `copysign` and
+  `fma` are CPU instructions**: the compiler replaces each body with a
+  `static inline` runtime helper (`sqrtsd`, `roundsd` with SSE4.1 or an
+  exact int64 round trip without it, `fsqrt`/`frint*`/`fmadd` on aarch64;
+  never a libm call, so nothing new to link). The m31 bodies stay as the
+  specification: tests/math/test_ulp.sh builds its driver both ways
+  (`M31C_MATH_SPEC=1` keeps the m31 bodies) and requires the same bits on
+  all 106,473 cases. `math.sqrt` went from 47 ns to 2.3 ns a call.
+  corpus/modules/stdlib-math-builtins checks every helper bit for bit
+  against the C library at signed zeros, halves, 2^52, 2^63, subnormals,
+  infinities, NaN and fma's single-rounding cases, under gcc and clang at
+  -O0 and -O2.
+- **`math` is faster with the same bits**: powers of two and exponents come
+  from the bit pattern instead of loops of halving, `log`'s series has no
+  divisions, and `sin`, `cos`, `tan`, `log` and `pow` no longer allocate
+  (their internal pair and triple are value enums now). Every answer of
+  every function in the sweep is bit for bit what 0.15.0 gave before the
+  `exp` and `log` changes below.
+- **`exp` and `log` fast paths**: a 128-entry table and a short series
+  each, large terms in double-double, one rounding at the end (error
+  analysis in lib/math.m31, under 0.52 ulp). `exp` keeps the old
+  double-double method near overflow and underflow, where its series is now
+  a polynomial instead of seventeen divisions (also in `expm1`). The tables
+  come from `tests/math/tables.py`, which `test_ulp.sh` checks.
+  tests/math/bounds.txt is unchanged. Per call: `exp` 167 -> 25 ns, `log`
+  110 -> 32 ns, `pow` 360 -> 124 ns, `sin` 59 -> 26 ns (libm: 8, 9, 23,
+  12; `bench/parity/mathcall/`, docs/c-parity.md S1).
+- **Text and format fast paths, same output** (docs/c-parity.md S2):
+  `unicode.lower`, `upper` and `fold` map ASCII text a byte at a time
+  (5.7 us -> 0.36 us on an 84-byte line) and skip the table searches for
+  ASCII characters inside other text (about 2x); `x.to_fixed(places)` is
+  one multiply and one shift when the scaled value fits in an `int` (670 ->
+  341 ns, faster than `snprintf`); `text.split_whitespace` and
+  `text.group_digits` read a `bytes` copy instead of a runtime call a
+  byte, and `group_digits` builds its result in one buffer; `io.Writer.put`
+  copies short text straight into its buffer (76 -> 51 ns).
+  corpus/modules/stdlib-unicode-ascii and 5,040 new `to_fixed` edge cases
+  in tests/text/fixed_oracle.py check them against CPython.
+- **Retain and release are inline** (docs/c-parity.md F2): the fast path
+  of `rc_inc` and `rc_dec` (the immortal test and the count update) is
+  `static inline` in rt.h; only the last release (`rc_dec_last`: drop,
+  release queue, `free`) is a call into rt.c, so no static literal is ever
+  seen passed to `free()` and `-Wfree-nonheap-object` stays away. The rule
+  gates.sh enforces is now "the free path is out of line" (docs/ir-v0.md
+  §7.1); LTO stays off. dyncall -28% and nbody -34% m31 CPU time.
+- **`float(n)` and `int(x)`** are inline in rt.h instead of calls into
+  rt.c; only the out-of-range trap stays out of line.
+- **Green-thread stacks**: the usable stack is `LANG_STACK_SIZE` minus
+  32 KiB. The bottom 32 KiB is a guard zone the stack probe stops at, so
+  that functions which skip the probe (small leaves, F3) always have room;
+  a recursion traps 32 KiB earlier than before.
+
+## 0.15.0 (2026-12-14)
+
+The standard library round-out (docs/stdlib-roundout-decision.md): `io`,
+`math` and `text` grow until a CLI tool, a data-munging script, numeric code
+or a formatted report needs nothing else. Every name below was frozen in that
+document before it was written.
+
+### Added
+
+- **`x.to_fixed(places)`**, a built-in method on `float`: exactly `places`
+  digits after the point, correctly rounded from the exact binary value with
+  ties to even -- CPython's `format(x, f'.{places}f')` byte for byte, so
+  `2.675.to_fixed(2)` is `"2.67"` and `2.5.to_fixed(0)` is `"2"`. Never an
+  exponent; no point when `places` is 0; `nan`, `inf`, `-inf`; a negative
+  sign survives rounding to zero (`"-0.00"`). `places < 0` traps. Written in
+  the language (`lib/__floatfmt.m31`, big-integer work on the existing limb
+  helpers); on an `int` it is a compile error that says to write
+  `float(n).to_fixed(places)`. Reference §6.5a.
+- **`s.index_of(sub, from: i)`**: the optional named `from` (default 0)
+  starts the search at byte offset `i`, in place, so a loop that resumes at
+  `hit + sub.size()` stays linear. An empty `sub` is found at `i`; an offset
+  out of range or inside a character traps, as `substr`'s does. Reference
+  §6.5.
+- **`io`**: `io.put(s)` writes text to standard output with no newline, in
+  program order with `print`. `io.writer(target, capacity: 65536)` returns an
+  `io.Writer`, a buffer in front of any `io.Stream`, with `w.write(b)`,
+  `w.put(s)`, `w.flush()` and `w.close()`. A failed write is sticky (every
+  later call returns the same `Err`), `close()` flushes and leaves the target
+  open, a write after `close()` traps, and a `Writer` dropped while open
+  flushes in its destructor.
+- **`math`** constants `TAU`, `HALF_TAU` (pi) and `EULER` (e), the same bits
+  as CPython's `math.tau`, `math.pi` and `math.e`. There is no `PI` and no
+  `E`: those names do not pass the lint's naming rule, and the rule is
+  unchanged.
+- **`math`** float functions, each with a measured bound
+  (`tests/math/bounds.txt`) and C99 Annex F special values: `sin`, `cos`,
+  `tan` within 1 ulp over every finite double (Cody-Waite reduction below
+  2^20, Payne-Hanek above); `asin`, `acos`, `atan` within 1 ulp; `atan2`,
+  `sinh`, `cosh`, `tanh` within 2; `log2`, `log10`, `log1p`, `expm1`,
+  `cbrt`, `hypot` within 1; `fmod` and `copysign` exact; `to_degrees` and
+  `to_radians` bit-equal to CPython's `math.degrees` and `math.radians`.
+- **`math`** integer helpers, exact: `gcd` and `lcm` (never negative, as
+  Python's), `int_pow(base, exponent)` (traps on a negative exponent and on
+  overflow, exactly where `base * base * ...` would), `clamp(value, low,
+  high)` and `fclamp` (trap when `low > high`; `fclamp` also on a NaN bound).
+- **`text.group_digits(number, sep: ",")`** puts a separator between every
+  three digits of the leading digit run after an optional sign, so it serves
+  `n.to_str()` and `x.to_fixed(p)` output alike: `"-1234.50"` becomes
+  `"-1,234.50"`. Text with no leading digits comes back unchanged.
+- **`text.unicode`**: `pad(text, columns, align, fill: " ")` and
+  `wrap(text, columns)`, both counting terminal cells by `unicode.width`, and
+  `enum Align { Left; Right; Center; }`, which names where the TEXT goes (as
+  Python's `<`, `>`, `^`). `pad` never truncates and puts an odd `Center`
+  cell on the right; `wrap` fills greedily and breaks an over-wide word at
+  grapheme cluster boundaries. A negative `columns`, a `fill` that is not one
+  cluster one cell wide, and `wrap` columns below 1 trap.
+- **`tests/math/test_ulp.sh`**: builds `tests/math/driver.m31` with gcc and
+  clang, requires both to print the same bits, and measures every `pub`
+  float function of `lib/math.m31` against mpmath (200 bits, rounded once)
+  on a fixed seeded sweep that includes subnormals, ±0, ±inf, NaN, 1e22,
+  1e300 and 2^1023. It fails naming any function over its bound in
+  `tests/math/bounds.txt`.
+- **Standalone checkers**, run by hand (`gates.sh` does not call them):
+  `tests/oracles/run_all.sh` re-runs every `corpus/modules/*/oracle.py`
+  against its `main.out`, then the ulp harness,
+  `tests/text/test_fixed_sweep.sh` (`to_fixed` against CPython) and
+  `tests/io/test_seek.sh`; `tests/docs/check_docstrings.sh` checks from
+  `m31c -doc` output that every public item of `io`, `math`, `text` and
+  `text/*` has a docstring and is named in its module's header.
+  `scripts/one.sh` runs a single corpus case through `scripts/run.sh`.
+- Corpus: `stdlib-math-trig`, `stdlib-math-more`, `stdlib-math-int`,
+  `stdlib-io-writer`, `stdlib-text-group`, `stdlib-unicode-layout`, four
+  end-to-end programs written from `m31c -doc` output alone
+  (`stdlib-e2e-wordfreq`, `-tsv`, `-geo`, `-report`), and traps for these
+  caller's-bug checks: a write through an `io.Writer` after `close()`,
+  `to_fixed` with negative places, `index_of` with `from:` inside a
+  character or past the end, `unicode.pad` with negative columns or a fill
+  that is not one narrow character, `unicode.wrap` to zero columns,
+  `math.clamp` with `lo > hi`, and `math.int_pow` overflow.
+
+### Changed
+
+- **`./build.sh` and the `m31c -init` templates (`build.sh`, `test.sh`)
+  compile with `-ffp-contract=off`**, as `scripts/run.sh` already did, so a C
+  compiler cannot fuse `a * b + c` into one rounding. Float results are the
+  same on targets with and without FMA, and `lib/math.m31`'s exact steps
+  hold.
+- **`math.log` is within 1 ulp and `math.pow` within 3** (1 for a whole
+  exponent), measured. `log` measured 2 ulp and `pow` up to 199 ulp for a
+  fractional exponent on a tiny or huge base (`pow(5e-324, -0.5)`); `log`
+  and `exp` now work in double-double and round once at the end. Still no
+  libm, no `prim` and no C anywhere in `lib/math.m31`.
+- **`lib/text.m31`'s "NOT here" block** reverses two of its entries:
+  `index_of_from` is now the built-in `s.index_of(sub, from:)`, and
+  `center` and `wrap` are `unicode.pad(s, n, Align.Center)` and
+  `unicode.wrap` -- in `unicode`, where that block already said cell
+  widths belong. The other entries are unchanged.
+- **`io` buffering is opt-in**: `File` stays unbuffered and has no `flush`;
+  buffered writes are `io.writer(f)`, which has one. `io.Stream` stays one
+  interface; `io.Writer` is a buffer in front of a `Stream`, not its write
+  half.
+- Docstrings: `unicode.width` now states its rules and its three known
+  gaps (a skin tone after a non-emoji base, a bare U+FE0F, a lone regional
+  indicator), which `pad` and `wrap` inherit; `regex.Group`, `regex.Match`,
+  `math.is_nan`, `abs`, `min`, `max` and `regex.Regex` gained docstrings.
+- docs/roadmap.md and docs/stdlib-decision.md describe `io`, `math` and
+  `text` as they are after this release.
+
+### Compatibility
+
+- **New built-in methods:** `to_fixed` on `float`, and a named `from:` on
+  `str.index_of`. A call `x.to_fixed(...)` on a `float` is now the
+  built-in; `index_of` with any other named argument is still an error.
+- **New module names** (listed under Added) are reached only qualified --
+  `math.sin`, `io.put`, `unicode.Align` -- so none of them can collide with
+  or shadow a name in a program, even one that declares its own `sin` or
+  `pad`.
+- **Float output can change in the last bit**: `math.log`, `math.exp` and
+  `math.pow` now round once from double-double, so a program printing their
+  results may print a different, closer neighbour than 0.14.2 did. A program
+  built on an FMA target (arm64, or `-march=native`) may also print
+  different float bits, because `-ffp-contract=off` stops fusion its earlier
+  builds had. x86-64 without `-march` has no FMA and is unaffected by the
+  flag.
+- Projects generated by an earlier `m31c -init` keep their `build.sh` and
+  `test.sh`; add `-ffp-contract=off` to their `cc` lines by hand to get the
+  same float results as the corpus.
 
 ## 0.14.2 (2026-11-05)
 

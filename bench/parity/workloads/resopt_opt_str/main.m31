@@ -1,0 +1,36 @@
+/* resopt_opt_str: Option<str> as a return value. name() answers None for
+ * one n in eight and otherwise Some of one of seven constant strings; the loop
+ * matches on it and adds up the lengths, 160000000 times, with n from a
+ * 31-bit LCG. A str payload is a reference, so this Option is not a value
+ * enum: every Some is a heap object, allocated, retained, released and
+ * freed (docs/value-enums.md). The C twin is a pointer or NULL. */
+
+const int CALLS = 160000000;
+const Array<str> NAMES = ["", "one", "two", "three", "four", "five", "six", "seven"];
+
+Option<str> name(int number) {
+    int slot = number % 8;
+    if (slot == 0) {
+        return Option<str>.None;
+    }
+    return Option<str>.Some(NAMES[slot]);
+}
+
+int total = 0;
+int nones = 0;
+int state = 1;
+int index = 0;
+while (index < CALLS) {
+    state = (state * 1103515245 + 12345) & 0x7FFF_FFFF;
+    match (name(state >> 16)) {
+        case Some(str text): {
+            total = total + text.size();
+        }
+        case None: {
+            nones = nones + 1;
+        }
+    }
+    index = index + 1;
+}
+print(total);
+print(nones);

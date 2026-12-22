@@ -1,0 +1,47 @@
+# Max ulp error per lib/math.m31 function, checked by tests/math/test_ulp.sh
+# against mpmath rounded once to double. 0 means bit-exact (correctly
+# rounded). A NaN must answer a NaN and a zero must carry the right sign, at
+# any bound. `pow:whole` is the subset of pow cases with a whole exponent.
+#
+# These are the claims of the lib/math.m31 header comment; tightening one
+# below what the code achieves makes test_ulp.sh fail and name it.
+sqrt       0
+floor      0
+ceil       0
+round      0
+trunc      0
+exp        1
+log        1
+pow        3
+pow:whole  1
+sin        1
+cos        1
+tan        1
+# Added in 0.15.0 (decision doc section 3.1). fabs, fmin, fmax, fclamp,
+# copysign and fmod return one of their arguments or an exact result, and
+# to_degrees/to_radians must equal CPython's one multiplication.
+nan        0
+inf        0
+fabs       0
+fmin       0
+fmax       0
+fclamp     0
+copysign   0
+fmod       0
+to_degrees 0
+to_radians 0
+cbrt       1
+hypot      1
+log2       1
+log10      1
+log1p      1
+expm1      1
+asin       1
+acos       1
+atan       1
+atan2      2
+sinh       2
+cosh       2
+tanh       2
+# Added with the float built-ins (S1): rounded once, so exact.
+fma        0

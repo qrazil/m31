@@ -1,0 +1,100 @@
+// `unicode.pad` and `unicode.wrap`: text laid out in terminal cells.
+//
+// ASCII rows have an oracle: `pad` is CPython's `format(s, "<n")`, `">n"` and
+// `"^n"` (with a fill), and `wrap` is `textwrap.wrap(" ".join(s.split()), n,
+// break_long_words=True, break_on_hyphens=False)` with trailing spaces
+// stripped from each line -- the one place `wrap` differs, written next to it
+// in lib/text/unicode.m31. oracle.py in this directory computes those rows.
+//
+// Rows with CJK, combining marks and emoji are HAND-VERIFIED, as
+// stdlib-unicode-width's are: there is no oracle for terminal width, so each
+// such row is the module's promise written out and checked by eye, and
+// oracle.py carries it as a literal.
+
+import text.unicode;
+
+// A `List<str>` as one line: the count, then the parts, so an empty list and
+// a list holding one empty string cannot print the same.
+str show(List<str> xs) {
+    return xs.size().to_str() + " [" + xs.join("|") + "]";
+}
+
+str bracket(str s) {
+    return "[" + s + "]";
+}
+
+// --- pad, ASCII --------------------------------------------------------------
+List<str> samples = ["", "a", "ab", "abc", "hello", "hello world"];
+for (str s in samples) {
+    for (int columns in 0 .. 13) {
+        print("pad " + bracket(s) + " " + columns.to_str() + " L " + bracket(unicode.pad(s, columns, unicode.Align.Left)) + " R " + bracket(unicode.pad(s, columns, unicode.Align.Right)) + " C " + bracket(unicode.pad(s, columns, unicode.Align.Center)) + " C* " + bracket(unicode.pad(s, columns, unicode.Align.Center, fill: "*")));
+    }
+}
+print("pad zero fill " + unicode.pad("42", 6, unicode.Align.Right, fill: "0"));
+print("pad an accented fill " + unicode.pad("x", 4, unicode.Align.Left, fill: "\u{e9}"));
+// --- pad, by cells: HAND-VERIFIED ---------------------------------------------
+print("HAND cjk L " + bracket(unicode.pad("\u{6f22}\u{5b57}", 6, unicode.Align.Left)));
+print("HAND cjk R " + bracket(unicode.pad("\u{6f22}\u{5b57}", 6, unicode.Align.Right)));
+print("HAND cjk C " + bracket(unicode.pad("\u{6f22}\u{5b57}", 7, unicode.Align.Center)));
+print("HAND cjk already wide " + bracket(unicode.pad("\u{6f22}\u{5b57}", 3, unicode.Align.Left)));
+print("HAND combining mark counts zero " + bracket(unicode.pad("e\u{301}", 3, unicode.Align.Right)));
+print("HAND emoji with skin tone is two " + bracket(unicode.pad("\u{1f44d}\u{1f3fd}", 4, unicode.Align.Left)));
+print("HAND flag is two " + bracket(unicode.pad("\u{1f1ec}\u{1f1e7}", 5, unicode.Align.Center)));
+print("HAND ZWJ family is two " + bracket(unicode.pad("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", 3, unicode.Align.Right, fill: ".")));
+print("HAND fill with a combining mark is one cell " + bracket(unicode.pad("x", 3, unicode.Align.Left, fill: "e\u{301}")));
+// A table that lines up: each cell padded to 8 cells whatever its script.
+List<str> names = ["id", "\u{540d}\u{524d}", "caf\u{e9}", "\u{1f600}ok"];
+for (str name in names) {
+    print("HAND table |" + unicode.pad(name, 8, unicode.Align.Left) + "|" + unicode.pad(unicode.width(name).to_str(), 3, unicode.Align.Right) + "|");
+}
+// --- wrap, ASCII ---------------------------------------------------------------
+List<str> texts = ["", "   ", "word", "the quick brown fox jumps over the lazy dog", "  leading and   inner\tand trailing \n space\r\n ", "abcd efghij", "ab cdefghij", "abc defghijklm", "a b c d e f g h i j k l m n o p", "supercalifragilisticexpialidocious is a long word", "x yy zzz wwww vvvvv uuuuuu ttttttt ssssssss", "line\none\x0bvertical\x0cform feed"];
+for (int t in 0 .. texts.size()) {
+    for (int columns in 1 .. 16) {
+        print("wrap " + t.to_str() + " " + columns.to_str() + " " + show(unicode.wrap(texts[t], columns)));
+    }
+}
+// Generated texts from a small linear congruential generator, which
+// oracle.py runs too: words of 1 to 14 letters, separated by 1 to 3 of the
+// six space bytes, wrapped at every width from 1 to 20.
+str letters = "abcdefghijklmnopqrstuvwxyz";
+str spaces = " \t\n\r\x0c\x0b";
+int seed = 31;
+for (int t in 0 .. 60) {
+    List<str> parts = [];
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    int word_count = seed % 12;
+    for (int w in 0 .. word_count) {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        int length = seed % 14 + 1;
+        for (int c in 0 .. length) {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            int at = seed % 26;
+            parts.push(letters.substr(at, at + 1));
+        }
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        int gap = seed % 3 + 1;
+        for (int g in 0 .. gap) {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            int at = seed % 6;
+            parts.push(spaces.substr(at, at + 1));
+        }
+    }
+    str generated = parts.join("");
+    for (int columns in 1 .. 21) {
+        print("gen " + t.to_str() + " " + columns.to_str() + " " + show(unicode.wrap(generated, columns)));
+    }
+}
+// --- wrap, by cells: HAND-VERIFIED ----------------------------------------------
+str kanji = "\u{6f22}\u{5b57}\u{306e}\u{6587}\u{7ae0}";
+print("HAND wrap kanji 4 " + show(unicode.wrap(kanji, 4)));
+print("HAND wrap kanji 5 " + show(unicode.wrap(kanji, 5)));
+print("HAND wrap kanji 1, each alone and one over " + show(unicode.wrap(kanji, 1)));
+print("HAND wrap kanji after a word, 5 " + show(unicode.wrap("ab " + kanji, 5)));
+print("HAND wrap kanji after a word, 6 " + show(unicode.wrap("ab " + kanji, 6)));
+print("HAND wrap mixed words " + show(unicode.wrap("\u{6f22}\u{5b57} ab \u{6587}\u{7ae0} cd", 6)));
+print("HAND wrap combining marks are not split " + show(unicode.wrap("e\u{301}e\u{301}e\u{301}e\u{301}", 2)));
+print("HAND wrap emoji clusters " + show(unicode.wrap("\u{1f44d}\u{1f3fd}\u{1f1ec}\u{1f1e7}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", 4)));
+print("HAND wrap emoji in a sentence " + show(unicode.wrap("ok \u{1f44d}\u{1f3fd} go \u{1f1ec}\u{1f1e7} now", 5)));
+print("HAND wrap no-break space is not a space " + show(unicode.wrap("a\u{a0}b c", 3)));
+print("HAND wrap joins back " + unicode.wrap("one two three four five six", 9).join("\n").split("\n").size().to_str());

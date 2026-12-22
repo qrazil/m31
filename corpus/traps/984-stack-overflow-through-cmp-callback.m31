@@ -1,0 +1,31 @@
+// Unbounded recursion through a runtime callback: Item.cmp sorts its own
+// sub-list, whose first element's cmp sorts its sub-list, and so on.
+// cmp calls no program function directly, only the runtime sort
+// (rt_sort_obj), which calls cmp again through the TypeInfo. cmp is a
+// callback target, so it keeps its stack probe (src/middle/probe.rs); if it
+// were a probe leaf, nothing on the cycle would probe and the recursion
+// would run off the green stack into its neighbours with no trap.
+
+type Item {
+    int rank;
+    List<Item> sub;
+}
+
+int Item.cmp(Item o) {
+    sub.sort();
+    return rank - o.rank;
+}
+
+Item root = Item(0, []);
+Item cur = root;
+int i = 0;
+while (i < 2000000) {
+    Item nxt = Item(i, []);
+    cur.sub.push(nxt);
+    cur.sub.push(nxt);
+    cur = nxt;
+    i = i + 1;
+}
+List<Item> top = [root, root];
+top.sort();
+print(top[0].rank);

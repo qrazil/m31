@@ -1,0 +1,1 @@
+trap: index_of(): from offset 4 is out of bounds for a str of 3 bytes

@@ -1,0 +1,88 @@
+/* fannkuch: array indexing and integer ops. The Benchmarks Game
+ * fannkuch-redux, the plain sequential version: walk every permutation of
+ * 0..n-1 in the count[] odometer order, and for each one flip the prefix
+ * until 0 comes first. Prints the checksum (summed over three rounds of
+ * n = 10) and the largest flip count. Everything is Array<int> indexing. */
+
+const int ELEMENTS = 10;
+
+/* Writes the checksum to out[0] and the largest flip count to out[1]. */
+void fannkuch(Array<int> out) {
+    Array<int> perm = [0; ELEMENTS];
+    Array<int> perm1 = [0; ELEMENTS];
+    Array<int> count = [0; ELEMENTS];
+    int max_flips = 0;
+    int checksum = 0;
+    int perm_count = 0;
+    int level = ELEMENTS;
+    int slot = 0;
+    while (slot < ELEMENTS) {
+        perm1[slot] = slot;
+        slot = slot + 1;
+    }
+    while (true) {
+        while (level != 1) {
+            count[level - 1] = level;
+            level = level - 1;
+        }
+        slot = 0;
+        while (slot < ELEMENTS) {
+            perm[slot] = perm1[slot];
+            slot = slot + 1;
+        }
+        int flips = 0;
+        int first = perm[0];
+        while (first != 0) {
+            int low = 0;
+            int high = first;
+            while (low < high) {
+                int held = perm[low];
+                perm[low] = perm[high];
+                perm[high] = held;
+                low = low + 1;
+                high = high - 1;
+            }
+            flips = flips + 1;
+            first = perm[0];
+        }
+        if (flips > max_flips) {
+            max_flips = flips;
+        }
+        if (perm_count % 2 == 0) {
+            checksum = checksum + flips;
+        } else {
+            checksum = checksum - flips;
+        }
+        while (true) {
+            if (level == ELEMENTS) {
+                out[0] = checksum;
+                out[1] = max_flips;
+                return;
+            }
+            int perm0 = perm1[0];
+            slot = 0;
+            while (slot < level) {
+                perm1[slot] = perm1[slot + 1];
+                slot = slot + 1;
+            }
+            perm1[level] = perm0;
+            count[level] = count[level] - 1;
+            if (count[level] > 0) {
+                break;
+            }
+            level = level + 1;
+        }
+        perm_count = perm_count + 1;
+    }
+}
+
+Array<int> result = [0; 2];
+int total = 0;
+int round = 0;
+while (round < 3) {
+    fannkuch(result);
+    total = total + result[0];
+    round = round + 1;
+}
+print(total);
+print(result[1]);

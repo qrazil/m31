@@ -185,6 +185,21 @@ void *__tsan_get_current_fiber(void);
 #define RT_STACK_SIZE  ((size_t)1024 * 1024)           /* 1 MiB per stack, if LANG_STACK_SIZE is unset */
 #define RT_SLAB_STACKS 1024                           /* stacks per slab */
 
+/* The guard zone: the bottom RT_STACK_GUARD bytes of every green-thread
+ * stack, which no probe lets m31 code reach. The scheduler sets a running
+ * thread's rt_stack_limit (rt.h) to base + RT_STACK_GUARD, not to base, so a
+ * probe that passes promises at least this much room below the probing
+ * frame. That room is what unprobed code runs in: every runtime helper an
+ * m31 function calls (rt_trap and the probe's own slow path among them),
+ * and the probe leaves src/middle/probe.rs lets skip the probe entirely.
+ * The invariant, stated in rt.h beside rt_stack_check, is
+ *     leaf frame bound + runtime helper margin < RT_STACK_GUARD.
+ * Stacks are contiguous in a slab with no guard page between them, so
+ * without this zone a helper called right above the limit would write into
+ * the neighbouring stack. A LANG_STACK_SIZE at or below this size leaves no
+ * usable stack: the first probe traps "stack overflow". */
+#define RT_STACK_GUARD ((size_t)32 * 1024)
+
 /* The resolved stack size for this process: `LANG_STACK_SIZE` if it names a
  * valid positive integer of bytes, RT_STACK_SIZE otherwise -- read and
  * cached ONCE, via `pthread_once` (the same idiom rt.c's own

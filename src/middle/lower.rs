@@ -26,6 +26,8 @@ mod decl;
 mod expr;
 mod hold;
 mod lambda;
+mod mathbuiltin;
+pub use mathbuiltin::is_math_builtin;
 mod native;
 mod privacy;
 mod refcount;
@@ -878,9 +880,14 @@ fn value_enums(p: &Program, forced: &BTreeSet<String>) -> HashMap<String, u32> {
             }
         }
     }
+    //
+    // JF3 is work in progress and unverified: this tier is off unless
+    // `M31C_REF_VALUE_ENUMS` is set in the compiler's environment, so the
+    // default build lowers every reference-carrying enum as before.
+    let ref_tier = std::env::var_os("M31C_REF_VALUE_ENUMS").is_some();
     let mut refs = vec![false; p.types.len()];
     for (i, t) in p.types.iter().enumerate() {
-        if ok[i] || !t.is_enum || forced.contains(&t.name) || stored.contains(&i) {
+        if !ref_tier || ok[i] || !t.is_enum || forced.contains(&t.name) || stored.contains(&i) {
             continue;
         }
         let fine = t.variants.iter().all(|v| {

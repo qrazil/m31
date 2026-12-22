@@ -1,0 +1,81 @@
+// `s.index_of(sub, from: i)`, reference §6.5: the byte offset of the first
+// `sub` starting at or after `i`, or None. Every offset is in bytes, so a
+// multibyte character moves the answers exactly as it moves `size()`.
+//
+// Expected output from Python 3, on the UTF-8 bytes: for every `from` on a
+// character boundary, s.encode().find(sub.encode(), from), with -1 printed
+// as `-`. Then every occurrence found by resuming past each hit, which is
+// how a program walks a text.
+
+str answer(str s, str sub, int from) {
+    match (s.index_of(sub, from: from)) {
+        case Some(int at): {
+            return at.to_str();
+        }
+        case None: {
+            return "-";
+        }
+    }
+}
+
+// Every boundary offset from 0 to the end inclusive.
+void sweep(str s, str sub) {
+    List<str> parts = [];
+    for (int from in 0 .. s.size() + 1) {
+        if (from == s.size() || s.byte_at(from) & 192 != 128) {
+            parts.push(answer(s, sub, from));
+        }
+    }
+    print(parts.join(" "));
+}
+
+// Every non-overlapping occurrence, left to right.
+void every(str s, str sub) {
+    List<str> hits = [];
+    int from = 0;
+    bool more = true;
+    while (more) {
+        match (s.index_of(sub, from: from)) {
+            case Some(int at): {
+                hits.push(at.to_str());
+                from = at + sub.size();
+            }
+            case None: {
+                more = false;
+            }
+        }
+    }
+    print(hits.join(" "));
+}
+
+sweep("abcabcabc", "abc");
+sweep("abcabcabc", "c");
+sweep("abcabcabc", "");
+sweep("abcabcabc", "x");
+sweep("abcabcabc", "abcabcabcd");
+sweep("aaaa", "aa");
+sweep("", "");
+sweep("", "a");
+sweep("héllo wörld", "l");
+sweep("héllo wörld", "ö");
+sweep("héllo wörld", "é");
+sweep("日本語の日本", "日本");
+sweep("日本語の日本", "");
+sweep("a😀b😀c", "😀");
+sweep("a😀b😀c", "c");
+sweep("x\ny\nz\n", "\n");
+every("one,two,,three,", ",");
+every("aaaa", "aa");
+every("日本語の日本", "日本");
+every("a😀b😀c😀", "😀");
+every("no match here", "zz");
+// Without `from:` it is the search it always was.
+print(answer("abcabc", "c", 0));
+match ("abcabc".index_of("c")) {
+    case Some(int at): {
+        print(at);
+    }
+    case None: {
+        print("-");
+    }
+}

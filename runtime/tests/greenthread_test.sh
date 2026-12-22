@@ -138,14 +138,20 @@ fi
 # found and fixed (rt_stack_limit's own comment in rt.h has the account).
 LANGC="./target/debug/$LANG_BIN"
 if [ -x "$LANGC" ]; then
-    printf 'int f() { return 1; }\n' >"$WORK/probe_fn.$LANG_EXT"
+    # `g` is a probe leaf (src/middle/probe.rs: calls nothing, cannot park,
+    # small frame) and must have no probe; `f` calls `g` and must keep it.
+    printf 'int g() { return 1; }\nint f() { return g() + 1; }\nprint(f());\n' \
+        >"$WORK/probe_fn.$LANG_EXT"
     if "$LANGC" -emit-c "$WORK/probe_fn.$LANG_EXT" --out "$WORK/probe_fn.c" 2>"$WORK/m31c.err"; then
-        if grep -qF 'rt_stack_check();' \
-                "$WORK/probe_fn.c"; then
-            note "emit_c.rs probe text" "ok (exact text found in emitted C)"
+        # The body of one emitted function: from its definition line (the
+        # one ending in `{`) to the closing `}` in column 0.
+        body_of() { awk -v fn="$1" '$0 ~ fn"\\(" && /\{$/ { on = 1 } on { print } on && /^}/ { exit }' "$WORK/probe_fn.c"; }
+        if body_of '____f' | grep -qF 'rt_stack_check();' \
+                && ! body_of '____g' | grep -qF 'rt_stack_check'; then
+            note "emit_c.rs probe text" "ok (probe in the caller, none in the leaf)"
         else
             note "emit_c.rs probe text" FAILED
-            echo "    expected probe text not found verbatim in emitted C"
+            echo "    expected rt_stack_check(); in f and no probe in the leaf g"
             fail=1
         fi
         # And it must still build warning-free, exactly like every other

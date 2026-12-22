@@ -11,6 +11,7 @@
  * | `upper`, `lower`, `fold` | full case mapping, and a key for caseless comparison |
  * | `graphemes`, `grapheme_count` | UAX #29: what a reader counts as one character |
  * | `width` | how many terminal columns text takes |
+ * | `pad`, `Align`, `wrap` | lay text out in terminal columns: pad to a width, wrap to one |
  * | `nfc`, `nfd` | canonical normalisation, so `"é"` and `"e\u{301}"` can be compared |
  *
  * Three counts, each named for what it counts: `s.size()` is bytes,
@@ -91,8 +92,16 @@ pub const str VERSION = "16.0.0";
  * well as in bytes: `unicode.upper("straße")` is `"STRASSE"`. Not
  * locale-sensitive; see the module header. */
 pub str upper(str text) {
+    str ascii = ascii_case(text, true);
+    if (ascii.size() > 0 || text.size() == 0) {
+        return ascii;
+    }
     List<int> out = [];
     for (int code_point in text.chars()) {
+        if (code_point < 128) {
+            out.push(ascii_upper(code_point));
+            continue;
+        }
         int special_index = key_index(SPECIAL_UPPER_FROM, code_point);
         if (special_index >= 0) {
             append_slice(out, SPECIAL_UPPER_TO, SPECIAL_UPPER_AT[special_index], SPECIAL_UPPER_AT[special_index + 1]);
@@ -109,12 +118,18 @@ pub str upper(str text) {
  * is the one context-dependent rule this module implements (see the header);
  * `unicode.lower("ΟΔΟΣ")` is `"οδος"`. */
 pub str lower(str text) {
+    str ascii = ascii_case(text, false);
+    if (ascii.size() > 0 || text.size() == 0) {
+        return ascii;
+    }
     List<int> cps = text.chars();
     List<int> out = [];
     int code_point_count = cps.size();
     for (int i in 0 .. code_point_count) {
         int code_point = cps[i];
-        if (code_point == CAPITAL_SIGMA && is_final_sigma(cps, i)) {
+        if (code_point < 128) {
+            out.push(ascii_lower(code_point));
+        } else if (code_point == CAPITAL_SIGMA && is_final_sigma(cps, i)) {
             out.push(FINAL_SIGMA);
         } else {
             int special_index = key_index(SPECIAL_LOWER_FROM, code_point);
@@ -138,8 +153,16 @@ pub str lower(str text) {
  * key. Folding does not normalise, so `"é"` and `"e\u{301}"` still differ;
  * that is `fold(nfc(s))`, in that order, and neither is a collation. */
 pub str fold(str text) {
+    str ascii = ascii_case(text, false);
+    if (ascii.size() > 0 || text.size() == 0) {
+        return ascii;
+    }
     List<int> out = [];
     for (int code_point in text.chars()) {
+        if (code_point < 128) {
+            out.push(ascii_lower(code_point));
+            continue;
+        }
         int special_index = key_index(FOLD_FULL_FROM, code_point);
         if (special_index >= 0) {
             append_slice(out, FOLD_FULL_TO, FOLD_FULL_AT[special_index], FOLD_FULL_AT[special_index + 1]);
@@ -151,6 +174,80 @@ pub str fold(str text) {
 }
 
 // --- the lookups -------------------------------------------------------------
+/*
+ * ASCII first. In all three tables an ASCII letter maps to the other ASCII
+ * case and nothing else in ASCII maps at all: no special (one-to-many)
+ * mapping has an ASCII key, and the only rule with context, the final
+ * sigma, is not ASCII. So ASCII text is mapped a byte at a time
+ * (`ascii_case`), and an ASCII code point inside other text skips both
+ * binary searches (`ascii_lower`, `ascii_upper`). The tables answer the
+ * same for every one of the 128; corpus/modules/stdlib-unicode-ascii checks
+ * both paths against CPython. */
+
+/** `text` with its ASCII letters in upper (or lower) case, if every byte of
+ * it is ASCII; otherwise "", and the caller takes the full path. An empty
+ * `text` answers "" as well, which is its mapping.
+ *
+ * One pass over a `bytes` copy, with an inline load and store a byte and no
+ * branch on the letter: bit 7 of `x + 63` is set from `A` (65) up and bit 7
+ * of `x + 37` from `[` (91) up, so the two together pick out `A` to `Z`,
+ * and shifted down to bit 5 they flip the case (`a` is `A` + 32). `31` and
+ * `5` do the same for `a` (97) to `z` (122). Mixed-case text mispredicts a
+ * branch per letter, which is why this beats `s.to_lower()` on it. A byte
+ * of 128 or more only marks the text as not ASCII, checked every 16 bytes,
+ * so text that is not ASCII gives up near its first such byte. */
+str ascii_case(str text, bool is_upper) {
+    int from = 63;
+    int past = 37;
+    if (is_upper) {
+        from = 31;
+        past = 5;
+    }
+    bytes octets = text.to_bytes();
+    int byte_count = octets.size();
+    int seen = 0;
+    int index = 0;
+    while (index < byte_count) {
+        int stop = index + 16;
+        if (stop > byte_count) {
+            stop = byte_count;
+        }
+        for (int position in index .. stop) {
+            int x = octets[position];
+            seen = seen | x;
+            octets[position] = x ^ ((x + from) & ~(x + past) & 128) >> 2;
+        }
+        if (seen >= 128) {
+            return "";
+        }
+        index = stop;
+    }
+    // ASCII, and so valid UTF-8.
+    match (octets.utf8()) {
+        case Some(str mapped): {
+            return mapped;
+        }
+        case None: {
+            trap("unicode: unreachable: ASCII bytes are not UTF-8");
+        }
+    }
+}
+
+/// `code_point`, below 128, in lower case: `A` to `Z` move, nothing else does.
+int ascii_lower(int code_point) {
+    if (code_point >= 'A' && code_point <= 'Z') {
+        return code_point + 32;
+    }
+    return code_point;
+}
+
+/// `code_point`, below 128, in upper case.
+int ascii_upper(int code_point) {
+    if (code_point >= 'a' && code_point <= 'z') {
+        return code_point - 32;
+    }
+    return code_point;
+}
 
 /** What to add to `code_point` to map it, or 0 if this table leaves it alone.
  *
@@ -507,7 +604,26 @@ const int HANGUL_COUNT = 11172;
  * this text", and a program that cares whether its text has control characters
  * asks that separately. */
 
-/// The width of `text` in terminal columns.
+/** The width of `text` in terminal columns, counted per grapheme cluster.
+ *
+ *     unicode.width("abc")                 == 3
+ *     unicode.width("\u{6f22}\u{5b57}")    == 4
+ *     unicode.width("e\u{301}")            == 1
+ *     unicode.width("\u{1f44d}\u{1f3fd}")  == 2
+ *
+ * Each cluster is measured once, by its base character: East Asian Wide or
+ * Fullwidth is 2; a cluster carrying U+FE0F (the emoji presentation
+ * selector) is 2; a pair of regional indicators -- a flag -- is 2; a base
+ * that is a combining mark, a format character or a control is 0; anything
+ * else is 1. A control character is 0, not an error.
+ *
+ * No standard says what a terminal draws, and these are the rules the common
+ * terminals agree on. Known gaps, not closed in this release: an emoji skin
+ * tone after a base that is not an emoji (`"a\u{1f3fd}"`) is one cluster of
+ * width 1 where a terminal may draw three; a bare U+FE0F makes any cluster 2,
+ * even after a character with no emoji form; and a lone regional indicator,
+ * half a flag, is 1 where most terminals draw 2. `pad` and `wrap` inherit
+ * all three. */
 pub int width(str text) {
     List<int> starts = cluster_starts(text);
     int total = 0;
@@ -562,6 +678,195 @@ const int EMOJI_PRESENTATION = 65039;
 /// U+1F1E6 and U+1F1FF, the letters a flag is spelled with.
 const int REGIONAL_INDICATOR_FIRST = 127462;
 const int REGIONAL_INDICATOR_LAST = 127487;
+
+// --- layout in columns ----------------------------------------------------------
+/*
+ * Padding and wrapping by `width`, so a table or a paragraph lines up in a
+ * terminal whatever script its text is in. `text.pad_left` and
+ * `text.pad_right` count code points and stay; these count cells.
+ *
+ * Both inherit `width`'s known gaps, which are `width`'s to close and are not
+ * worked around here: an emoji skin tone after a base that is not an emoji
+ * (`"a\u{1f3fd}"`) is one cluster of width 1 where a terminal may draw three;
+ * a bare U+FE0F makes any cluster 2, even after a character with no emoji
+ * form; and a lone regional indicator, half a flag, is 1 where most terminals
+ * draw 2. */
+
+/** Where `pad` puts the TEXT within the columns -- as CPython's `<`, `>` and
+ * `^` say, and the opposite of `text.pad_left`, whose name says where the
+ * FILL goes. */
+pub enum Align {
+    /// Text first, fill after it: a column of names.
+    Left;
+    /// Fill first, text after it: a column of numbers.
+    Right;
+    /// Fill on both sides; an odd cell goes on the right.
+    Center;
+}
+
+/** `text` with `fill` added until it is `columns` terminal cells wide, placed
+ * as `align` says.
+ *
+ *     unicode.pad("ab", 5, unicode.Align.Left)                == "ab   "
+ *     unicode.pad("42", 5, unicode.Align.Right, fill: "0")    == "00042"
+ *     unicode.pad("ab", 5, unicode.Align.Center)              == " ab  "
+ *     unicode.pad("\u{6f22}\u{5b57}", 6, unicode.Align.Left)  == "\u{6f22}\u{5b57}  "
+ *
+ * Width is `width`'s: cells per grapheme cluster, so an ideograph is two and
+ * a combining mark none. `align` has no default, because no direction is the
+ * obvious one; `fill` is a space unless named.
+ *
+ * **Never truncates**, as `text.pad_left`: text already `columns` wide or
+ * wider comes back unchanged. `Center` puts the odd cell on the right, which
+ * is CPython's `format(s, "^5")` (`str.center` puts it on the left).
+ *
+ * **Caller's bugs trap**: a negative `columns`, and a `fill` that is not
+ * exactly one grapheme cluster one cell wide -- `""`, `"ab"`, or an ideograph,
+ * which could not reach an odd width. */
+pub str pad(str text, int columns, Align align, str fill = " ") {
+    if (columns < 0) {
+        trap("unicode.pad(): columns may not be negative, not " + columns.to_str());
+    }
+    if (grapheme_count(fill) != 1 || width(fill) != 1) {
+        trap("unicode.pad(): fill must be one character one column wide, not \"" + fill + "\"");
+    }
+    int have = width(text);
+    if (have >= columns) {
+        return text;
+    }
+    int missing = columns - have;
+    match (align) {
+        case Left: {
+            return text + fill.repeat(missing);
+        }
+        case Right: {
+            return fill.repeat(missing) + text;
+        }
+        case Center: {
+            int before = missing / 2;
+            return fill.repeat(before) + text + fill.repeat(missing - before);
+        }
+    }
+}
+
+/** The lines of `text` filled to at most `columns` terminal cells each.
+ *
+ *     unicode.wrap("the quick brown fox", 10)   == ["the quick", "brown fox"]
+ *     unicode.wrap("abcdefgh", 3)               == ["abc", "def", "gh"]
+ *     unicode.wrap("   ", 10)                   == []
+ *
+ * Words are the runs between `str.trim`'s six whitespace bytes, newlines
+ * included -- paragraphs are the caller's, through `text.lines` -- and a line
+ * is words joined by one space, filled greedily. A word wider than `columns`
+ * is broken at grapheme cluster boundaries: its first piece fills what is
+ * left of the current line, and the rest go on lines of their own. A two-cell
+ * cluster is never split, so with `columns` 1 it stands alone on a line one
+ * cell too wide; that is the only line that can be.
+ *
+ * This is CPython's `textwrap.wrap(" ".join(s.split()), columns)` with
+ * `break_on_hyphens=False`, counting cells instead of code points, with one
+ * difference: where a long word is due to start a line but only its space
+ * fits, `textwrap` leaves the line ending in that space, and this does not.
+ *
+ * `columns` below 1 traps, as CPython raises: no line can be that narrow.
+ * To print the result, `unicode.wrap(s, n).join("\n")`. */
+pub List<str> wrap(str text, int columns) {
+    if (columns < 1) {
+        trap("unicode.wrap(): columns must be at least 1, not " + columns.to_str());
+    }
+    List<str> out = [];
+    List<str> line = [];
+    int used = 0;
+    for (str word in words(text)) {
+        int word_width = width(word);
+        if (line.size() == 0 && word_width <= columns) {
+            line.push(word);
+            used = word_width;
+        } else if (line.size() > 0 && used + 1 + word_width <= columns) {
+            line.push(word);
+            used = used + 1 + word_width;
+        } else if (word_width <= columns) {
+            out.push(line.join(" "));
+            line = [word];
+            used = word_width;
+        } else {
+            /* Too wide for any line: cut it into clusters and deal them out,
+             * the first piece into the room left on this line. */
+            List<str> clusters = graphemes(word);
+            int next = 0;
+            if (line.size() > 0) {
+                int end = fitting(clusters, next, columns - used - 1);
+                if (end > next) {
+                    line.push(clusters.slice(next, end).join(""));
+                    next = end;
+                }
+                out.push(line.join(" "));
+            }
+            line = [];
+            used = 0;
+            while (next < clusters.size()) {
+                int end = fitting(clusters, next, columns);
+                if (end == next) {
+                    end = next + 1;
+                }
+                str piece = clusters.slice(next, end).join("");
+                if (end < clusters.size()) {
+                    out.push(piece);
+                } else {
+                    line = [piece];
+                    used = width(piece);
+                }
+                next = end;
+            }
+        }
+    }
+    if (line.size() > 0) {
+        out.push(line.join(" "));
+    }
+    return out;
+}
+
+/* The index after the last of `clusters[start..]` that fit in `room` cells
+ * together; `start` itself when not even the first one does. */
+int fitting(List<str> clusters, int start, int room) {
+    int index = start;
+    int total = 0;
+    while (index < clusters.size()) {
+        total = total + cluster_width(clusters[index]);
+        if (total > room) {
+            return index;
+        }
+        index = index + 1;
+    }
+    return index;
+}
+
+/* The runs of non-space in `text`. The space is `str.trim`'s six bytes, as in
+ * `text.split_whitespace`, written out rather than imported so this module
+ * stays free of imports. */
+List<str> words(str text) {
+    List<str> out = [];
+    int byte_count = text.size();
+    int index = 0;
+    while (index < byte_count) {
+        while (index < byte_count && is_blank(text.byte_at(index))) {
+            index = index + 1;
+        }
+        int from = index;
+        while (index < byte_count && !is_blank(text.byte_at(index))) {
+            index = index + 1;
+        }
+        if (index > from) {
+            out.push(text.substr(from, index));
+        }
+    }
+    return out;
+}
+
+/// Space, tab, newline, carriage return, form feed, vertical tab.
+bool is_blank(int octet) {
+    return octet == 32 || octet == 9 || octet == 10 || octet == 13 || octet == 12 || octet == 11;
+}
 
 // --- normalisation ---------------------------------------------------------------
 /*

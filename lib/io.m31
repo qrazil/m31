@@ -8,8 +8,10 @@
  *   io.write_bytes(path, b)    -> Result<int, Error>    replace the contents with octets
  *   io.append(path, s)         -> Result<int, Error>    add text at the end
  *   io.eprint(s)               -> void                  a line to standard error
+ *   io.from_errno(n)           -> Error                 the `Error` for a Linux errno
  *
  *   io.open(path, mode:, perm:)  -> Result<File, Error>
+ *   io.Mode                    Read | Write | Append    how `open` opens the file
  *   io.stdin(), io.stdout(), io.stderr()  -> File       descriptors 0, 1 and 2
  *   f.read(n)                  -> Result<bytes, Error>  1..n bytes; empty only at the end
  *   f.read_all()               -> Result<bytes, Error>  everything to the end
@@ -33,6 +35,12 @@
  *   b.write_some(b)            -> Result<int, Error>    as a File's
  *   b.size()                   -> int                   bytes written and not yet read
  *   b.peek()                   -> bytes                 those bytes, without consuming
+ *
+ *   io.put(s)                  -> void                  text to standard output, no newline
+ *   io.writer(target, capacity:)  -> Writer             a buffer in front of any Stream
+ *   w.write(b), w.put(s)       -> Result<int, Error>    buffered; flushed when full
+ *   w.flush()                  -> Result<bool, Error>   everything buffered to the target
+ *   w.close()                  -> Result<bool, Error>   flush; the target stays open
  *
  * **A failed read loses nothing; a failed write loses where you were.**
  * Those are the two halves of one rule, and they are not symmetric because
@@ -160,6 +168,8 @@ pub str Error.to_str() {
  * so the same way through the interface as directly: by trapping. Oro
  * draws it the same way (its reference §5.13): one protocol, and a write to
  * a reader is an error at the call, not a type that lacks the method.
+ * `io.Writer` is not the write half of `Stream` either: it is a buffer in
+ * front of any `Stream`, and `Stream` stays one interface.
  *
  * `read_all` and `read_until` are in here rather than written once over
  * `read` because each type has a better way: a `File` asks the file system
@@ -221,8 +231,10 @@ pub enum Mode {
  *
  * Reads are buffered, 64 KiB at a time. Writes are not: `write` has handed
  * everything to the kernel when it returns, so there is no `flush` to
- * forget -- Oro's rule. A write to standard output or standard error first
- * flushes what `print` has buffered, so the two land in program order.
+ * forget -- Oro's rule. Buffering writes is an opt-in: `io.writer(f)` puts
+ * an `io.Writer` in front of the file, and that has the `flush`. A write to
+ * standard output or standard error first flushes what `print` has
+ * buffered, so the two land in program order.
  *
  * **A `File` closes itself when its last reference goes** -- at the end of
  * a scope, on a `return` or a `?` that leaves it, when it is reassigned --
@@ -1246,4 +1258,211 @@ pub Result<Option<str>, Error> read_line_of(Stream stream, int limit) {
             return Result<Option<str>, Error>.Err(Error.InvalidUtf8);
         }
     }
+}
+
+// --- buffered writing --------------------------------------------------------
+/** Write `text` to standard output with no newline after it: `print`
+ * without the line ending.
+ *
+ * What `print` has buffered is flushed first, so `print("a"); io.put("b");
+ * print("c")` is `a`, a newline, `bc` and a newline, in that order -- the
+ * same rule `eprint` follows. A failure to write to standard output has
+ * nobody to report to, as for `print`, so it is not reported; a program
+ * that must know writes through `io.stdout()`, whose `write` returns a
+ * `Result`.
+ *
+ * Each call is one `write(2)`. A program that prints many small pieces
+ * puts a `Writer` in front of standard output instead -- `io.writer(
+ * io.stdout())` -- and pays one system call per 64 KiB. */
+pub void put(str text) {
+    __out_flush();
+    Result<int, Error> wrote = write_all_str(1, text);
+}
+
+/** A buffer in front of a `Stream`: small writes collect in memory and
+ * reach the target `capacity` bytes or so at a time, in one `write` each.
+ *
+ * A `File` does not buffer its writes and never will -- `f.write` has
+ * handed everything to the kernel when it returns, and it has no `flush`.
+ * This is the opt-in for a program that writes many small pieces: a
+ * report, a CSV, a log, lines to standard output. It is not the write
+ * half of `Stream` (that stays one interface): it sits in front of any
+ * stream, a `File`, a `Buffer`, a `net.Conn` or a type of the program's own.
+ *
+ * **Buffered bytes are not output yet.** `flush()` hands them to the
+ * target. When the target is standard output or error, a `File.write`
+ * first flushes what `print` has buffered, so the output is in the order
+ * of the `print` calls and this Writer's *flushes* -- not of its
+ * `write`s: `w.put("a"); print("b"); w.flush()` prints `b`, a newline,
+ * then `a`. Flush before a `print` when the two must interleave.
+ *
+ * **A failed flush is sticky**, `Stream`'s rule one level up: an unknown
+ * prefix of the buffer reached the target, so this Writer's place is
+ * lost. The buffer is dropped, and every later `write`, `put`, `flush` and
+ * `close` returns the same `Err` without touching the target.
+ *
+ * `close()` flushes and marks the Writer closed. It does **not** close the
+ * target: the Writer did not open it, and `io.writer(io.stdout())` must
+ * not close descriptor 1. A `write`, `put` or `flush` after `close` traps.
+ *
+ * **A Writer let go while open flushes itself**, silently, as a `File`
+ * closes itself: its destructor has nobody to give an error to, so a
+ * program that needs to know calls `close()` and looks. As for every
+ * destructor, nothing runs for a Writer still alive when the program
+ * ends by `os.exit` or a trap (reference §4.4): close it first. Closing
+ * the target while bytes are still buffered is a bug the destructor's
+ * flush then traps on, as any write to a closed file does.
+ *
+ * Every field is private: a `Writer` is made by `writer`. */
+pub type Writer {
+    Stream target;
+    int capacity;
+    /* Written and not yet handed to `target`, never more than `capacity`. */
+    bytes pending = [];
+    bool is_live = true;
+    /* The error of the flush that failed, once one has: then every call
+     * answers it again and nothing reaches the target. */
+    bool has_failed = false;
+    Error failure = Error.Other(0);
+}
+
+/** Buffer `data`, returning its size.
+ *
+ * When `data` does not fit in what is left of the buffer, the buffer is
+ * flushed first; `data` of `capacity` bytes or more then goes straight to
+ * the target rather than through the buffer. `Err` is a failed flush or
+ * a failed direct write: an unknown amount reached the target, and the
+ * Writer is done (see `Writer`). */
+pub Result<int, Error> Writer.write(bytes data) {
+    return accept(data);
+}
+
+/// `write(text.to_bytes())`: the text's UTF-8 bytes; their count.
+pub Result<int, Error> Writer.put(str text) {
+    /* Short text that `accept` would only append goes into the buffer a
+     * byte at a time: two runtime calls a byte cost less than the
+     * `to_bytes` copy (an allocation and a free) up to about this size.
+     * Everything else takes the copy and `accept`: a closed or failed
+     * Writer, text that needs a flush first (more than what is left), and
+     * text of `capacity` bytes or more, which goes straight to the target. */
+    int byte_count = text.size();
+    if (byte_count <= 16 && is_live && !has_failed && byte_count <= capacity - pending.size() && byte_count < capacity) {
+        for (int index in 0 .. byte_count) {
+            pending.push(text.byte_at(index));
+        }
+        return Result<int, Error>.Ok(byte_count);
+    }
+    return accept(text.to_bytes());
+}
+
+/* What `write` and `put` share. A separate name because a bare `write(..)`
+ * inside a method also names `io.write(path, data)`, which the language
+ * refuses as ambiguous (`Buffer.write_some` says the same). */
+Result<int, Error> Writer.accept(bytes data) {
+    check_writable();
+    if (has_failed) {
+        return Result<int, Error>.Err(failure);
+    }
+    // Subtracting, so a huge `data` cannot overflow the comparison.
+    if (data.size() > capacity - pending.size()) {
+        bool was_flushed = flush_pending()?;
+    }
+    if (data.size() >= capacity) {
+        match (target.write(data)) {
+            case Ok(int written_count): {
+                return Result<int, Error>.Ok(data.size());
+            }
+            case Err(Error error): {
+                fail(error);
+                return Result<int, Error>.Err(error);
+            }
+        }
+    }
+    pending.extend(data);
+    return Result<int, Error>.Ok(data.size());
+}
+
+/** Hand every buffered byte to the target. `Ok(true)` once it has; the
+ * sticky `Err` if this or an earlier flush failed. */
+pub Result<bool, Error> Writer.flush() {
+    check_writable();
+    return flush_pending();
+}
+
+/** Flush, then mark the Writer closed, returning the flush's result. The
+ * target is left open. Closing twice is `Ok(true)`. */
+pub Result<bool, Error> Writer.close() {
+    return finish();
+}
+
+/* What `close()` and the destructor share. A separate name because a bare
+ * `close()` inside a method also names the channel builtin, which the
+ * language refuses as ambiguous (`File.release` is the same). */
+Result<bool, Error> Writer.finish() {
+    if (!is_live) {
+        return Result<bool, Error>.Ok(true);
+    }
+    Result<bool, Error> flushed = flush_pending();
+    is_live = false;
+    return flushed;
+}
+
+/* The pending bytes to the target, as one `write`. The buffer is handed
+ * over rather than cleared and reused, because a `Stream` of the
+ * program's own may keep the `bytes` it is given. */
+Result<bool, Error> Writer.flush_pending() {
+    if (has_failed) {
+        return Result<bool, Error>.Err(failure);
+    }
+    if (pending.size() == 0) {
+        return Result<bool, Error>.Ok(true);
+    }
+    bytes out = pending;
+    bytes none = [];
+    pending = none;
+    match (target.write(out)) {
+        case Ok(int written_count): {
+            return Result<bool, Error>.Ok(true);
+        }
+        case Err(Error error): {
+            fail(error);
+            return Result<bool, Error>.Err(error);
+        }
+    }
+}
+
+// Make `error` the answer to every later call, and drop what was buffered.
+void Writer.fail(Error error) {
+    has_failed = true;
+    failure = error;
+    bytes none = [];
+    pending = none;
+}
+
+/* Writing through a closed Writer is a bug in the program, not a failure of
+ * the target: it traps, as a write on a closed `File` does. */
+void Writer.check_writable() {
+    if (!is_live) {
+        trap("write on a closed Writer");
+    }
+}
+
+/* The destructor: flush what `close()` was not called to flush. Its error is
+ * discarded because a destructor has nobody to hand one to. */
+void Writer.drop() {
+    Result<bool, Error> ignored = finish();
+}
+
+/** A `Writer` in front of `target`, holding up to `capacity` bytes before
+ * it writes them on. The default, 64 KiB, is the size a `File` reads in.
+ * A `capacity` below 1 traps.
+ *
+ * Not to be confused with `io.write(path, s)`, which replaces a file's
+ * contents in one call; this makes the buffer that many small writes go
+ * through. */
+pub Writer writer(Stream target, int capacity = 65536) {
+    if (capacity < 1) {
+        trap("writer(capacity: " + capacity.to_str() + "): the capacity must be at least 1");
+    }
+    return Writer(target, capacity);
 }

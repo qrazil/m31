@@ -1,0 +1,110 @@
+import io;
+import math;
+import text;
+import text.unicode;
+
+/*
+ * End to end: a word-frequency tool, the kind of program `tr | sort | uniq -c`
+ * is usually asked for. It reads standard input line by line, folds case,
+ * turns punctuation into spaces, counts words, and writes a summary and the
+ * most frequent words through one buffered `io.Writer`.
+ *
+ * Written from `m31c -doc` output for io, math, text and text.unicode alone
+ * (milestone M9). oracle.py is the same program in CPython:
+ *
+ *     python3 -I oracle.py < main.in | diff - main.out
+ */
+
+/** A word and how often it was seen. `cmp` orders by count, highest first;
+ * the list is sorted by word before it is sorted by this, and `sort` is
+ * stable, so words with the same count stay in byte order. */
+type Entry {
+    str word;
+    int count;
+}
+
+int Entry.cmp(Entry other) {
+    if (count > other.count) {
+        return -1;
+    }
+    if (count < other.count) {
+        return 1;
+    }
+    return 0;
+}
+
+// The bytes that separate words besides whitespace.
+const List<str> PUNCTUATION = [".", ",", ";", ":", "!", "?", "\"", "(", ")", "-"];
+
+// The words of one line: case folded for counting, punctuation dropped.
+List<str> words_of(str line) {
+    str cleaned = unicode.lower(line);
+    for (str mark in PUNCTUATION) {
+        cleaned = text.replace(cleaned, mark, " ");
+    }
+    return text.split_whitespace(cleaned);
+}
+
+Result<bool, io.Error> run(io.File input, io.Writer out, int top) {
+    Map<str, int> counts = {};
+    int line_count = 0;
+    int blank_count = 0;
+    int word_count = 0;
+    int widest = 0;
+    bool is_done = false;
+    while (!is_done) {
+        Option<str> next = io.read_line_of(input, 65536)?;
+        match (next) {
+            case Some(str line): {
+                line_count = line_count + 1;
+                if (line.trim() == "") {
+                    blank_count = blank_count + 1;
+                }
+                widest = math.max(widest, unicode.width(line));
+                for (str word in words_of(line)) {
+                    word_count = word_count + 1;
+                    counts.set(word, counts.get(word).or(0) + 1);
+                }
+            }
+            case None: {
+                is_done = true;
+            }
+        }
+    }
+    List<str> words = counts.keys();
+    words.sort();
+    List<Entry> entries = [];
+    int once = 0;
+    for (str word in words) {
+        int count = counts.get(word).or(0);
+        entries.push(Entry(word, count));
+        if (count == 1) {
+            once = once + 1;
+        }
+    }
+    entries.sort();
+    out.put("lines: " + line_count.to_str() + " (blank: " + blank_count.to_str() + ")\n")?;
+    out.put("words: " + word_count.to_str() + "\n")?;
+    out.put("distinct: " + entries.size().to_str() + " (seen once: " + once.to_str() + ")\n")?;
+    out.put("widest line: " + widest.to_str() + " cells\n")?;
+    out.put("top " + top.to_str() + ":\n")?;
+    int shown = 0;
+    for (Entry entry in entries) {
+        if (shown < top) {
+            float share = float(entry.count) * 100.0 / float(word_count);
+            out.put(text.pad_left(entry.count.to_str(), 4) + "  " + text.pad_left(share.to_fixed(1), 5) + "%  " + entry.word + "\n")?;
+            shown = shown + 1;
+        }
+    }
+    return out.flush();
+}
+
+io.Writer out = io.writer(io.stdout());
+match (run(io.stdin(), out, 12)) {
+    case Ok(bool closed_ok): {
+        Result<bool, io.Error> closed = out.close();
+    }
+    case Err(io.Error error): {
+        io.eprint("wordfreq: " + error.to_str());
+    }
+}

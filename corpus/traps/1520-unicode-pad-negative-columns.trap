@@ -1,0 +1,1 @@
+trap: unicode.pad(): columns may not be negative, not -5

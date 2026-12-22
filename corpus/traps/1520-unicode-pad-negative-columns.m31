@@ -1,0 +1,7 @@
+import text.unicode;
+
+// A negative column count is a bug in the program's arithmetic, not an
+// answer to give back: `text.pad_left` would quietly add nothing, and a table
+// would misalign with no sign of why. Like `substr` out of range, it traps.
+int columns = 4 - 9;
+print(unicode.pad("x", columns, unicode.Align.Left));

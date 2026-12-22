@@ -11,10 +11,12 @@
 #   bash tests/io/test_seek.sh
 #
 # Run from the repository root, with the compiler built (`cargo build`).
+# Skips with exit 0 when python3 is missing.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . ./runtime/arch.sh
 
+command -v python3 >/dev/null || { echo "skip io seek: python3 not found"; exit 0; }
 LANGC=./target/debug/m31c
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

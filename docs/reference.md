@@ -2280,6 +2280,7 @@ A `str` is valid UTF-8 text (§3.2a). **Sizes and offsets are in bytes**;
 | `s.substr(from, to)` | half-open byte range; **traps** if out of bounds, or if either offset is inside a character |
 | `s.contains(sub)` | substring search; an empty needle is found |
 | `s.index_of(sub)` | `Option<int>`, a byte offset — always on a character boundary |
+| `s.index_of(sub, from: i)` | the same, for the first match starting at or after byte offset `i`; searched in place, so a loop resuming at `hit + sub.size()` stays linear; an empty `sub` is found at `i`; **traps** if `i` is out of range or inside a character, as `substr` does |
 | `s.starts_with(p)`, `s.ends_with(p)` | |
 | `s.split(sep)` | `List<str>`; keeps empty fields, **traps** on an empty separator |
 | `s.trim()` | ASCII whitespace from both ends |
@@ -2335,6 +2336,7 @@ the language (`lib/__text.m31`); the rest of this table is the runtime.
 | `v.to_str()` | on `int`, `float` and `bool` (§6.6) |
 | `a.wrapping_add(b)`, `a.wrapping_sub(b)`, `a.wrapping_mul(b)` | `int`: two's-complement, modulo 2^64; never trap |
 | `f.to_bits()` | `float` → `int`: the IEEE-754 bit pattern |
+| `f.to_fixed(places)` | `float` → `str` with exactly `places` digits after the point, correctly rounded from the exact binary value, ties to even: CPython's `format(f, f'.{places}f')`, so `2.675.to_fixed(2)` is `2.67`. Never an exponent; no point when `places` is 0; `nan`, `inf`, `-inf`; a negative sign survives rounding to zero. **Traps** if `places < 0`. Written in the language (`lib/__floatfmt.m31`); on an `int`, convert first: `float(n).to_fixed(2)` |
 | `float.from_bits(n)` | `int` → `float`: the inverse, every pattern accepted |
 | `n.count_ones()` | `int`: the number of set bits in the 64-bit pattern; `(-1).count_ones()` is 64 |
 | `n.trailing_zeros()`, `n.leading_zeros()` | `int`: zero bits below the lowest set bit, and above the highest; **64 for 0**; never trap |
@@ -2377,7 +2379,7 @@ and `from_` make them a visible pair, the one Rust uses.
 
 | | |
 |---|---|
-| `print(x)` | `int`, `float`, `bool`, `str`, or anything with `to_str`; one argument, newline-terminated. Not `bytes` (§3.10) |
+| `print(x)` | `int`, `float`, `bool`, `str`, or anything with `to_str`; one argument, newline-terminated. Not `bytes` (§3.10). Text with no newline is `io.put(s)`, and buffered output an `io.Writer` (`lib/io.m31`) |
 | `concat(a, b)` | joins two `str` |
 | `clone(x)` | a **shallow** copy; not of a type with a destructor (§4.4) |
 | `int(x)`, `bool(x)`, `str(x)`, `bytes(x)` | convert a distinct value to its base |

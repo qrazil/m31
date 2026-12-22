@@ -1,0 +1,123 @@
+/* Per-call cost of lib/math.m31 functions (docs/c-parity.md, S1).
+ *
+ * Each function runs CALLS times over 1024 arguments in the range the
+ * benchmark repo's stdlib-math workload uses, and prints
+ * `<name> <ns per call> <checksum>`. main.c is the same loop over libm; the
+ * checksums of the two must agree to the printed digits, which keeps the
+ * compiler from dropping the calls and checks the arguments are the same.
+ * One untimed pass warms each loop first. */
+import math;
+import timer;
+
+const int CALLS = 2000000;
+
+List<float> unit = [];
+int state = 42;
+for (int i in 0 .. 1024) {
+    state = state * 48271 % 2147483647;
+    unit.push(float(state) / 2147483647.0);
+}
+
+void report(str name, int started, float sum) {
+    int elapsed = timer.monotonic_ns() - started;
+    print(name + " " + (float(elapsed) / float(CALLS)).to_fixed(2) + " " + sum.to_fixed(6));
+}
+
+for (int pass in 0 .. 2) {
+    int started = timer.monotonic_ns();
+    float total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.sqrt(unit[i & 1023] * 1000.0 + 0.001);
+    }
+    if (pass == 1) {
+        report("sqrt", started, total);
+    }
+    started = timer.monotonic_ns();
+    total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.floor(unit[i & 1023] * 200.0 - 100.0);
+    }
+    if (pass == 1) {
+        report("floor", started, total);
+    }
+    started = timer.monotonic_ns();
+    total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.round(unit[i & 1023] * 200.0 - 100.0);
+    }
+    if (pass == 1) {
+        report("round", started, total);
+    }
+    started = timer.monotonic_ns();
+    total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.exp(unit[i & 1023] * 10.0 - 5.0);
+    }
+    if (pass == 1) {
+        report("exp", started, total);
+    }
+    started = timer.monotonic_ns();
+    total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.log(unit[i & 1023] * 1000.0 + 0.001);
+    }
+    if (pass == 1) {
+        report("log", started, total);
+    }
+    started = timer.monotonic_ns();
+    total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.pow(1.0 + unit[i & 1023] * 9.0, unit[(i + 7) & 1023] * 6.0 - 3.0);
+    }
+    if (pass == 1) {
+        report("pow", started, total);
+    }
+    started = timer.monotonic_ns();
+    total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.sin(unit[i & 1023] * 2.8 - 1.4);
+    }
+    if (pass == 1) {
+        report("sin", started, total);
+    }
+    started = timer.monotonic_ns();
+    total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.cos(unit[i & 1023] * 10.0 - 5.0);
+    }
+    if (pass == 1) {
+        report("cos", started, total);
+    }
+    started = timer.monotonic_ns();
+    total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.tan(unit[i & 1023] * 2.8 - 1.4);
+    }
+    if (pass == 1) {
+        report("tan", started, total);
+    }
+    started = timer.monotonic_ns();
+    total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.hypot(unit[i & 1023] * 2.8 - 1.4, unit[(i + 7) & 1023] * 10.0 - 5.0);
+    }
+    if (pass == 1) {
+        report("hypot", started, total);
+    }
+    started = timer.monotonic_ns();
+    total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.atan2(unit[(i + 7) & 1023] * 10.0 - 5.0, unit[i & 1023] * 2.8 - 1.4);
+    }
+    if (pass == 1) {
+        report("atan2", started, total);
+    }
+    started = timer.monotonic_ns();
+    total = 0.0;
+    for (int i in 0 .. CALLS) {
+        total = total + math.cbrt(unit[i & 1023] * 10.0 - 5.0);
+    }
+    if (pass == 1) {
+        report("cbrt", started, total);
+    }
+}

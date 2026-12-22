@@ -1,0 +1,5 @@
+import text.unicode;
+
+// One character, but two cells wide: an ideograph cannot fill an odd number
+// of columns, so it is refused whatever the count asked for.
+print(unicode.pad("x", 5, unicode.Align.Center, fill: "\u{6f22}"));

@@ -1,0 +1,31 @@
+err empty
+ok 2
+ok 4
+ok 6
+ok 8
+err bad code -15 at 5
+ok 12
+err truncated at 7
+ok 16
+ok 18
+err bad code -30 at 10
+ok 22
+ok 24
+ok 26
+err truncated at 14
+err bad code -45 at 15
+-943
+ok 8
+err bad code -15 at 5
+err truncated at 7
+err empty
+true
+true
+bad code -30 at 10
+err bad code -30 at 10
+err truncated at 21
+err bad code -75 at 25
+ok 8
+hi
+err truncated at 35
+ok 12

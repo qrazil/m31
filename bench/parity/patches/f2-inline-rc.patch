@@ -1,0 +1,253 @@
+diff --git a/README.md b/README.md
+index fd840a3..eb8d554 100644
+--- a/README.md
++++ b/README.md
+@@ -535,9 +535,16 @@ literal object, and it warns with `-Wfree-nonheap-object`. The `RC_IMMORTAL`
+ guard makes that path unreachable at runtime, but the compiler cannot prove
+ it. `gates.sh` enforces both. Full reasoning in `docs/ir-v0.md` §7.1.
+ 
+-**Refcount operations stay IR-level.** No backend may inline `rc_inc`/`rc_dec`
+-by hand. That is what keeps atomic-vs-non-atomic a lowering switch instead of
+-a rewrite when concurrency lands.
++Since the C-parity work (docs/c-parity.md, F2) the retain/release fast path
++-- the immortal test and the count update -- is `static inline` in
++`runtime/rt.h`; the path that can free (`rc_dec_last`) stays out of line in
++`rt.c`. The rule `gates.sh` enforces is that **the free path** never enters
++the emitted code's translation unit.
++
++**Refcount operations stay IR-level.** No backend may open-code `rc_inc`/`rc_dec`
++by hand: emitted code calls them by name, and only `runtime/rt.h` defines what
++they do. That is what keeps atomic-vs-non-atomic a lowering switch -- one
++header -- instead of a rewrite when concurrency lands.
+ 
+ ## Provisional
+ 
+diff --git a/docs/ir-v0.md b/docs/ir-v0.md
+index 714bf94..60c5291 100644
+--- a/docs/ir-v0.md
++++ b/docs/ir-v0.md
+@@ -380,6 +380,20 @@ instead. Moving the runtime into its own translation unit hides the static
+ objects from that analysis and is clean under `-O0` and `-O2` with
+ `-Wall -Wextra`.
+ 
++**What may be inline, then, is everything that cannot free.** Since
++2026-12-15 (the C-parity work, docs/c-parity.md, fix F2) `rc_inc` and the
++FAST path of `rc_dec` are `static inline` in `rt.h`: the immortal test and
++the count update, nothing else. When the count is about to reach zero the
++inline `rc_dec` calls `rc_dec_last`, out of line in `rt.c`, and only that
++function -- and the release queue, drop functions and `free()` behind it --
++can free. The emitted code's TU therefore still never contains a path from a
++static literal to `free()`, and the warning stays gone: gates.sh "runtime
++stays separate TU" compiles a TU holding a static literal that it retains
++and releases through `rt.h`, under gcc and clang at -O0/-O2/-O3, with and
++without heap watch, and fails on any warning; it also fails if
++`rc_dec_last` or `rc_release` gets a body in `rt.h`. The rule is no longer
++"rc_inc/rc_dec are out of line" but "**the free path is out of line**".
++
+ `-flto` reintroduces the warning, so LTO is deliberately not used. If LTO
+ ever becomes worth having, the alternative is to **drop immortality and
+ heap-allocate literals once at startup**, so no static `Obj` exists at all —
+@@ -389,21 +403,34 @@ entirely.
+ ```c
+ /* rt.h — included by emitted code */
+ #define RC_IMMORTAL (-1)
+-typedef struct Obj { long rc; int64_t len; const char *data; } Obj;
+-void    rc_inc(Obj *o);
+-void    rc_dec(Obj *o);
+-int64_t rt_len(Obj *o);
+-void    rt_print(int64_t v);
++typedef struct Obj { long rc; const TypeInfo *ty; } Obj;
++void rc_dec_last(Obj *o);                  /* rt.c: may free */
++static inline void rc_inc(Obj *o) {
++    if (o->rc == RC_IMMORTAL) return;
++    o->rc++;
++}
++static inline void rc_dec(Obj *o) {
++    long rc = o->rc;
++    if (rc == RC_IMMORTAL) return;
++    if ((rc & RC_COUNT) > 1) { o->rc = rc - 1; return; }
++    rc_dec_last(o);                        /* last reference: out of line */
++}
+ 
+ /* rt.c — its own translation unit */
+-void rc_dec(Obj *o) {
++void rc_dec_last(Obj *o) {
+     if (o->rc == RC_IMMORTAL) return;
+-    RC_ASSERT(o->rc > 0, "decrement below zero");
+-    if (--o->rc == 0) { RC_TRACK_FREE(); free(o); }
++    RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
++    if ((--o->rc & RC_COUNT) == 0) { /* drop, RC_TRACK_FREE(), free */ }
+ }
+ ```
+ 
+-`alloc` calls `RC_TRACK_ALLOC()`; `rc_dec` calls `RC_TRACK_FREE()` on the
++The sketch leaves out the flags (`RC_FROZEN`, `RC_BUSY`, ...) and the
++release queue; `runtime/rt.h` and `runtime/rt.c` have them.
++
++The before/after timings of the inline fast path are in the F2 commit
++and in docs/c-parity.md.
++
++`alloc` calls `RC_TRACK_ALLOC()`; `rc_dec_last` calls `RC_TRACK_FREE()` on the
+ transition to zero. Under `-DRC_DEBUG` the two must balance at exit, which is
+ oracle layer 4.
+ 
+diff --git a/gates.sh b/gates.sh
+index 3447a44..81f991e 100755
+--- a/gates.sh
++++ b/gates.sh
+@@ -76,7 +76,11 @@ run "no unsafe" bash -c '
+     fi'
+ 
+ # The runtime must stay a separate translation unit and must not be built with
+-# LTO -- docs/ir-v0.md §7.1. Both would reintroduce -Wfree-nonheap-object.
++# LTO -- docs/ir-v0.md §7.1. Either would reintroduce -Wfree-nonheap-object.
++# The retain/release FAST PATH is inline in rt.h (the immortal test and the
++# count update); everything that can free -- rc_dec_last and what it calls --
++# stays out of line in rt.c, so no translation unit that holds a static
++# literal object ever sees a free() it could be passed to.
+ run "runtime stays separate TU" bash -c '
+     # Only run.sh, and only real code: this check kept matching prose about
+     # itself -- first this script own source, then run.sh comment explaining
+@@ -85,10 +89,41 @@ run "runtime stays separate TU" bash -c '
+         echo "LTO must not be enabled: it reintroduces -Wfree-nonheap-object"
+         exit 1
+     fi
+-    if grep -qE "^static inline (void )?rc_(inc|dec)" runtime/rt.h; then
+-        echo "rc_inc/rc_dec must stay out-of-line in rt.c, not inline in rt.h"
++    # The free path must stay in rt.c: rc_dec_last defined there, and
++    # neither it nor rc_release given a body (or an inline) in rt.h.
++    if ! grep -qE "^void rc_dec_last\(Obj \*o\) \{" runtime/rt.c; then
++        echo "rc_dec_last (the release path) must be defined out of line in rt.c"
+         exit 1
+-    fi'
++    fi
++    if grep -nE "(inline[^;]*|^[a-z].*)\b(rc_dec_last|rc_release)\([^;]*\)[[:space:]]*\{" runtime/rt.h; then
++        echo "the release path (rc_dec_last/rc_release) must stay out of line in rt.c, not in rt.h"
++        exit 1
++    fi
++    # And the reason for the rule, checked directly: a translation unit with
++    # a static literal object that retains and releases it through rt.h
++    # compiles without a warning under both compilers.
++    w=$(mktemp -d)
++    trap "rm -rf $w" EXIT
++    cat > "$w/lit.c" <<"PROBE"
++#include "rt.h"
++static Str lit = { { RC_IMMORTAL, &rt_str_type }, 5, "hello" };
++void probe_take(Obj *o);
++void probe(void) {
++    rc_inc(&lit.hdr);
++    probe_take(&lit.hdr);
++    rc_dec(&lit.hdr);
++    rc_dec(&lit.hdr);
++}
++PROBE
++    for cc in gcc clang; do
++        command -v "$cc" >/dev/null || continue
++        for opt in -O0 -O2 -O3; do
++            for hw in "" -DRT_HEAPWATCH; do
++                out=$("$cc" "$opt" $hw -Wall -Wextra -DRC_DEBUG -I runtime -c "$w/lit.c" -o /dev/null 2>&1)
++                if [ -n "$out" ]; then echo "$cc $opt $hw (static literal through rt.h):"; echo "$out"; exit 1; fi
++            done
++        done
++    done'
+ 
+ # Heap watch costs nothing in a build without it (docs/heap-watch-design.md,
+ # "Builds"): no symbol of it in the runtime, and no call to it in a program's
+diff --git a/runtime/rt.c b/runtime/rt.c
+index 31a4722..43ac857 100644
+--- a/runtime/rt.c
++++ b/runtime/rt.c
+@@ -121,11 +121,17 @@ static inline bool hw_watching(void) {
+ #define HW_ONLY(...)
+ #endif
+ 
+-void rc_inc(Obj *o) {
+-    RT_COUNT(rc_inc);
+-    if (o->rc == RC_IMMORTAL) return;
+-    o->rc++;
++/* rc_inc and rc_dec are static inline in rt.h; this file keeps only what
++ * can free (rc_dec_last, below) and, in a counting build, the counters. */
++#ifdef RT_COUNT_OPS
++void rt_count_rc(bool dec) {
++    if (dec) {
++        RT_COUNT(rc_dec);
++    } else {
++        RT_COUNT(rc_inc);
++    }
+ }
++#endif
+ 
+ /* --- releasing a graph, without recursing ------------------------------
+  *
+@@ -262,8 +268,12 @@ __attribute__((cold)) static _Noreturn void rt_busy_gone_trap(long rc) {
+             "`hash` or `eq` dropped the very map being looked in");
+ }
+ 
+-void rc_dec(Obj *o) {
+-    RT_COUNT(rc_dec);
++/* rt.h's rc_dec found at most one reference left: the slow path, out of
++ * line so no inline caller sees the free() (docs/ir-v0.md §7.1). It is
++ * written as the whole release, not just the zero case -- it re-reads the
++ * word and tests the count again -- so it stays correct whatever the inline
++ * test is. Not counted: rc_dec already counted the call. */
++void rc_dec_last(Obj *o) {
+     if (o->rc == RC_IMMORTAL) return;
+     RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
+     /* The flags and heap watch's fields sit above the count (rt.h), so the
+diff --git a/runtime/rt.h b/runtime/rt.h
+index 31a7b22..722ba77 100644
+--- a/runtime/rt.h
++++ b/runtime/rt.h
+@@ -296,8 +296,50 @@ typedef struct {
+     const char *data;
+ } Str;
+ 
+-void rc_inc(Obj *o);
+-void rc_dec(Obj *o);
++/* Retain and release (docs/ir-v0.md §7.1). The fast path is inline, here:
++ * the immortal test and the count update, nothing else. Everything that can
++ * free -- the last reference going, the drop function, the release queue,
++ * the busy trap, the RC_DEBUG underflow assert -- is rc_dec_last, out of
++ * line in rt.c. That split is load-bearing: an inline path that reaches
++ * free() lets gcc see a free of a static literal object and warn
++ * -Wfree-nonheap-object (gates.sh "runtime stays separate TU" checks it).
++ *
++ * Emitted code still says rc_inc/rc_dec and nothing else, so whether they
++ * are atomic stays a choice made here, not in any backend.
++ *
++ * rc_dec's test is on the count bits alone (RC_COUNT masks off the flags and
++ * heap watch's fields): more than one reference, decrement in place and
++ * return; one (or, in a buggy program, none), hand the object to rt.c, which
++ * re-reads the word, asserts and releases. An immortal object has every bit
++ * set, so it is tested for first.
++ *
++ * -DRT_COUNT_OPS counts every call, the immortal early return included
++ * (runtime/rc_debug.h), through one out-of-line call: the counters live in
++ * rt.c, and the counted build is never timed. */
++void rc_dec_last(Obj *o);
++#ifdef RT_COUNT_OPS
++void rt_count_rc(bool dec);
++#define RT_COUNT_RC(dec) rt_count_rc(dec)
++#else
++#define RT_COUNT_RC(dec) ((void)0)
++#endif
++
++static inline void rc_inc(Obj *o) {
++    RT_COUNT_RC(false);
++    if (o->rc == RC_IMMORTAL) return;
++    o->rc++;
++}
++
++static inline void rc_dec(Obj *o) {
++    RT_COUNT_RC(true);
++    long rc = o->rc;
++    if (rc == RC_IMMORTAL) return;
++    if (__builtin_expect((rc & RC_COUNT) > 1, 1)) {
++        o->rc = rc - 1;
++        return;
++    }
++    rc_dec_last(o);
++}
+ 
+ /* The queue `rc_dec` releases a graph with, saved across a destructor's body
+  * (runtime/rt.c, "a destructor's body is top-level code"). Emitted code

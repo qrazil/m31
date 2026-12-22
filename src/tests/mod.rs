@@ -48,6 +48,7 @@ mod interfaces;
 mod lambdas;
 mod lexer;
 mod loops;
+mod math_builtins;
 mod methods;
 mod native;
 mod parser;

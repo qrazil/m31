@@ -6,6 +6,7 @@ pub mod ir;
 pub mod loops;
 pub mod lower;
 pub mod mono;
+pub mod probe;
 pub mod promote;
 pub mod prove;
 pub mod unswitch;

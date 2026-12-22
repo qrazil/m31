@@ -661,6 +661,9 @@ Result<Frag, CompileError> Parser.parse_class() {
 }
 
 // --- the compiled regex -------------------------------------------------------
+/** A compiled pattern, from `compile`. Its fields are private: it is asked
+ * questions with `is_match`, `find`, `find_all` and `group_count`, and it can
+ * be kept and reused for any number of subjects. */
 pub type Regex {
     List<Inst> prog;
     List<ClassDef> classes;
@@ -887,14 +890,23 @@ Option<List<int>> run(Regex compiled, List<int> chars, int from) {
 }
 
 // --- results --------------------------------------------------------------------
+/// One matched span of the subject: the whole match or a capturing group.
 pub type Group {
+    /// Where the span starts, as a code point offset into `s.chars()`.
     pub int start;
+    /// Where the span ends (exclusive), as a code point offset into `s.chars()`.
     pub int end;
+    /// The matched text: `str.from_chars(s.chars().slice(start, end))`.
     pub str text;
 }
 
+/// A successful match, from `find` or `find_all`.
 pub type Match {
+    /// The whole match.
     pub Group whole;
+    /** The capturing groups, 1-indexed: `groups[k]` is `(...)` number k, or
+     * None if that group took no part in the match. `groups[0]` is unused and
+     * always None. */
     pub List<Option<Group>> groups;
 }
 

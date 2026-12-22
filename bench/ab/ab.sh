@@ -2,7 +2,7 @@
 # bench/ab/ab.sh OUTDIR A_ROOT B_ROOT RUNS [PROGRAM...]: program-wide A/B.
 #
 # Each program is built twice, by each root's release m31c and runtime, the
-# way that root's build.sh builds a program (cc -O2 plus the root's
+# way that root's build.sh builds a program (cc -O2 -ffp-contract=off plus the root's
 # code-placement flags from its runtime/arch.sh; none for a root older than
 # rt_place_cflags). The two outputs must match (scan prints a timing, so it
 # is not compared). Then RUNS interleaved timed runs on core $AB_CORE
@@ -35,7 +35,7 @@ build() { # build ROOT NAME SRC SIDE
     RT_PLACE_CFLAGS=
     . runtime/arch.sh
     # shellcheck disable=SC2086 # flag lists, one word each
-    gcc -O2 $RT_PLACE_CFLAGS ${XCFLAGS:-} -pthread -I runtime -o "$OUT/$n.$side" "$OUT/$n.$side.c" \
+    gcc -O2 -ffp-contract=off $RT_PLACE_CFLAGS ${XCFLAGS:-} -pthread -I runtime -o "$OUT/$n.$side" "$OUT/$n.$side.c" \
       runtime/rt.c runtime/scheduler.c "$RT_REACTOR_C" "$RT_CTX_ASM"
   )
 }

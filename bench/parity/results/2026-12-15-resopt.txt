@@ -1,0 +1,28 @@
+# date: 2026-12-15T10:18:59-06:00
+# derived: bench/parity/report.sh --resopt (ns/op = median CPU s / ops; allocs/op = __rt_alloc / ops); inputs named below
+m31 against the primary C twin, from `bench/parity/results/2026-12-15-baseline.txt` + `bench/parity/results/2026-12-15-baseline-101209.txt`; allocations and refcount calls per
+operation from `bench/parity/results/2026-12-15-census-counters.txt` (all of the program's calls over the loop's operations, so
+setup adds a little). ns/op is the median CPU time over the operations.
+
+| workload | ops | m31 ns/op | C ns/op | m31/C | allocs/op | rc_inc/op | rc_dec/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| resopt_opt_int | 200000000 | 8.03 | 6.66 | 1.21x | 0.00 | 0.00 | 0.00 |
+| resopt_res16 | 300000000 | 3.68 | 1.82 | 2.02x | 0.00 | 0.00 | 0.00 |
+| resopt_res32 | 200000000 | 9.85 | 3.00 | 3.28x | 0.00 | 0.00 | 0.00 |
+| resopt_opt_str | 160000000 | 32.20 | 3.17 | 10.15x | 0.88 | 0.88 | 1.88 |
+
+C layouts and inlining, each `c_variants` line timed as its own twin against the same m31
+program in one run (`bench/parity/results/2026-12-15-cvariants.txt`). For resopt_res32 the nested32 -> merged24 change is
+the upper bound for F4 (tag merge); flat16 needs narrower ints and is a bound only.
+
+| variant | C ns/op | m31 ns/op (same run) | m31/C | C vs primary |
+|---|---:|---:|---:|---:|
+| resopt_opt_int.inline0 | 6.39 | 7.69 | 1.20x | +0.0% |
+| resopt_opt_int.inline1 | 3.90 | 7.88 | 2.02x | -39.0% |
+| resopt_opt_str.inline0 | 3.09 | 31.31 | 10.13x | +0.0% |
+| resopt_opt_str.inline1 | 2.29 | 31.56 | 13.80x | -26.0% |
+| resopt_res16.inline0 | 1.95 | 3.83 | 1.96x | +0.0% |
+| resopt_res16.inline1 | 1.65 | 3.88 | 2.35x | -15.4% |
+| resopt_res32.flat16 | 2.18 | 9.74 | 4.48x | -27.2% |
+| resopt_res32.merged24 | 2.28 | 9.77 | 4.29x | -23.8% |
+| resopt_res32.nested32 | 2.99 | 9.68 | 3.24x | +0.0% |

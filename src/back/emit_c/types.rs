@@ -53,7 +53,7 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
     // destructor, and before the TypeInfos, whose vtables name methods.
     if !m.types.is_empty() {
         for f in &m.funcs {
-            writeln!(o, "{};", signature(f)).unwrap();
+            writeln!(o, "{}", prototype(f)).unwrap();
         }
         o.push('\n');
     }

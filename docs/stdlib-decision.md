@@ -110,10 +110,10 @@ same call. One rule for all of them.
 
 | Module | Holds |
 |---|---|
-| `io` | read and write a whole file, read a line from stdin, write to stderr. Errors are `io.Error`, its own enum. |
-| `math` | `abs`, `min`, `max`, `pow`, `sqrt`, `floor`, `ceil`, `round`. Float-heavy, and mostly one-liners over C. |
+| `io` | read and write a whole file, read a line from stdin, write to stderr; since 0.15.0 text to stdout without a newline (`io.put`) and an opt-in buffered `io.Writer`. Errors are `io.Error`, its own enum. |
+| `math` | `abs`, `min`, `max`, `pow`, `sqrt`, `floor`, `ceil`, `round`, and since 0.15.0 trigonometry, logarithms, `hypot`, `fmod`, `gcd`/`lcm`, `clamp` and `int_pow` (docs/stdlib-roundout-decision.md §3). Written entirely in the language -- no libm, no `prim`, no C -- with every float function's accuracy measured against mpmath by `tests/math/test_ulp.sh`. `sqrt`, `trunc`, `floor`, `ceil`, `round`, `fabs`, `copysign` and `fma` (added with them) are also compiled to the CPU instruction, with their m31 bodies as the specification checked bit for bit against it (docs/stdlib-seam.md §5). |
 | `sort` | sorting a `List` by a comparison the caller supplies: `Order<T>`, `by`, `max`, `min`, `search`. Shipped; sorting by the element type's OWN `cmp` is built in and needs none — see below. |
-| `text` | what `str`'s built-in methods leave out: padding, `replace`, `lines`, a richer parse that says *why* it failed. |
+| `text` | what `str`'s built-in methods leave out: padding, `replace`, `lines`, a richer parse that says *why* it failed, and since 0.15.0 digit grouping (`group_digits`); padding and wrapping by terminal cells are `text.unicode`'s `pad` and `wrap`. |
 
 **`sort` by a comparison the CALLER supplies** was said here to need a
 function reference in the IR. It needed nothing of the kind: a callback's

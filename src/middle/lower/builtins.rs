@@ -16,8 +16,24 @@ impl Lowerer {
         args: &Args,
         span: Span,
     ) -> Result<Val, Diag> {
-        if !args.named.is_empty() {
-            return Err(Diag::new(span, format!("`{m}` takes no named arguments")));
+        // `index_of` alone takes one: `from:`, where the search starts. It
+        // is named because it is optional and the call without it is the
+        // common one; the same shape as `text.replace(.., count:)`.
+        let mut from = None;
+        for (name, e) in &args.named {
+            if m != "index_of" {
+                return Err(Diag::new(span, format!("`{m}` takes no named arguments")));
+            }
+            if name != "from" {
+                return Err(Diag::new(
+                    e.span(),
+                    format!("`index_of` has no argument named `{name}`; it has `from`"),
+                ));
+            }
+            if from.is_some() {
+                return Err(Diag::new(e.span(), "`from` is given twice"));
+            }
+            from = Some(e);
         }
         // How many positional arguments each takes, and of what.
         let want: &[Ty] = match m {
@@ -48,6 +64,15 @@ impl Lowerer {
                 }
                 av.push(v.val());
             }
+        }
+        // After the positional arguments, so they are evaluated in the order
+        // they are written.
+        if let Some(e) = from {
+            let v = self.lower_expr(e)?;
+            if !self.assignable(v.ty, Ty::Int) {
+                return Err(Diag::new(e.span(), self.mismatch(Ty::Int, v.ty)));
+            }
+            av.push(v.val());
         }
 
         match m {
@@ -169,11 +194,18 @@ impl Lowerer {
                         "`index_of` has no Option type to return; this is a compiler bug",
                     ));
                 };
+                // With `from:` the search starts there, in place, and the
+                // runtime checks the offset as `substr` checks its own.
+                let (func, a) = if av.len() == 2 {
+                    ("rt_str_find_from", vec![o.val(), av[0], av[1]])
+                } else {
+                    ("rt_str_find", vec![o.val(), av[0]])
+                };
                 let raw = self.new_val(IrTy::I64);
                 self.push(Inst::Call {
                     dst: Some(raw),
-                    func: "rt_str_find".to_string(),
-                    args: vec![o.val(), av[0]],
+                    func: func.to_string(),
+                    args: a,
                 });
                 let d = self.wrap_option(raw, otid, some_tag, none_tag);
                 Ok(Val::new(d, oty, true))
@@ -1613,6 +1645,32 @@ impl Lowerer {
             });
             return Ok(Val::new(d, Ty::Int, false));
         }
+        if prim == Ty::Float && m == "to_fixed" {
+            if args.pos.len() != 1 || !args.named.is_empty() {
+                return Err(Diag::new(
+                    span,
+                    "`to_fixed` takes one argument, the number of decimal places",
+                ));
+            }
+            let places = self.lower_expr(&args.pos[0])?;
+            if !self.assignable(places.ty, Ty::Int) {
+                return Err(Diag::new(
+                    args.pos[0].span(),
+                    self.mismatch(Ty::Int, places.ty),
+                ));
+            }
+            // Fixed places, correctly rounded from the exact binary value:
+            // digit work, so it is language source next to `format`.
+            let d = self.float_call("fixed", Ty::Str, vec![o.val(), places.val()], span)?;
+            return Ok(Val::new(d, Ty::Str, true));
+        }
+        if prim == Ty::Int && m == "to_fixed" {
+            return Err(Diag::new(
+                span,
+                "`int` has no method `to_fixed`; it is a float's: write \
+                 `float(n).to_fixed(places)`",
+            ));
+        }
         if m != "to_str" {
             return Err(Diag::new(
                 span,
@@ -1665,6 +1723,18 @@ impl Lowerer {
         arg: Value,
         span: Span,
     ) -> Result<Value, Diag> {
+        self.float_call(name, ret, vec![arg], span)
+    }
+
+    /// `float_text` with any arguments, all borrowed: `fixed` takes the
+    /// float and the number of places.
+    pub(super) fn float_call(
+        &mut self,
+        name: &str,
+        ret: Ty,
+        args: Vec<Value>,
+        span: Span,
+    ) -> Result<Value, Diag> {
         let fm = crate::resolve::stdlib::FLOATFMT;
         // The module converting floats cannot convert one itself: the call
         // would be to itself, and it would recurse until the stack ran out.
@@ -1686,7 +1756,7 @@ impl Lowerer {
         self.push(Inst::Call {
             dst: Some(d),
             func: key,
-            args: vec![arg],
+            args,
         });
         if self.ir_managed(self.types[d.0 as usize]) {
             self.stmt_temps.push(d);

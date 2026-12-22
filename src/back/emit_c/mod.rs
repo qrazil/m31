@@ -120,7 +120,56 @@ fn signature(f: &crate::middle::ir::Func) -> String {
     };
     // A space only where the type does not already end in `*`.
     let sep = if ret.ends_with('*') { "" } else { " " };
-    format!("{ret}{sep}{}({plist})", c_name(&f.name))
+    format!("{}{ret}{sep}{}({plist})", linkage(f), c_name(&f.name))
+}
+
+/// A function's prototype, the line `emit` writes before any definition.
+///
+/// `unused` is here and not on the definition: an attribute on an earlier
+/// declaration applies to the function, and a definition line that starts
+/// `static <type> fn_...(` is what bench/parity/emitstat.sh parses. It is
+/// needed because a static function nothing calls is a -Wunused-function
+/// warning, and the corpus compiles with -Wall as a gate: a stdlib method
+/// the program never calls is not a defect. The optimiser still drops it.
+fn prototype(f: &crate::middle::ir::Func) -> String {
+    format!("{} __attribute__((unused));", signature(f))
+}
+
+/// The storage class of an `fn_*`: `static`, except for a function that
+/// calls itself.
+///
+/// The program is one translation unit (`emit` writes all of it), and
+/// nothing outside it names an `fn_*`: C `main` below calls `fn___main` in
+/// the same file, the runtime reaches the program only through pointers
+/// (`rt_run_program`, spawn trampolines, TypeInfo vtables and drop
+/// functions), and heap watch names functions with string literals. A
+/// `prim "c"` callee is the other direction -- an `extern` declaration of
+/// a C symbol (native.rs) -- and keeps external linkage; C `main` is the
+/// only symbol the emitted C defines for the linker. With external linkage
+/// gcc must keep every out-of-line copy and prices inlining as pure code
+/// growth, so small callees -- a Result-returning `take`, a getter --
+/// stayed calls (docs/c-parity.md, fix F1, ablation knob `static-fns`):
+/// static is -68% time on resopt_res32 and -31% on resopt_res16.
+///
+/// A directly self-recursive function keeps external linkage (an empty
+/// storage class). bench/parity's fib went 7% slower as a static function
+/// (2026-12-15-ab-f1*.txt). In gcc 14 -O2 output, the extern fib is split
+/// into an entry and a `fib.part.0` body that tests its recursive calls'
+/// base case (`n < 2`) inline, so a leaf costs a compare; the static fib
+/// is plain recursion, where every leaf is a full call with its own stack
+/// probe. This is a measured exception, not a correctness rule; recheck
+/// it once leaf probes are gone (fix F3).
+fn linkage(f: &crate::middle::ir::Func) -> &'static str {
+    let calls_itself = f.blocks.iter().any(|b| {
+        b.insts
+            .iter()
+            .any(|i| matches!(i, Inst::Call { func, .. } if *func == f.name))
+    });
+    if calls_itself {
+        ""
+    } else {
+        "static "
+    }
 }
 
 /// Render bytes as a C string literal. Escapes conservatively: anything

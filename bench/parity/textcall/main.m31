@@ -1,0 +1,206 @@
+/* Per-call cost of the text and format library functions (docs/c-parity.md,
+ * S2): unicode.lower and upper, text.split_whitespace, float.to_fixed,
+ * text.group_digits, int.to_str and io.Writer.put.
+ *
+ * The inputs are the stdlib_text and stdlib_format workloads' own: lines of
+ * 8 to 15 mixed-case words and signed ints joined by spaces and tabs, floats
+ * with three decimals plus 0.0002, and ints of 1 to 10 digits. `lower` and
+ * `upper` also run over lines with Greek, German and accented letters
+ * (`*_utf8`), the path an ASCII fast path must leave as it was.
+ *
+ * Each function runs over 1024 inputs in a loop and prints
+ * `<name> <ns per call> <checksum>`. The checksum keeps the calls from being
+ * dropped and must not change between a before and an after build. One
+ * untimed pass warms each loop first. Run it with bench/parity/callbench.sh. */
+import io;
+import text;
+import text.unicode;
+import timer;
+
+type Lcg {
+    List<int> state;
+}
+
+int Lcg.next() {
+    state[0] = state[0] * 48271 % 2147483647;
+    return state[0];
+}
+
+Lcg rng = Lcg([42]);
+List<str> vocab = [];
+for (int word_index in 0 .. 1000) {
+    int size = 2 + rng.next() % 8;
+    List<int> letters = [];
+    for (int letter_index in 0 .. size) {
+        int letter = rng.next() % 52;
+        if (letter < 26) {
+            letters.push(97 + letter);
+        } else {
+            letters.push(65 + letter - 26);
+        }
+    }
+    vocab.push(str.from_chars(letters));
+}
+List<str> seps = [" ", "  ", "\t", " \t "];
+List<str> extra = ["ΟΔΟΣ", "Straße", "École", "ΣΊΣΥΦΟΣ", "naïve", "İstanbul"];
+List<str> lines = [];
+List<str> utf8_lines = [];
+for (int line_index in 0 .. 1024) {
+    int tokens = 8 + rng.next() % 8;
+    List<str> pieces = [];
+    List<str> utf8_pieces = [];
+    for (int j in 0 .. tokens) {
+        if (j > 0) {
+            str sep = seps[rng.next() % 4];
+            pieces.push(sep);
+            utf8_pieces.push(sep);
+        }
+        str word = vocab[rng.next() % 1000];
+        if (rng.next() % 5 == 0) {
+            word = (rng.next() % 2000001 - 1000000).to_str();
+        }
+        pieces.push(word);
+        if (j % 4 == 1) {
+            utf8_pieces.push(extra[rng.next() % 6]);
+        } else {
+            utf8_pieces.push(word);
+        }
+    }
+    lines.push(pieces.join(""));
+    utf8_lines.push(utf8_pieces.join(""));
+}
+List<int> powers = [1];
+for (int digit in 0 .. 10) {
+    powers.push(powers[digit] * 10);
+}
+List<float> floats = [];
+List<int> ints = [];
+List<str> int_texts = [];
+for (int index in 0 .. 1024) {
+    int thousandths = 0;
+    if (index % 2 == 0) {
+        thousandths = rng.next() % 2000000001 - 1000000000;
+    } else {
+        thousandths = rng.next() % 2001 - 1000;
+    }
+    floats.push(float(thousandths) / 1000.0 + 0.0002);
+    int number = rng.next() % powers[1 + rng.next() % 10];
+    if (rng.next() % 2 == 0) {
+        number = 0 - number;
+    }
+    ints.push(number);
+    int_texts.push(number.to_str());
+}
+
+void report(str name, int started, int calls, int sum) {
+    int elapsed = timer.monotonic_ns() - started;
+    print(name + " " + (float(elapsed) / float(calls)).to_fixed(2) + " " + sum.to_str());
+}
+
+int checksum(str answer) {
+    if (answer.size() == 0) {
+        return 0;
+    }
+    return answer.size() * 31 + answer.byte_at(answer.size() - 1);
+}
+
+const int LINE_CALLS = 200000;
+const int CALLS = 2000000;
+
+match (io.open("/dev/null", mode: io.Mode.Write)) {
+    case Ok(io.File file): {
+        io.Writer out = io.writer(file, capacity: 65536);
+        for (int pass in 0 .. 2) {
+            int started = timer.monotonic_ns();
+            int sum = 0;
+            for (int i in 0 .. LINE_CALLS) {
+                sum = sum + checksum(unicode.lower(lines[i & 1023]));
+            }
+            if (pass == 1) {
+                report("lower", started, LINE_CALLS, sum);
+            }
+            started = timer.monotonic_ns();
+            sum = 0;
+            for (int i in 0 .. LINE_CALLS) {
+                sum = sum + checksum(unicode.upper(lines[i & 1023]));
+            }
+            if (pass == 1) {
+                report("upper", started, LINE_CALLS, sum);
+            }
+            started = timer.monotonic_ns();
+            sum = 0;
+            for (int i in 0 .. LINE_CALLS) {
+                sum = sum + checksum(unicode.lower(utf8_lines[i & 1023]));
+            }
+            if (pass == 1) {
+                report("lower_utf8", started, LINE_CALLS, sum);
+            }
+            started = timer.monotonic_ns();
+            sum = 0;
+            for (int i in 0 .. LINE_CALLS) {
+                sum = sum + checksum(unicode.upper(utf8_lines[i & 1023]));
+            }
+            if (pass == 1) {
+                report("upper_utf8", started, LINE_CALLS, sum);
+            }
+            started = timer.monotonic_ns();
+            sum = 0;
+            for (int i in 0 .. LINE_CALLS) {
+                List<str> words = text.split_whitespace(lines[i & 1023]);
+                sum = sum + words.size() * 7 + checksum(words[words.size() - 1]);
+            }
+            if (pass == 1) {
+                report("split_whitespace", started, LINE_CALLS, sum);
+            }
+            started = timer.monotonic_ns();
+            sum = 0;
+            for (int i in 0 .. CALLS) {
+                sum = sum + checksum(floats[i & 1023].to_fixed(3));
+            }
+            if (pass == 1) {
+                report("to_fixed", started, CALLS, sum);
+            }
+            started = timer.monotonic_ns();
+            sum = 0;
+            for (int i in 0 .. CALLS) {
+                sum = sum + checksum(text.group_digits(int_texts[i & 1023]));
+            }
+            if (pass == 1) {
+                report("group_digits", started, CALLS, sum);
+            }
+            started = timer.monotonic_ns();
+            sum = 0;
+            for (int i in 0 .. CALLS) {
+                sum = sum + checksum(ints[i & 1023].to_str());
+            }
+            if (pass == 1) {
+                report("int_to_str", started, CALLS, sum);
+            }
+            started = timer.monotonic_ns();
+            sum = 0;
+            for (int i in 0 .. CALLS) {
+                match (out.put(int_texts[i & 1023])) {
+                    case Ok(int written): {
+                        sum = sum + written;
+                    }
+                    case Err(io.Error error): {
+                        trap("put: " + error.to_str());
+                    }
+                }
+            }
+            if (pass == 1) {
+                report("put", started, CALLS, sum);
+            }
+        }
+        match (out.flush()) {
+            case Ok(bool done): {
+            }
+            case Err(io.Error error): {
+                trap("flush: " + error.to_str());
+            }
+        }
+    }
+    case Err(io.Error error): {
+        trap("open /dev/null: " + error.to_str());
+    }
+}

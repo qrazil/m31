@@ -10,7 +10,7 @@
  * Arithmetic is the hottest thing in the language and a call per add would be
  * indefensible; the separate-TU rule exists only to hide static objects from
  * free(), and nothing inline here can reach free() -- rc_dec's release is the
- * out-of-line rc_release_last.
+ * out-of-line rc_dec_last.
  */
 #ifndef RT_H
 #define RT_H
@@ -307,34 +307,48 @@ typedef struct {
  * round"). */
 #define RT_ACCESSOR static inline __attribute__((always_inline))
 
-/* --- the refcount fast path ----------------------------------------------
+/* Retain and release (docs/ir-v0.md §7.1). The fast path is inline, here:
+ * the immortal test and the count update, nothing else. Everything that can
+ * free -- the last reference going, the drop function, the release queue,
+ * the busy trap, the RC_DEBUG underflow assert -- is rc_dec_last, out of
+ * line in rt.c. That split is load-bearing: an inline path that reaches
+ * free() lets gcc see a free of a static literal object and warn
+ * -Wfree-nonheap-object (gates.sh "runtime stays separate TU" checks it).
  *
- * rc_inc and the decrement half of rc_dec are inline, so emitted code pays a
- * load, an add and a store for a retain or a release that does not free,
- * not a call. Everything that can free -- the last reference going, a
- * channel's atomic count -- is out of line in rt.c (rc_release_last,
- * rt_chan_retain, rt_chan_release). That is the rule docs/ir-v0.md §7.1
- * keeps: `free` must stay out of line, or gcc sees it called on a static
- * literal and warns with -Wfree-nonheap-object. The decrement cannot reach
- * it here, so this header never names `free` at all. */
+ * Emitted code still says rc_inc/rc_dec and nothing else, so whether they
+ * are atomic stays a choice made here, not in any backend.
+ *
+ * rc_dec's test is on the count bits alone (RC_COUNT masks off the flags and
+ * heap watch's fields): more than one reference, decrement in place and
+ * return; one (or, in a buggy program, none), hand the object to rt.c, which
+ * re-reads the word, asserts and releases. An immortal object has every bit
+ * set, so it is tested for first.
+ *
+ * A channel is the one immortal object with a real count: its header says
+ * RC_IMMORTAL and its count is a separate atomic field of the Chan, so the
+ * immortal branch checks the type and calls rt_chan_retain/rt_chan_release
+ * (rt.c, out of line: the last release frees). They are cold: every inlined
+ * rc_inc/rc_dec carries a call to one, and without the mark gcc kept those
+ * calls in the hot code and sha1 measured 1-8% slower
+ * (bench/json/results/jf1.md, "Fix round").
+ *
+ * -DRT_COUNT_OPS counts every call, the immortal early return included
+ * (runtime/rc_debug.h), through one out-of-line call: the counters live in
+ * rt.c, and the counted build is never timed. */
 extern const TypeInfo rt_chan_type;
-/* Cold: only a channel takes these paths, and every inlined rc_inc/rc_dec
- * carries a call to one of them. Marked cold, gcc moves those calls out of
- * the hot code; without it sha1 measured 1-8% slower than before the fast
- * path was inlined (bench/json/results/jf1.md, "Fix round").
- * rc_release_last is NOT cold: freeing is common, and marking it cold
- * measured as slow as not marking anything. */
 __attribute__((cold)) void rt_chan_retain(Obj *o);
 __attribute__((cold)) void rt_chan_release(Obj *o);
-/* The count of `o` has just reached zero: release it (rt.c). */
-void rc_release_last(Obj *o);
-/* -DRC_DEBUG: a decrement found the count already at zero (rt.c). */
-_Noreturn void rc_underflow_trap(void);
+void rc_dec_last(Obj *o);
+#ifdef RT_COUNT_OPS
+void rt_count_rc(bool dec);
+#define RT_COUNT_RC(dec) rt_count_rc(dec)
+#else
+#define RT_COUNT_RC(dec) ((void)0)
+#endif
 
 static inline void rc_inc(Obj *o) {
-    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) {
-        /* Immortal: a literal, an interned value, or a channel, whose real
-         * count is a separate atomic field. */
+    RT_COUNT_RC(false);
+    if (o->rc == RC_IMMORTAL) {
         if (__builtin_expect(o->ty == &rt_chan_type, 0)) rt_chan_retain(o);
         return;
     }
@@ -342,17 +356,17 @@ static inline void rc_inc(Obj *o) {
 }
 
 static inline void rc_dec(Obj *o) {
-    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) {
+    RT_COUNT_RC(true);
+    long rc = o->rc;
+    if (rc == RC_IMMORTAL) {
         if (__builtin_expect(o->ty == &rt_chan_type, 0)) rt_chan_release(o);
         return;
     }
-#ifdef RC_DEBUG
-    if ((o->rc & RC_COUNT) <= 0) rc_underflow_trap();
-#endif
-    /* The flags and heap watch's fields sit above the count, so the count is
-     * the low bits alone: a frozen object is freed like any other when its
-     * last reference goes. */
-    if (__builtin_expect((--o->rc & RC_COUNT) == 0, 0)) rc_release_last(o);
+    if (__builtin_expect((rc & RC_COUNT) > 1, 1)) {
+        o->rc = rc - 1;
+        return;
+    }
+    rc_dec_last(o);
 }
 
 /* The queue `rc_dec` releases a graph with, saved across a destructor's body
@@ -608,9 +622,172 @@ bool    rt_str_parse_int(Obj *o, int64_t *out);
 Obj    *rt_int_to_str(int64_t n);
 Obj    *rt_bool_to_str(bool b);
 
-/* int <-> float, both explicit in the source. */
-double  rt_i2f_val(int64_t n);
-int64_t rt_f2i_checked(double x);
+/* int <-> float, both explicit in the source. Inline: lib/math.m31 converts
+ * in its inner loops, and an out-of-line call for one cvtsi2sd was most of
+ * the cost of `float(term)`. Only the trap stays out of line. */
+static inline double rt_i2f_val(int64_t n) {
+    return (double)n;
+}
+
+/* Truncates toward zero. Casting a NaN, or a value outside the integer
+ * range, is UNDEFINED in C -- so it is checked here rather than left to
+ * whatever the target happens to do. The bound is written as a double on
+ * purpose: INT64_MAX is not representable, and comparing against it after
+ * conversion would be the same undefined cast again. */
+__attribute__((cold)) _Noreturn void rt_f2i_trap(double x);
+static inline int64_t rt_f2i_checked(double x) {
+    if (__builtin_expect(!(x >= -9223372036854775808.0 && x < 9223372036854775808.0), 0)) {
+        rt_f2i_trap(x);
+    }
+    return (int64_t)x;
+}
+
+/* ---- float built-ins ----------------------------------------------------
+ *
+ * The bodies of lib/math.m31's sqrt, trunc, floor, ceil, round, fabs,
+ * copysign and fma: the compiler replaces each of those functions' bodies
+ * with one call to the helper below (src/middle/lower/mathbuiltin.rs).
+ * Every one is an exactly rounded IEEE operation, like `/`, so the answers
+ * are the same bits as the m31 code they replace, which stays in
+ * lib/math.m31 as the specification.
+ *
+ * They are CPU instructions, not libm: a `__builtin_sqrt` or `__builtin_floor`
+ * the C compiler cannot inline becomes a call to libm's `sqrt`, which no
+ * build links (clang at any level, gcc for `round` and `fma`). So:
+ *   - x86-64: sqrtsd through the SSE2 intrinsic (baseline on every x86-64);
+ *     roundsd for trunc/floor/ceil when the target has SSE4.1, otherwise a
+ *     cvttsd2si round trip, exact below 2^52; vfmadd when the target has
+ *     FMA, otherwise a runtime CPU check and the exact software fma in
+ *     rt.c.
+ *   - aarch64: fsqrt, frintz, frintm, frintp, frinta and fmadd, one
+ *     instruction each.
+ *   - fabs and copysign are bit operations, which `__builtin_fabs` and
+ *     `__builtin_copysign` always inline.
+ *   - anything else: the __builtin_* forms, which may need -lm there.
+ * Every path is exact, so all give the same bits. -ffp-contract=off does
+ * not touch any of them. */
+#if defined(__x86_64__) || defined(__amd64__)
+#include <emmintrin.h>
+#if defined(__SSE4_1__)
+#include <smmintrin.h>
+#endif
+#if defined(__FMA__)
+#include <immintrin.h>
+#endif
+#endif
+
+static inline double rt_ffabs(double x) {
+    return __builtin_fabs(x);
+}
+
+static inline double rt_fcopysign(double x, double sign) {
+    return __builtin_copysign(x, sign);
+}
+
+static inline double rt_fsqrt(double x) {
+#if defined(__x86_64__) || defined(__amd64__)
+    __m128d v = _mm_set_sd(x);
+    return _mm_cvtsd_f64(_mm_sqrt_sd(v, v));
+#elif defined(__aarch64__)
+    double r;
+    __asm__("fsqrt %d0, %d1" : "=w"(r) : "w"(x));
+    return r;
+#else
+    return __builtin_sqrt(x);
+#endif
+}
+
+static inline double rt_ftrunc(double x) {
+#if (defined(__x86_64__) || defined(__amd64__)) && defined(__SSE4_1__)
+    __m128d v = _mm_set_sd(x);
+    return _mm_cvtsd_f64(_mm_round_sd(v, v, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC));
+#elif defined(__aarch64__)
+    double r;
+    __asm__("frintz %d0, %d1" : "=w"(r) : "w"(x));
+    return r;
+#elif defined(__x86_64__) || defined(__amd64__)
+    /* At or above 2^52 every double is whole, and NaN fails the test too.
+     * Below it the int64 round trip is exact; copysign keeps -0.0 for a
+     * negative fraction, as C's trunc does. */
+    if (!(__builtin_fabs(x) < 4503599627370496.0)) return x;
+    return __builtin_copysign((double)(int64_t)x, x);
+#else
+    return __builtin_trunc(x);
+#endif
+}
+
+static inline double rt_ffloor(double x) {
+#if (defined(__x86_64__) || defined(__amd64__)) && defined(__SSE4_1__)
+    __m128d v = _mm_set_sd(x);
+    return _mm_cvtsd_f64(_mm_round_sd(v, v, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC));
+#elif defined(__aarch64__)
+    double r;
+    __asm__("frintm %d0, %d1" : "=w"(r) : "w"(x));
+    return r;
+#elif defined(__x86_64__) || defined(__amd64__)
+    double t = rt_ftrunc(x);
+    return t > x ? t - 1.0 : t;
+#else
+    return __builtin_floor(x);
+#endif
+}
+
+static inline double rt_fceil(double x) {
+#if (defined(__x86_64__) || defined(__amd64__)) && defined(__SSE4_1__)
+    __m128d v = _mm_set_sd(x);
+    return _mm_cvtsd_f64(_mm_round_sd(v, v, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC));
+#elif defined(__aarch64__)
+    double r;
+    __asm__("frintp %d0, %d1" : "=w"(r) : "w"(x));
+    return r;
+#elif defined(__x86_64__) || defined(__amd64__)
+    /* t < x only for a positive fraction, so the +1 never makes a zero and
+     * ceil(-0.5) keeps trunc's -0.0. */
+    double t = rt_ftrunc(x);
+    return t < x ? t + 1.0 : t;
+#else
+    return __builtin_ceil(x);
+#endif
+}
+
+/* Halves away from zero, C's round. x86 has no such rounding mode, so it is
+ * trunc and the exact fraction x - trunc(x) (exact below 2^52, and 0 above
+ * it), as lib/math.m31's own `round` does it. */
+static inline double rt_fround(double x) {
+#if defined(__aarch64__)
+    double r;
+    __asm__("frinta %d0, %d1" : "=w"(r) : "w"(x));
+    return r;
+#else
+    double t = rt_ftrunc(x);
+    double frac = x - t;
+    if (frac >= 0.5) return t + 1.0;
+    if (frac <= -0.5) return t - 1.0;
+    return t;
+#endif
+}
+
+/* x * y + z with one rounding. */
+double rt_fma_soft(double x, double y, double z);
+#if (defined(__x86_64__) || defined(__amd64__)) && !defined(__FMA__) && \
+    (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("fma"))) double rt_fma_hw(double x, double y, double z);
+#endif
+static inline double rt_ffma(double x, double y, double z) {
+#if (defined(__x86_64__) || defined(__amd64__)) && defined(__FMA__)
+    return _mm_cvtsd_f64(_mm_fmadd_sd(_mm_set_sd(x), _mm_set_sd(y), _mm_set_sd(z)));
+#elif defined(__aarch64__)
+    double r;
+    __asm__("fmadd %d0, %d1, %d2, %d3" : "=w"(r) : "w"(x), "w"(y), "w"(z));
+    return r;
+#elif (defined(__x86_64__) || defined(__amd64__)) && \
+    (defined(__GNUC__) || defined(__clang__))
+    if (__builtin_cpu_supports("fma")) return rt_fma_hw(x, y, z);
+    return rt_fma_soft(x, y, z);
+#else
+    return rt_fma_soft(x, y, z);
+#endif
+}
 
 /* A generic slot -- a collection's element, an enum's payload -- is a machine
  * word, and a double does not fit one by CONVERSION, only by bit pattern.
@@ -775,6 +952,7 @@ Obj    *rt_seq_slice(Obj *o, int64_t from, int64_t to);  /* the same, of a range
 Obj    *rt_str_clone(Obj *o);         /* a str copy with its own refcount */
 Obj    *rt_str_substr(Obj *o, int64_t from, int64_t to);
 int64_t rt_str_find(Obj *o, Obj *needle);
+int64_t rt_str_find_from(Obj *o, Obj *needle, int64_t from);
 bool    rt_str_starts_with(Obj *o, Obj *p);
 bool    rt_str_ends_with(Obj *o, Obj *p);
 Obj    *rt_str_trim(Obj *o);
@@ -1058,8 +1236,10 @@ void rt_check_unique(Obj *o);
  * `rt_stack_limit` holds the lowest valid address of the stack belonging to
  * whichever green thread is currently running on THIS carrier OS thread --
  * thread-local because one OS thread runs one green thread's code at a
- * time. src/back/emit_c/mod.rs (emit_func) opens every emitted function with a call
- * to `rt_stack_check()`, below.
+ * time -- plus the guard zone: the scheduler sets it to the stack's base +
+ * RT_STACK_GUARD (runtime/greenthread.h). src/back/emit_c/func.rs
+ * (emit_func) opens every emitted function with a call to
+ * `rt_stack_check()`, below, except a probe leaf (see the invariant there).
  *
  * THAT CALL MUST STAY A REAL, OUT-OF-LINE CALL -- not the inlined
  * `{ int local; if (&local < rt_stack_limit) ... }` text this probe used to
@@ -1120,8 +1300,29 @@ extern _Thread_local uintptr_t rt_stack_limit;
  * probe's own call site in emit_c.rs ever needing to change again. */
 #define RT_STACK_LIMIT_POISON (~(uintptr_t)0)
 
-/* The probe itself -- src/back/emit_c/mod.rs calls this at the top of every emitted
- * function. `__attribute__((noinline))` is load-bearing, not defensive
+/* The probe itself -- src/back/emit_c/func.rs calls this at the top of every
+ * emitted function except a probe leaf.
+ *
+ * PROBE-LEAF INVARIANT (src/middle/probe.rs):
+ *     leaf frame bound + runtime helper margin < RT_STACK_GUARD
+ * A probe leaf calls no m31 function, cannot park, and declares at most
+ * LEAF_FRAME_MAX (512) bytes of C locals; it skips this call. It is
+ * entered from a probed function, or from a runtime helper such a function
+ * or leaf called, whose passing probe promised
+ * RT_STACK_GUARD (32 KiB, greenthread.h) of room below it. The leaf's own
+ * frame (a small multiple of 512 bytes even at -O0) and every runtime helper
+ * it or any probed function calls (rt_trap, malloc, snprintf: a few KiB)
+ * must fit in that room together. Raising LEAF_FRAME_MAX, or letting a leaf
+ * call a helper with deep or unbounded stack use, needs this guard raised to
+ * match.
+ * Recursion can also run through the runtime: rt_sort_obj and the map
+ * probes call TypeInfo cmp/hash/eq, rc_dec can run a destructor. So a
+ * function the runtime enters through a pointer (vtable entry, lambda body,
+ * destructor, cmp/hash/eq, spawn target) is a probe leaf only if it reaches
+ * no runtime code at all (probe.rs, `is_pure`). Every cycle of calls then
+ * holds a probed frame, and the deepest unprobed run below a passing probe
+ * is leaf -> runtime helper -> callback leaf -> rt_trap.
+ * `__attribute__((noinline))` is load-bearing, not defensive
  * styling: see rt_stack_limit's own comment above for exactly which bug
  * re-inlining this reintroduces. `-flto` is already off project-wide, so
  * cross-TU inlining could not happen anyway; the attribute documents the

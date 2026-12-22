@@ -1,0 +1,13 @@
+import io;
+
+/* A write through an io.Writer after close() is a bug in the program, not a
+ * failure of the target: it traps, as a write on a closed io.File does
+ * (028-io-buffer-write-closed is the Buffer's). close() itself flushed, and
+ * closing twice would have been Ok(true). */
+io.Buffer memory = io.buffer();
+io.Writer writer = io.writer(memory);
+Result<int, io.Error> first = writer.put("before");
+Result<bool, io.Error> closed = writer.close();
+print(memory.size());
+Result<int, io.Error> after = writer.put("after");
+print("not reached");

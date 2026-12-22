@@ -1,0 +1,51 @@
+/* resopt_res16: Result<int, E> as a return value, with E payload-free.
+ * take() answers Ok(n & 15) for most n and one of two errors for 1 in 512;
+ * the loop matches on it, and on the error, 300000000 times, with n from a
+ * 31-bit LCG. E is one word, so the Result is 16 bytes -- {tag, payload},
+ * returned in two registers, no allocation (docs/value-enums.md). */
+
+const int CALLS = 300000000;
+
+enum Error {
+    Truncated;
+    BadCode;
+}
+
+Result<int, Error> take(int number) {
+    int low = number % 1024;
+    if (low == 1023) {
+        return Result<int, Error>.Err(Error.Truncated);
+    }
+    if (low == 511) {
+        return Result<int, Error>.Err(Error.BadCode);
+    }
+    return Result<int, Error>.Ok(number & 15);
+}
+
+int total = 0;
+int truncated = 0;
+int bad = 0;
+int state = 1;
+int index = 0;
+while (index < CALLS) {
+    state = (state * 1103515245 + 12345) & 0x7FFF_FFFF;
+    match (take(state >> 8)) {
+        case Ok(int value): {
+            total = total + value;
+        }
+        case Err(Error error): {
+            match (error) {
+                case Truncated: {
+                    truncated = truncated + 1;
+                }
+                case BadCode: {
+                    bad = bad + 1;
+                }
+            }
+        }
+    }
+    index = index + 1;
+}
+print(total);
+print(truncated);
+print(bad);

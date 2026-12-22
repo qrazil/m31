@@ -1,0 +1,57 @@
+/* hashmap: Map<int, int> insert and lookup. Each of 8 rounds builds a fresh
+ * map of 500000 pseudo-random keys (a 64-bit LCG), growing from empty, then
+ * looks up 1000000 keys: every inserted one, and as many that are almost
+ * certainly absent. Prints the hits, the misses and a sum over the values
+ * found. The map is the runtime's: open addressing, linear probing,
+ * splitmix64-mixed hash, 70% load factor, doubling. */
+
+const int KEYS = 500000;
+const int ROUNDS = 8;
+
+int next(int state) {
+    return state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+int hits = 0;
+int misses = 0;
+int sum = 0;
+int round = 0;
+while (round < ROUNDS) {
+    Map<int, int> table = {};
+    int state = round;
+    int step = 0;
+    while (step < KEYS) {
+        state = next(state);
+        table.set(state, step);
+        step = step + 1;
+    }
+    state = round;
+    step = 0;
+    while (step < KEYS) {
+        state = next(state);
+        match (table.get(state)) {
+            case Some(int value): {
+                hits = hits + 1;
+                sum = sum + value;
+            }
+            case None: {
+                misses = misses + 1;
+            }
+        }
+        match (table.get(state ^ 0x5555)) {
+            case Some(int value): {
+                hits = hits + 1;
+                sum = sum + value;
+            }
+            case None: {
+                misses = misses + 1;
+            }
+        }
+        step = step + 1;
+    }
+    sum = sum + table.size();
+    round = round + 1;
+}
+print(hits);
+print(misses);
+print(sum);

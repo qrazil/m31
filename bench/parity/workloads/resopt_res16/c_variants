@@ -1,0 +1,4 @@
+# First line is the primary twin: take() out of line, as in the m31 build.
+-DALLOW_INLINE=0
+# gcc free to inline take(): what plain C gets.
+-DALLOW_INLINE=1

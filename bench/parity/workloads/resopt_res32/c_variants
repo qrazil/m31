@@ -1,0 +1,6 @@
+# First line is the primary twin: the nested layout m31 emits today.
+-DLAYOUT=nested32
+# One merged tag space: what a nested-enum tag merge gives (F4).
+-DLAYOUT=merged24
+# Merged and narrowed to 16 bytes: an upper bound (see main.c).
+-DLAYOUT=flat16

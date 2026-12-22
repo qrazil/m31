@@ -104,6 +104,8 @@ fn mentions_text(toks: &[crate::front::lexer::Token]) -> bool {
 /// type `float` spelt somewhere -- a declaration, a parameter, a field, a
 /// binding in a `match`, a conversion, `float.from_bits` -- or came out of
 /// `parse_float`. There is no type inference that could produce one silently.
+/// `to_fixed` is counted as well, though its float receiver already implies
+/// one of the others: the method's name alone says the module is wanted.
 /// So a program none of whose files contains one of those tokens has no float
 /// to print and no string to parse as one. A wrong answer here in the
 /// conservative direction costs compile time; in the other it would be a
@@ -113,7 +115,7 @@ fn mentions_float(toks: &[crate::front::lexer::Token]) -> bool {
     use crate::front::lexer::Tok;
     toks.iter().any(|t| match &t.tok {
         Tok::KwFloat | Tok::Float(_) => true,
-        Tok::Ident(n) => n == "parse_float",
+        Tok::Ident(n) => n == "parse_float" || n == "to_fixed",
         _ => false,
     })
 }
@@ -785,6 +787,17 @@ mod tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, text).unwrap();
         p.to_string_lossy().into_owned()
+    }
+
+    fn floaty(src: &str) -> bool {
+        mentions_float(&Lexer::new(src).tokenize().unwrap())
+    }
+
+    #[test]
+    fn to_fixed_asks_for_the_float_module() {
+        assert!(floaty("str s = x.to_fixed(2);"));
+        assert!(floaty("bool b = s.parse_float().is_some();"));
+        assert!(!floaty("int n = s.size();"));
     }
 
     const HEADER: &str = "name test\nversion 0.1.0\n";

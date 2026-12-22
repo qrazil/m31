@@ -1,0 +1,43 @@
+/* Driver for the to_fixed sweep (tests/text/test_fixed_sweep.sh).
+ *
+ * Reads `BITS PLACES` per line from stdin, BITS the IEEE-754 bit pattern as
+ * a signed decimal int, and prints `float.from_bits(BITS).to_fixed(PLACES)`,
+ * one line per case. Nothing is judged here: fixed_oracle.py compares every
+ * line with CPython's format(x, f'.{places}f'). */
+import io;
+
+str read_input() {
+    match (io.stdin().read_all()) {
+        case Ok(bytes data): {
+            match (data.utf8()) {
+                case Some(str text): {
+                    return text;
+                }
+                case None: {
+                    trap("input is not text");
+                }
+            }
+        }
+        case Err(_): {
+            trap("cannot read stdin");
+        }
+    }
+}
+
+int field(List<str> fields, int index) {
+    match (fields[index].parse_int()) {
+        case Some(int value): {
+            return value;
+        }
+        case None: {
+            trap("bad number: " + fields[index]);
+        }
+    }
+}
+
+for (str line in read_input().split("\n")) {
+    if (line.size() > 0) {
+        List<str> fields = line.split(" ");
+        print(float.from_bits(field(fields, 0)).to_fixed(field(fields, 1)));
+    }
+}

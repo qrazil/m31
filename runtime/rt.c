@@ -1,7 +1,7 @@
 /* Runtime implementation.
  *
  * Compiled separately from emitted code and linked. Do NOT move anything that
- * can reach free() into rt.h -- rc_dec's release (rc_release_last), a
+ * can reach free() into rt.h -- rc_dec's release (rc_dec_last), a
  * channel's (rt_chan_release) -- and do NOT build with -flto: either lets the
  * C compiler see a free() whose argument is a static string literal object,
  * and it warns -- correctly, as far as it can tell -- with
@@ -129,8 +129,18 @@ static inline bool hw_watching(void) {
  * separate ATOMIC field of the Chan (rt_chan_new). Only the immortal branch
  * of rc_inc/rc_dec looks at the type, so an ordinary object pays nothing.
  *
- * rc_inc and rc_dec themselves are inline in rt.h; what follows here is
- * everything of theirs that can free (rc_release_last, rt_chan_release). */
+ * rc_inc and rc_dec are static inline in rt.h; this file keeps only what
+ * can free (rc_dec_last below, rt_chan_release) and, in a counting build,
+ * the counters. */
+#ifdef RT_COUNT_OPS
+void rt_count_rc(bool dec) {
+    if (dec) {
+        RT_COUNT(rc_dec);
+    } else {
+        RT_COUNT(rc_inc);
+    }
+}
+#endif
 
 /* --- releasing a graph, without recursing ------------------------------
  *
@@ -205,6 +215,7 @@ static void rc_release(Obj *o) {
     }
     HW_ONLY(hw_free(o);)
     RC_TRACK_FREE();
+    RT_COUNT(free);
     free(o);
 }
 
@@ -266,17 +277,18 @@ __attribute__((cold)) static _Noreturn void rt_busy_gone_trap(long rc) {
             "`hash` or `eq` dropped the very map being looked in");
 }
 
-/* -DRC_DEBUG builds of emitted code check the count before a decrement
- * (rt.h, rc_dec) and land here, out of line, so the report goes through the
- * runtime's own output buffer as RC_ASSERT's does. */
-_Noreturn void rc_underflow_trap(void) {
-    rt_out_flush();
-    fprintf(stderr, "rc violation: decrement below zero\n");
-    abort();
-}
-
-/* The slow half of rc_dec (rt.h): the count of `o` has just reached zero. */
-void rc_release_last(Obj *o) {
+/* rt.h's rc_dec found at most one reference left: the slow path, out of
+ * line so no inline caller sees the free() (docs/ir-v0.md §7.1). It is
+ * written as the whole release, not just the zero case -- it re-reads the
+ * word and tests the count again -- so it stays correct whatever the inline
+ * test is. Not counted: rc_dec already counted the call. */
+void rc_dec_last(Obj *o) {
+    if (o->rc == RC_IMMORTAL) return;
+    RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
+    /* The flags and heap watch's fields sit above the count (rt.h), so the
+     * count is the low bits alone: a frozen object is freed like any other
+     * when its last reference goes. */
+    if ((--o->rc & RC_COUNT) != 0) return;
     /* Letting go of the last reference to a collection the runtime is in the
      * middle of sorting or probing would free the buffer under it. The
      * callback that did it -- dropping the field the receiver was read from,
@@ -453,6 +465,7 @@ Obj *rt_alloc_immortal(size_t size, const TypeInfo *ty) {
 }
 
 Obj *rt_alloc(size_t size, const TypeInfo *ty) {
+    RT_COUNT(alloc);
     /* Heap watch: this object is sampled, or epoch close is on, and it is
      * made out of line with its counting (heapwatch.c, hw_alloc_counted). */
     HW_ONLY(if (hw_countdown(size)) return hw_alloc_counted(size, ty);)
@@ -579,6 +592,45 @@ int64_t rt_str_find(Obj *o, Obj *needle) {
     if (n->len > h->len) return -1;
     for (int64_t i = 0; i + n->len <= h->len; i++) {
         if (memcmp(h->data + i, n->data, (size_t)n->len) == 0) return i;
+    }
+    return -1;
+}
+
+/* `s.index_of(sub, from: i)`: the first match starting at or after byte
+ * offset `from`, or -1. The search starts in place -- no copy of the tail --
+ * so a loop that resumes at `hit + sub.size()` stays linear in the text.
+ * `from` is an offset the program computed, so it obeys rt_str_substr's
+ * rules: out of range or inside a character traps. An empty needle is found
+ * at `from` itself, as CPython's `"hello".find("", 5) == 5`. */
+int64_t rt_str_find_from(Obj *o, Obj *needle, int64_t from) {
+    const Str *h = (const Str *)o;
+    const Str *n = (const Str *)needle;
+    if (from < 0 || from > h->len) {
+        char msg[128];
+        snprintf(msg, sizeof msg,
+                 "index_of(): from offset %" PRId64 " is out of bounds for a str of %" PRId64
+                 " bytes",
+                 from, h->len);
+        rt_trap(msg);
+    }
+    if (!on_boundary(h, from)) {
+        char msg[96];
+        snprintf(msg, sizeof msg,
+                 "index_of(): from offset %" PRId64 " is inside a character, not on a UTF-8 boundary",
+                 from);
+        rt_trap(msg);
+    }
+    if (n->len == 0) return from;
+    if (n->len > h->len - from) return -1;
+    const unsigned char first = (unsigned char)n->data[0];
+    const char *base = h->data;
+    int64_t last = h->len - n->len;
+    for (int64_t i = from; i <= last;) {
+        const char *hit = memchr(base + i, first, (size_t)(last - i + 1));
+        if (!hit) return -1;
+        i = hit - base;
+        if (memcmp(base + i, n->data, (size_t)n->len) == 0) return i;
+        i++;
     }
     return -1;
 }
@@ -973,21 +1025,149 @@ void rt_print(int64_t v) {
     rt_out_line(p, (size_t)(end - p));
 }
 
-double rt_i2f_val(int64_t n) {
-    return (double)n;
+/* rt_f2i_checked's trap (the conversion itself is inline in rt.h). */
+void rt_f2i_trap(double x) {
+    if (x != x) rt_trap("cannot convert NaN to int");
+    rt_trap("float is out of range for int");
 }
 
-/* Truncates toward zero. Casting a NaN, or a value outside the integer
- * range, is UNDEFINED in C -- so it is checked here rather than left to
- * whatever the target happens to do. The bound is written as a double on
- * purpose: INT64_MAX is not representable, and comparing against it after
- * conversion would be the same undefined cast again. */
-int64_t rt_f2i_checked(double x) {
-    if (x != x) rt_trap("cannot convert NaN to int");
-    if (!(x >= -9223372036854775808.0 && x < 9223372036854775808.0)) {
-        rt_trap("float is out of range for int");
+/* ---- fma: x * y + z rounded once -----------------------------------------
+ *
+ * rt.h's rt_ffma uses the CPU's fused multiply-add where there is one; this
+ * is the rest. rt_fma_hw is the instruction, compiled for FMA whatever the
+ * build's target, and only called after __builtin_cpu_supports("fma").
+ *
+ * rt_fma_soft is exact integer arithmetic: the 106-bit product of the two
+ * significands and z's significand are aligned in 128 bits, with every bit
+ * shifted out kept as a sticky bit, added, and rounded once to nearest-even,
+ * subnormal and overflowing results included. When the shift drops bits the
+ * larger operand is at least 2^125 and the smaller below 2^105, so the sum
+ * keeps 70 bits above the sticky bit and the rounding is exact. */
+#if (defined(__x86_64__) || defined(__amd64__)) && !defined(__FMA__) && \
+    (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("fma"))) double rt_fma_hw(double x, double y, double z) {
+    return __builtin_fma(x, y, z);
+}
+#endif
+
+static uint64_t rt_dbits(double x) {
+    uint64_t b;
+    memcpy(&b, &x, sizeof b);
+    return b;
+}
+
+static double rt_bitsd(uint64_t b) {
+    double x;
+    memcpy(&x, &b, sizeof x);
+    return x;
+}
+
+/* A finite nonzero |x| as m * 2^e, m an integer below 2^53. */
+static void rt_fsplit(double x, uint64_t *m, int *e) {
+    uint64_t b = rt_dbits(x) & 0x7FFFFFFFFFFFFFFFull;
+    int field = (int)(b >> 52);
+    *m = b & 0xFFFFFFFFFFFFFull;
+    if (field == 0) {
+        *e = -1074;
+    } else {
+        *m |= 1ull << 52;
+        *e = field - 1075;
     }
-    return (int64_t)x;
+}
+
+static int rt_msb128(unsigned __int128 v) {
+    uint64_t hi = (uint64_t)(v >> 64);
+    if (hi) return 127 - __builtin_clzll(hi);
+    return 63 - __builtin_clzll((uint64_t)v);
+}
+
+double rt_fma_soft(double x, double y, double z) {
+    double ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, az = z < 0 ? -z : z;
+    /* A NaN or infinite factor, or a zero one: x * y is exact or already
+     * special, and one addition gives what a fused one would, signed zeros
+     * too. */
+    if (!(ax <= 1.7976931348623157e308 && ay <= 1.7976931348623157e308) || x == 0 || y == 0) {
+        return x * y + z;
+    }
+    /* Finite factors and an infinite or NaN z: the exact product is
+     * finite, so z is the answer, even where x * y alone would overflow. */
+    if (!(az <= 1.7976931348623157e308)) return z;
+    /* A zero z adds nothing: the answer is the product rounded once. Not
+     * x * y + z, which would turn a product that rounds to -0 into +0. */
+    if (z == 0) return x * y;
+    int sign_p = (rt_dbits(x) ^ rt_dbits(y)) >> 63;
+    int sign_z = rt_dbits(z) >> 63;
+    uint64_t mx, my, mz;
+    int ex, ey, ez;
+    rt_fsplit(x, &mx, &ex);
+    rt_fsplit(y, &my, &ey);
+    rt_fsplit(z, &mz, &ez);
+    /* Each operand with its top bit at 125: two bits of headroom for the
+     * carry of an addition. */
+    unsigned __int128 p = (unsigned __int128)mx * my;
+    int ep = ex + ey;
+    int shift = 125 - rt_msb128(p);
+    p <<= shift;
+    ep -= shift;
+    unsigned __int128 q = mz;
+    shift = 125 - rt_msb128(q);
+    q <<= shift;
+    ez -= shift;
+    /* Big gets the larger exponent; small is aligned to it. */
+    unsigned __int128 big = p, small = q;
+    int e = ep, e_small = ez, sign_big = sign_p, sign_small = sign_z;
+    if (ez > ep || (ez == ep && q > p)) {
+        big = q; small = p; e = ez; e_small = ep; sign_big = sign_z; sign_small = sign_p;
+    }
+    int gap = e - e_small;
+    if (gap >= 128) {
+        small = 1; /* sticky only */
+    } else if (gap > 0) {
+        unsigned __int128 lost = small & (((unsigned __int128)1 << gap) - 1);
+        small = (small >> gap) | (lost != 0);
+    }
+    unsigned __int128 r;
+    int sign = sign_big;
+    if (sign_big == sign_small) {
+        r = big + small;
+    } else {
+        r = big - small;
+        if (r == 0) return 0.0; /* exact cancellation is +0 in nearest */
+    }
+    /* r * 2^e, r < 2^127. The answer's exponent, and how many bits fit. */
+    int top = rt_msb128(r);
+    int exponent = top + e;
+    if (exponent > 1023) return sign ? -__builtin_inf() : __builtin_inf();
+    int keep = 53;
+    if (exponent < -1022) keep = 53 - (-1022 - exponent);
+    int drop = top + 1 - keep;
+    uint64_t m;
+    if (keep <= 0) {
+        /* Below half the smallest subnormal unless exactly at it. */
+        /* keep == 0 is [2^-1075, 2^-1074): above the halfway point it
+         * rounds up to the smallest subnormal, at it to even (zero). */
+        int above_half = keep == 0 && (r & ~((unsigned __int128)1 << top)) != 0;
+        m = above_half ? 1 : 0;
+        drop = 0;
+    } else if (drop > 0) {
+        unsigned __int128 rest = r & (((unsigned __int128)1 << drop) - 1);
+        unsigned __int128 half = (unsigned __int128)1 << (drop - 1);
+        m = (uint64_t)(r >> drop);
+        if (rest > half || (rest == half && (m & 1))) m++;
+    } else {
+        m = (uint64_t)(r << -drop);
+    }
+    /* m * 2^(exponent - 52) for a normal answer, m * 2^-1074 for a
+     * subnormal one; a carry out of the significand lands in the exponent
+     * field, which is what it means. */
+    uint64_t bits;
+    if (keep == 53) {
+        bits = ((uint64_t)(exponent + 1022) << 52) + m;
+    } else {
+        bits = m;
+    }
+    if ((bits >> 52) >= 0x7FF) return sign ? -__builtin_inf() : __builtin_inf();
+    return rt_bitsd(bits | ((uint64_t)sign << 63));
 }
 
 void rt_print_bool(bool v) {
@@ -3167,6 +3347,7 @@ _Thread_local uintptr_t rt_stack_limit = 0;
  * real call frame deeper, which only ever makes the check more
  * conservative, never less. */
 __attribute__((noinline)) void rt_stack_check(void) {
+    RT_COUNT(stack_check);
     int local;
     if ((uintptr_t)&local < rt_stack_limit) {
         rt_stack_probe_slow();

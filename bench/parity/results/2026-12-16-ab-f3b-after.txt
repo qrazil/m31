@@ -1,0 +1,28 @@
+# m31 vs C parity -- bench/parity/run.sh
+# date: 2026-12-16T21:44:04-06:00
+# git: c2400803b2e3949c1c925de06083bab249a73687 (dirty)
+# m31c: /home/nox/homelab/repo-extractions/m31-wt/stdlib/tmp/fix-F3-1/ab/ab-f3b/target/release/m31c (ac8839f39be6)
+# cc: cc = cc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)
+# gcc: gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)
+# clang: clang version 18.1.8 (Fedora 18.1.8-2.fc40)
+# flags: -O2 -ffp-contract=off -pthread (m31: + -I runtime, runtime as separate TU: rt.c scheduler.c runtime/reactor_epoll.c runtime/ctx_switch_x86_64.S; both -lm)
+# ablate: none
+# cpu: Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz; pinned to core 11 with taskset
+# rounds: 11 (alternating ABBA, plus one untimed output check each)
+# load average at start: 1.99 1.86 1.74
+# time = median/min user+sys CPU seconds; ratio = m31_med/c_med; spread% = max IQR/median of both sides; rss MiB; NOISY when spread% > 10
+# workload          m31_med  m31_min    c_med    c_min  ratio spread% m31_rss   c_rss  load output       verdict
+bytescan             1.4824   1.4491   0.5009   0.4983  2.959     2.8    10.5     6.1  1.99 OK           GAP
+dyncall              2.6300   2.5351   0.9527   0.8971  2.761     5.8     6.4     6.1  1.75 OK           GAP
+fannkuch             0.9625   0.9600   0.6189   0.6102  1.555     1.2     6.3     6.1  2.45 OK           GAP
+fib                  1.8974   1.8567   0.5111   0.5068  3.712     2.8     6.4     6.1  2.45 OK           GAP
+hashmap              0.9605   0.9541   0.8300   0.8159  1.157     3.0    54.4    49.6  2.03 OK           GAP
+nbody                4.2959   4.2583   0.4583   0.4469  9.374     2.6     6.4     6.0  1.88 OK           GAP
+resopt_opt_int       0.8604   0.8443   1.3373   1.3150  0.643     2.5     6.4     6.1  1.85 OK           PARITY
+resopt_opt_str       4.8493   4.7331   0.5115   0.4870  9.481     5.1     6.4     6.1  3.03 OK           GAP
+resopt_res16         0.5176   0.5098   0.5585   0.5472  0.927     1.5     6.3     6.0  3.03 OK           PARITY
+resopt_res32         0.3312   0.3286   0.6054   0.5859  0.547     2.2     6.3     6.0  2.72 OK           PARITY
+sha256               2.2167   2.1970   0.8006   0.7972  2.769     1.2     7.3     6.0  2.34 OK           GAP
+spectral             2.0973   2.0495   0.4743   0.4694  4.422     2.1     6.4     6.1  2.08 OK           GAP
+trees                1.3568   1.3312   0.4370   0.4252  3.105     2.3    19.4     9.8  2.19 OK           GAP
+# load average at end: 2.19 2.02 1.84

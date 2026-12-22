@@ -1286,7 +1286,8 @@ static void carrier_dispatch(rt_carrier_t *c, rt_green_t *g) {
      * identity back to tls_carrier_tsan_fiber first. */
     __tsan_switch_to_fiber(g->stack.tsan_fiber, 0);
 #endif
-    rt_fiber_switch(&loop_ctx, &g->ctx, (uintptr_t)g->stack.base);
+    rt_fiber_switch(&loop_ctx, &g->ctx,
+                    (uintptr_t)g->stack.base + RT_STACK_GUARD);
 
     /* Released the instant this carrier is provably done directly driving
      * g's context for this dispatch episode -- before anything below could

@@ -114,7 +114,7 @@ def build_m31(root, work, variant):
     # The root's own code-placement flags (runtime/arch.sh), as its build.sh adds them.
     place = subprocess.run(["bash", "-c", '. runtime/arch.sh; echo "${RT_PLACE_CFLAGS:-}"'],
                            cwd=root, capture_output=True, text=True).stdout.split()
-    r = subprocess.run([os.environ.get("CC", "cc"), "-O2", "-pthread"] + place + VARIANTS[variant] + ["-I", rt, "-o", out, c_file,
+    r = subprocess.run([os.environ.get("CC", "cc"), "-O2", "-ffp-contract=off", "-pthread"] + place + VARIANTS[variant] + ["-I", rt, "-o", out, c_file,
                         os.path.join(rt, "rt.c"), os.path.join(rt, "scheduler.c"),
                         os.path.join(rt, "reactor_epoll.c"), os.path.join(rt, ctx)],
                        capture_output=True, text=True)

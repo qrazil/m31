@@ -1,0 +1,230 @@
+import io;
+import fs;
+import random;
+
+// `io.put` and `io.Writer`: text with no newline, ordered with `print`; and a
+// buffer in front of any `io.Stream` -- standard output, a file, an
+// `io.Buffer` and a stream of this program's own -- with flush, close, flush
+// on drop and a sticky failed flush. Files go under a directory named from
+// the random source and are removed at the end. oracle.py computes main.out.
+
+str int_result(Result<int, io.Error> r) {
+    match (r) {
+        case Ok(int n): {
+            return "Ok(" + n.to_str() + ")";
+        }
+        case Err(io.Error e): {
+            return "Err(" + e.to_str() + ")";
+        }
+    }
+}
+
+str bool_result(Result<bool, io.Error> r) {
+    match (r) {
+        case Ok(bool b): {
+            return "Ok(" + b.to_str() + ")";
+        }
+        case Err(io.Error e): {
+            return "Err(" + e.to_str() + ")";
+        }
+    }
+}
+
+// A stream that records the size of every write it is handed, and refuses
+// them all once `refusing` is set: the "read-only target" a flush fails on.
+type Probe {
+    List<int> sizes;
+    bool refusing = false;
+}
+
+Result<bytes, io.Error> Probe.read(int max_bytes) {
+    return Result<bytes, io.Error>.Err(io.Error.PermissionDenied);
+}
+
+Result<bytes, io.Error> Probe.read_all() {
+    return Result<bytes, io.Error>.Err(io.Error.PermissionDenied);
+}
+
+Result<bytes, io.Error> Probe.read_until(bytes delim, int limit) {
+    return Result<bytes, io.Error>.Err(io.Error.PermissionDenied);
+}
+
+Result<int, io.Error> Probe.write(bytes data) {
+    if (refusing) {
+        return Result<int, io.Error>.Err(io.Error.PermissionDenied);
+    }
+    sizes.push(data.size());
+    return Result<int, io.Error>.Ok(data.size());
+}
+
+Result<bool, io.Error> Probe.close() {
+    return Result<bool, io.Error>.Ok(true);
+}
+
+str file_text(str path) {
+    match (io.read(path)) {
+        case Ok(str text): {
+            return "[" + text + "]";
+        }
+        case Err(io.Error e): {
+            return "Err(" + e.to_str() + ")";
+        }
+    }
+}
+
+// --- io.put: no newline, in order with print --------------------------------
+print("print 1");
+io.put("put a ");
+io.put("put b\n");
+print("print 2");
+io.put("");
+io.put("put ünïcode, then print: ");
+print("print 3");
+// --- a Writer over standard output ------------------------------------------
+// What is buffered is not output yet: print overtakes it until the flush.
+io.Writer out = io.writer(io.stdout());
+print(int_result(out.put("w1 ")));  // Ok(3)
+print(int_result(out.put("w2\n")));  // Ok(3)
+print("printed before the flush");
+print(bool_result(out.flush()));  // Ok(true), after w1 w2 reached fd 1
+// Flushing before a print keeps the two in program order.
+Result<int, io.Error> o1 = out.put("w3 then ");
+Result<bool, io.Error> o2 = out.flush();
+print("print 4");
+io.put("put c\n");
+print(bool_result(out.flush()));  // Ok(true): nothing buffered is still true
+print(bool_result(out.close()));  // Ok(true)
+print(bool_result(out.close()));  // Ok(true): a second close is not an error
+// Closing the Writer did not close descriptor 1.
+print("print 5");
+// --- a Writer over a file, capacity 8 --------------------------------------
+str dir = "/tmp/m31-corpus-io-writer-" + random.system().hex(8);
+match (fs.mkdir(dir)) {
+    case Ok(bool b): {
+        print("dir made");
+    }
+    case Err(io.Error e): {
+        print(e.to_str());
+    }
+}
+str path = dir + "/out.txt";
+match (io.open(path, mode: io.Mode.Write)) {
+    case Ok(io.File f): {
+        io.Writer w = io.writer(f, capacity: 8);
+        print(int_result(w.put("abc")));  // Ok(3)
+        print(int_result(w.put("defgh")));  // Ok(5): exactly full, still buffered
+        print(file_text(path));  // [] -- nothing has reached the file
+        print(int_result(w.put("i")));  // Ok(1): did not fit, so abcdefgh went first
+        print(file_text(path));  // [abcdefgh]
+        // capacity bytes or more: the buffer first, then straight through.
+        print(int_result(w.put("0123456789")));  // Ok(10)
+        print(file_text(path));  // [abcdefghi0123456789]
+        print(int_result(w.put("tail")));  // Ok(4)
+        print(bool_result(w.close()));  // Ok(true): flushes
+        print(file_text(path));  // [abcdefghi0123456789tail]
+        // close left the file open: it can still be written directly.
+        bytes more = "!".to_bytes();
+        print(int_result(f.write(more)));  // Ok(1)
+        print(bool_result(f.close()));  // Ok(true)
+        print(file_text(path));  // [abcdefghi0123456789tail!]
+    }
+    case Err(io.Error e): {
+        print(e.to_str());
+    }
+}
+
+// --- flush on drop ------------------------------------------------------------
+// A Writer let go while open flushes itself: nothing is lost at the end of
+// the function, though nobody called flush or close.
+void log_lines(str log_path, int count) {
+    match (io.open(log_path, mode: io.Mode.Write)) {
+        case Ok(io.File f): {
+            io.Writer w = io.writer(f);
+            for (int index in 0 .. count) {
+                Result<int, io.Error> wrote = w.put("line " + index.to_str() + "\n");
+            }
+            print("lines buffered: " + file_text(log_path));
+        }
+        case Err(io.Error e): {
+            print(e.to_str());
+        }
+    }
+}
+
+str log_path = dir + "/log.txt";
+log_lines(log_path, 3);
+print("after drop: " + file_text(log_path));
+// --- a Writer over an io.Buffer --------------------------------------------
+io.Buffer memory = io.buffer();
+io.Writer to_memory = io.writer(memory, capacity: 4);
+Result<int, io.Error> m1 = to_memory.put("ab");
+print(memory.size());  // 0
+Result<int, io.Error> m2 = to_memory.put("cde");
+print(memory.peek().utf8().or("?"));  // ab
+bytes raw = [0, 255, 10];
+print(int_result(to_memory.write(raw)));  // Ok(3): cde did not leave room
+print(memory.peek().hex());  // 6162636465
+print(bool_result(to_memory.flush()));  // Ok(true)
+print(memory.peek().hex());  // 616263646500ff0a
+print(bool_result(to_memory.close()));  // Ok(true)
+print(memory.size());  // 8: the Buffer is still open
+// --- how many writes reach the target ----------------------------------------
+// 1000 writes of 7 bytes through 64 bytes of buffer: every target write but
+// the last carries 63 bytes (nine pieces; a tenth would not fit).
+Probe counter = Probe([]);
+io.Writer counted = io.writer(counter, capacity: 64);
+for (int index in 0 .. 1000) {
+    Result<int, io.Error> wrote = counted.put("1234567");
+}
+Result<bool, io.Error> counted_closed = counted.close();
+int counted_total = 0;
+for (int size in counter.sizes) {
+    counted_total = counted_total + size;
+}
+print(counter.sizes.size());  // 112
+print(counted_total);  // 7000
+print(counter.sizes[0]);  // 63
+print(counter.sizes[counter.sizes.size() - 1]);  // 7000 - 111 * 63 = 7
+// A big write empties the buffer first, then goes in one piece.
+Probe big = Probe([]);
+io.Writer big_writer = io.writer(big, capacity: 16);
+Result<int, io.Error> b1 = big_writer.put("small");
+bytes block = [7; 100];
+print(int_result(big_writer.write(block)));  // Ok(100)
+print(big.sizes.size());  // 2
+print(big.sizes[0]);  // 5
+print(big.sizes[1]);  // 100
+Result<bool, io.Error> b2 = big_writer.close();
+print(big.sizes.size());  // 2: nothing was left to flush
+// --- a failed flush is sticky ------------------------------------------------
+Probe refusing = Probe([]);
+io.Writer stuck = io.writer(refusing, capacity: 8);
+print(int_result(stuck.put("abc")));  // Ok(3): buffered, the target not asked yet
+refusing.refusing = true;
+print(bool_result(stuck.flush()));  // Err(permission denied)
+// The target lets writes through again, but the Writer's place is lost:
+// every later call answers the same error and the target sees none of it.
+refusing.refusing = false;
+print(int_result(stuck.put("x")));  // Err(permission denied)
+print(int_result(stuck.write(block)));  // Err(permission denied)
+print(bool_result(stuck.flush()));  // Err(permission denied)
+print(bool_result(stuck.close()));  // Err(permission denied)
+print(bool_result(stuck.close()));  // Ok(true): closed is closed
+print(refusing.sizes.size());  // 0
+// A direct write that fails is sticky the same way.
+Probe direct = Probe([]);
+direct.refusing = true;
+io.Writer direct_writer = io.writer(direct, capacity: 2);
+print(int_result(direct_writer.put("long")));  // Err(permission denied)
+direct.refusing = false;
+print(int_result(direct_writer.put("a")));  // Err(permission denied)
+print(direct.sizes.size());  // 0
+match (fs.rmtree(dir, dir)) {
+    case Ok(bool b): {
+        print("cleaned up");
+    }
+    case Err(io.Error e): {
+        print(e.to_str());
+    }
+}
+print(fs.is_present(dir));  // false

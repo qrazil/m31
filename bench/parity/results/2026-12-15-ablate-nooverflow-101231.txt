@@ -1,0 +1,16 @@
+# m31 vs C parity -- bench/parity/run.sh
+# date: 2026-12-15T10:12:31-06:00
+# git: f95a85b833cee8ba5f1ae8f70e98a68cc8a5a4ad (dirty)
+# m31c: /home/nox/homelab/repo-extractions/m31-wt/parity/target/release/m31c (a8bbc862d284)
+# cc: cc = cc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)
+# gcc: gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)
+# clang: clang version 18.1.8 (Fedora 18.1.8-2.fc40)
+# flags: -O2 -ffp-contract=off -pthread (m31: + -I runtime, runtime as separate TU: rt.c scheduler.c runtime/reactor_epoll.c runtime/ctx_switch_x86_64.S; both -lm)
+# ablate: nooverflow (cflags: -I /home/nox/homelab/repo-extractions/m31-wt/parity/bench/parity/ablate -DABL_NOOVERFLOW; ldflags: none)
+# cpu: Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz; pinned to core 11 with taskset
+# rounds: 5 (alternating ABBA, plus one untimed output check each)
+# load average at start: 1.60 1.92 2.21
+# time = median/min user+sys CPU seconds; ratio = m31_med/c_med; spread% = max IQR/median of both sides; rss MiB; NOISY when spread% > 10
+# workload          m31_med  m31_min    c_med    c_min  ratio spread% m31_rss   c_rss  load output       verdict
+fannkuch             1.0542   1.0504   0.5933   0.5859  1.777     2.0     6.3     6.1  1.66 OK           GAP
+# load average at end: 1.66 1.92 2.21

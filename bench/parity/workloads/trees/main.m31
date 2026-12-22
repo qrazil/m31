@@ -1,0 +1,40 @@
+/* trees: allocation and reference counting. bench/trees/trees.m31 with 40
+ * trees instead of 16, so the C twin runs long enough to time.
+ *
+ * Binary trees: allocate a lot, free a lot, touch little. The classic shape
+ * for comparing memory management, and the one where reference counting is
+ * most exposed -- every node is counted up and down, and freed the moment
+ * its last reference goes rather than whenever a collector next runs.
+ *
+ * There is no null, so a tree is an enum: a Leaf, or a Branch of two trees. */
+enum Tree {
+    Leaf;
+    Branch(Tree, Tree);
+}
+
+Tree build(int depth) {
+    if (depth == 0) {
+        return Tree.Leaf;
+    }
+    return Tree.Branch(build(depth - 1), build(depth - 1));
+}
+
+int check(Tree tree) {
+    match (tree) {
+        case Leaf: {
+            return 1;
+        }
+        case Branch(Tree left, Tree right): {
+            return 1 + check(left) + check(right);
+        }
+    }
+}
+
+int depth = 18;
+int total = 0;
+int index = 0;
+while (index < 40) {
+    total = total + check(build(depth));
+    index = index + 1;
+}
+print(total);

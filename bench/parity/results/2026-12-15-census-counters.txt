@@ -1,0 +1,17 @@
+# dynamic counts, bench/parity/counters.sh <workload> (-O2 -DRC_DEBUG -DRT_COUNT_OPS); never timed
+# date: 2026-12-15T10:09:19-06:00
+# git: f95a85b833cee8ba5f1ae8f70e98a68cc8a5a4ad
+# workload rc_inc rc_dec alloc free stack_check rc_live
+bytescan           2 9 7 7 301 0
+dyncall            202400000 202401030 1030 1030 202400001 0
+fannkuch           0 10 10 10 4 0
+fib                4 9 5 5 597214063 0
+hashmap            0 8 8 8 8000001 0
+nbody              120000047 120000079 32 32 335996258 0
+resopt_opt_int     0 0 0 0 200000001 0
+resopt_opt_str     140000108 300000108 140000108 140000108 160000001 0
+resopt_res16       0 0 0 0 300000001 0
+resopt_res32       0 0 0 0 200000001 0
+sha256             151 759 608 608 1427576047 0
+spectral           5 22 17 17 360000086 0
+trees              20971480 41942960 10485720 10485720 41942961 0

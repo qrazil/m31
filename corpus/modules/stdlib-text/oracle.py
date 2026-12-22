@@ -166,23 +166,16 @@ LIMIT_LO = "-9223372036854775808"
 
 
 def parsed(s):
+    # ParseError.to_str() names the kind only: where the bad digit sits, or
+    # which end of the range was passed, is context the caller already has.
     body = s[1:] if s[:1] in "+-" else s
     if body == "":
         return "err no digits to parse"
-    for i, ch in enumerate(body):
-        if ch not in "0123456789":
-            at = i + (1 if s[:1] in "+-" else 0)
-            b = s.encode()[at]
-            shown = "'%c'" % b if 32 <= b <= 126 else "byte 0x%02x" % b
-            head = "err invalid digit %s at position %d" % (shown, at)
-            if b in (32, 9, 10, 13, 12, 11):
-                head += ": surrounding space is not accepted, so trim first"
-            return head
+    if any(ch not in "0123456789" for ch in body):
+        return "err invalid digit"
     v = int(s)
-    if v > int(LIMIT_HI):
-        return "err the number is above %s, an int's largest value" % LIMIT_HI
-    if v < int(LIMIT_LO):
-        return "err the number is below %s, an int's smallest value" % LIMIT_LO
+    if v > int(LIMIT_HI) or v < int(LIMIT_LO):
+        return "err the number is outside an int's range"
     return "ok %d" % v
 
 

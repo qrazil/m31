@@ -1,0 +1,457 @@
+diff --git a/corpus/core/981-park-resume-with-probe-leaves.m31 b/corpus/core/981-park-resume-with-probe-leaves.m31
+new file mode 100644
+index 0000000..8183b4b
+--- /dev/null
++++ b/corpus/core/981-park-resume-with-probe-leaves.m31
+@@ -0,0 +1,53 @@
++// Green threads park and resume on channels many times, calling probe
++// leaves (functions with no stack probe of their own, src/middle/probe.rs)
++// between every park, and recursing a moderate depth through probed
++// functions after each resume. Nothing here is near the stack's end, so any
++// "stack overflow" trap would be spurious: a probe reading another carrier's
++// rt_stack_limit, or a guard zone (RT_STACK_GUARD) set wrong.
++
++int leaf(int x) {
++    return (x * 7 + 3) % 1000;
++}
++
++int down(int n) {
++    if (n == 0) {
++        return 1;
++    }
++    return (leaf(n) + down(n - 1)) % 1000;
++}
++
++void pinger(Chan<int> to, Chan<int> back, Chan<int> done, int rounds) {
++    int i = 0;
++    int acc = 0;
++    while (i < rounds) {
++        send(to, leaf(i));
++        acc = (acc + recv(back) + down(200)) % 1000000;
++        i = i + 1;
++    }
++    send(done, acc);
++}
++
++void ponger(Chan<int> to, Chan<int> back, int rounds) {
++    int i = 0;
++    while (i < rounds) {
++        send(back, leaf(recv(to)) + down(200));
++        i = i + 1;
++    }
++}
++
++Chan<int> done = Chan<int>(4);
++int k = 0;
++while (k < 4) {
++    Chan<int> to = Chan<int>(1);
++    Chan<int> back = Chan<int>(1);
++    spawn ponger(to, back, 5000);
++    spawn pinger(to, back, done, 5000);
++    k = k + 1;
++}
++int total = 0;
++int got = 0;
++while (got < 4) {
++    total = total + recv(done);
++    got = got + 1;
++}
++print(total);
+diff --git a/corpus/core/981-park-resume-with-probe-leaves.out b/corpus/core/981-park-resume-with-probe-leaves.out
+new file mode 100644
+index 0000000..5ee53e0
+--- /dev/null
++++ b/corpus/core/981-park-resume-with-probe-leaves.out
+@@ -0,0 +1 @@
++2030000
+diff --git a/corpus/traps/981-stack-overflow-through-leaf.m31 b/corpus/traps/981-stack-overflow-through-leaf.m31
+new file mode 100644
+index 0000000..e9ca98b
+--- /dev/null
++++ b/corpus/traps/981-stack-overflow-through-leaf.m31
+@@ -0,0 +1,17 @@
++// Deep recursion through a non-leaf function that calls a leaf on every
++// level. The leaf has no stack probe of its own (src/middle/probe.rs), so
++// this checks that the probe in the recursive caller still catches the
++// overflow, cleanly, as a trap and not a SIGSEGV.
++
++int leaf(int x) {
++    return x * 3 + 1;
++}
++
++int down(int n) {
++    if (n == 0) {
++        return leaf(n);
++    }
++    return leaf(down(n - 1)) % 1000;
++}
++
++print(down(100000000));
+diff --git a/corpus/traps/981-stack-overflow-through-leaf.trap b/corpus/traps/981-stack-overflow-through-leaf.trap
+new file mode 100644
+index 0000000..714b26c
+--- /dev/null
++++ b/corpus/traps/981-stack-overflow-through-leaf.trap
+@@ -0,0 +1 @@
++trap: stack overflow
+diff --git a/corpus/traps/982-stack-overflow-wide-frame.m31 b/corpus/traps/982-stack-overflow-wide-frame.m31
+new file mode 100644
+index 0000000..1bce014
+--- /dev/null
++++ b/corpus/traps/982-stack-overflow-wide-frame.m31
+@@ -0,0 +1,33 @@
++// A function that calls nothing but declares more locals than a probe leaf
++// may (src/middle/probe.rs, LEAF_FRAME_MAX) keeps its stack probe. Called at
++// every level of a deep recursion, the overflow must still be a clean trap,
++// never a SIGSEGV or a write past the bottom of the stack.
++
++int wide(int x) {
++    int a0 = x + 1; int a1 = a0 * 3; int a2 = a1 + a0; int a3 = a2 * 5;
++    int a4 = a3 + a1; int a5 = a4 % 977; int a6 = a5 + a2; int a7 = a6 % 991;
++    int b0 = a7 + 1; int b1 = b0 * 3; int b2 = b1 + b0; int b3 = b2 * 5;
++    int b4 = b3 + b1; int b5 = b4 % 977; int b6 = b5 + b2; int b7 = b6 % 991;
++    int c0 = b7 + 1; int c1 = c0 * 3; int c2 = c1 + c0; int c3 = c2 * 5;
++    int c4 = c3 + c1; int c5 = c4 % 977; int c6 = c5 + c2; int c7 = c6 % 991;
++    int d0 = c7 + 1; int d1 = d0 * 3; int d2 = d1 + d0; int d3 = d2 * 5;
++    int d4 = d3 + d1; int d5 = d4 % 977; int d6 = d5 + d2; int d7 = d6 % 991;
++    int e0 = d7 + 1; int e1 = e0 * 3; int e2 = e1 + e0; int e3 = e2 * 5;
++    int e4 = e3 + e1; int e5 = e4 % 977; int e6 = e5 + e2; int e7 = e6 % 991;
++    int f0 = e7 + 1; int f1 = f0 * 3; int f2 = f1 + f0; int f3 = f2 * 5;
++    int f4 = f3 + f1; int f5 = f4 % 977; int f6 = f5 + f2; int f7 = f6 % 991;
++    int g0 = f7 + 1; int g1 = g0 * 3; int g2 = g1 + g0; int g3 = g2 * 5;
++    int g4 = g3 + g1; int g5 = g4 % 977; int g6 = g5 + g2; int g7 = g6 % 991;
++    int h0 = g7 + 1; int h1 = h0 * 3; int h2 = h1 + h0; int h3 = h2 * 5;
++    int h4 = h3 + h1; int h5 = h4 % 977; int h6 = h5 + h2; int h7 = h6 % 991;
++    return h7 + a7 + b7 + c7 + d7 + e7 + f7 + g7;
++}
++
++int down(int n) {
++    if (n == 0) {
++        return wide(n);
++    }
++    return (wide(n) + down(n - 1)) % 1000;
++}
++
++print(down(100000000));
+diff --git a/corpus/traps/982-stack-overflow-wide-frame.trap b/corpus/traps/982-stack-overflow-wide-frame.trap
+new file mode 100644
+index 0000000..714b26c
+--- /dev/null
++++ b/corpus/traps/982-stack-overflow-wide-frame.trap
+@@ -0,0 +1 @@
++trap: stack overflow
+diff --git a/corpus/traps/983-stack-overflow-after-park.m31 b/corpus/traps/983-stack-overflow-after-park.m31
+new file mode 100644
+index 0000000..92fb25f
+--- /dev/null
++++ b/corpus/traps/983-stack-overflow-after-park.m31
+@@ -0,0 +1,43 @@
++// Green threads park and resume many times on a pair of channels, calling a
++// probe leaf (src/middle/probe.rs) on every round, so each resume may land
++// on a different carrier with its own rt_stack_limit. Then one of them
++// recurses without end. The probe must still see this thread's own limit
++// (base + RT_STACK_GUARD) and trap cleanly, under every compiler and -O
++// level the corpus runs, including clang -O2 (the TLS-caching bug in rt.h).
++
++int leaf(int x) {
++    return (x * 7 + 3) % 1000;
++}
++
++int down(int n) {
++    if (n == 0) {
++        return 0;
++    }
++    return leaf(down(n - 1));
++}
++
++void pinger(Chan<int> to, Chan<int> back, Chan<int> done, int rounds) {
++    int i = 0;
++    int acc = 0;
++    while (i < rounds) {
++        send(to, leaf(i));
++        acc = leaf(acc + recv(back));
++        i = i + 1;
++    }
++    send(done, acc + down(100000000));
++}
++
++void ponger(Chan<int> to, Chan<int> back, int rounds) {
++    int i = 0;
++    while (i < rounds) {
++        send(back, leaf(recv(to)));
++        i = i + 1;
++    }
++}
++
++Chan<int> to = Chan<int>(1);
++Chan<int> back = Chan<int>(1);
++Chan<int> done = Chan<int>(1);
++spawn ponger(to, back, 20000);
++spawn pinger(to, back, done, 20000);
++print(recv(done));
+diff --git a/corpus/traps/983-stack-overflow-after-park.trap b/corpus/traps/983-stack-overflow-after-park.trap
+new file mode 100644
+index 0000000..714b26c
+--- /dev/null
++++ b/corpus/traps/983-stack-overflow-after-park.trap
+@@ -0,0 +1 @@
++trap: stack overflow
+diff --git a/runtime/greenthread.h b/runtime/greenthread.h
+index 4ff1cc3..b7054c6 100644
+--- a/runtime/greenthread.h
++++ b/runtime/greenthread.h
+@@ -185,6 +185,21 @@ void *__tsan_get_current_fiber(void);
+ #define RT_STACK_SIZE  ((size_t)1024 * 1024)           /* 1 MiB per stack, if LANG_STACK_SIZE is unset */
+ #define RT_SLAB_STACKS 1024                           /* stacks per slab */
+ 
++/* The guard zone: the bottom RT_STACK_GUARD bytes of every green-thread
++ * stack, which no probe lets m31 code reach. The scheduler sets a running
++ * thread's rt_stack_limit (rt.h) to base + RT_STACK_GUARD, not to base, so a
++ * probe that passes promises at least this much room below the probing
++ * frame. That room is what unprobed code runs in: every runtime helper an
++ * m31 function calls (rt_trap and the probe's own slow path among them),
++ * and the probe leaves src/middle/probe.rs lets skip the probe entirely.
++ * The invariant, stated in rt.h beside rt_stack_check, is
++ *     leaf frame bound + runtime helper margin < RT_STACK_GUARD.
++ * Stacks are contiguous in a slab with no guard page between them, so
++ * without this zone a helper called right above the limit would write into
++ * the neighbouring stack. A LANG_STACK_SIZE at or below this size leaves no
++ * usable stack: the first probe traps "stack overflow". */
++#define RT_STACK_GUARD ((size_t)32 * 1024)
++
+ /* The resolved stack size for this process: `LANG_STACK_SIZE` if it names a
+  * valid positive integer of bytes, RT_STACK_SIZE otherwise -- read and
+  * cached ONCE, via `pthread_once` (the same idiom rt.c's own
+diff --git a/runtime/rt.h b/runtime/rt.h
+index 31a7b22..4e8ac3e 100644
+--- a/runtime/rt.h
++++ b/runtime/rt.h
+@@ -955,8 +955,10 @@ void rt_check_unique(Obj *o);
+  * `rt_stack_limit` holds the lowest valid address of the stack belonging to
+  * whichever green thread is currently running on THIS carrier OS thread --
+  * thread-local because one OS thread runs one green thread's code at a
+- * time. src/back/emit_c/mod.rs (emit_func) opens every emitted function with a call
+- * to `rt_stack_check()`, below.
++ * time -- plus the guard zone: the scheduler sets it to the stack's base +
++ * RT_STACK_GUARD (runtime/greenthread.h). src/back/emit_c/func.rs
++ * (emit_func) opens every emitted function with a call to
++ * `rt_stack_check()`, below, except a probe leaf (see the invariant there).
+  *
+  * THAT CALL MUST STAY A REAL, OUT-OF-LINE CALL -- not the inlined
+  * `{ int local; if (&local < rt_stack_limit) ... }` text this probe used to
+@@ -1017,8 +1019,21 @@ extern _Thread_local uintptr_t rt_stack_limit;
+  * probe's own call site in emit_c.rs ever needing to change again. */
+ #define RT_STACK_LIMIT_POISON (~(uintptr_t)0)
+ 
+-/* The probe itself -- src/back/emit_c/mod.rs calls this at the top of every emitted
+- * function. `__attribute__((noinline))` is load-bearing, not defensive
++/* The probe itself -- src/back/emit_c/func.rs calls this at the top of every
++ * emitted function except a probe leaf.
++ *
++ * PROBE-LEAF INVARIANT (src/middle/probe.rs):
++ *     leaf frame bound + runtime helper margin < RT_STACK_GUARD
++ * A probe leaf calls no m31 function, cannot park, and declares at most
++ * LEAF_FRAME_MAX (512) bytes of C locals; it skips this call. It is only
++ * ever entered from a probed function, whose passing probe promised
++ * RT_STACK_GUARD (32 KiB, greenthread.h) of room below it. The leaf's own
++ * frame (a small multiple of 512 bytes even at -O0) and every runtime helper
++ * it or any probed function calls (rt_trap, malloc, snprintf: a few KiB)
++ * must fit in that room together. Raising LEAF_FRAME_MAX, or letting a leaf
++ * call a helper with deep or unbounded stack use, needs this guard raised to
++ * match. Recursion always passes through a function that calls something,
++ * and every such function keeps its probe. `__attribute__((noinline))` is load-bearing, not defensive
+  * styling: see rt_stack_limit's own comment above for exactly which bug
+  * re-inlining this reintroduces. `-flto` is already off project-wide, so
+  * cross-TU inlining could not happen anyway; the attribute documents the
+diff --git a/runtime/scheduler.c b/runtime/scheduler.c
+index 305b349..73cdddd 100644
+--- a/runtime/scheduler.c
++++ b/runtime/scheduler.c
+@@ -1258,7 +1258,8 @@ static void carrier_dispatch(rt_carrier_t *c, rt_green_t *g) {
+      * identity back to tls_carrier_tsan_fiber first. */
+     __tsan_switch_to_fiber(g->stack.tsan_fiber, 0);
+ #endif
+-    rt_fiber_switch(&loop_ctx, &g->ctx, (uintptr_t)g->stack.base);
++    rt_fiber_switch(&loop_ctx, &g->ctx,
++                    (uintptr_t)g->stack.base + RT_STACK_GUARD);
+ 
+     /* Released the instant this carrier is provably done directly driving
+      * g's context for this dispatch episode -- before anything below could
+diff --git a/src/back/emit_c/func.rs b/src/back/emit_c/func.rs
+index 8c49d76..e0ecdfe 100644
+--- a/src/back/emit_c/func.rs
++++ b/src/back/emit_c/func.rs
+@@ -104,6 +104,7 @@ pub(super) fn emit_spawn_trampolines(o: &mut String, m: &Module) {
+ }
+ 
+ pub(super) fn emit_functions(o: &mut String, m: &Module, sites: &heapwatch::Sites) {
++    let leaves = crate::middle::probe::probe_leaves(m);
+     for f in &m.funcs {
+         emit_func(
+             o,
+@@ -114,6 +115,7 @@ pub(super) fn emit_functions(o: &mut String, m: &Module, sites: &heapwatch::Site
+                 natives: &m.natives,
+             },
+             sites,
++            !leaves.contains(&f.name),
+         );
+         o.push('\n');
+     }
+@@ -125,6 +127,7 @@ pub(super) fn emit_func(
+     types: &[TypeDef],
+     ffi: &Ffi,
+     sites: &heapwatch::Sites,
++    probe: bool,
+ ) {
+     // Blocks are emitted in order and control falls into the first one, so
+     // the entry block must be first or the function starts in the wrong place.
+@@ -146,13 +149,15 @@ pub(super) fn emit_func(
+     // rt.h for the full account. `rt_stack_check` (runtime/rt.h/.c) is
+     // `noinline` specifically so every call site gets its own fresh read.
+     //
+-    // Always correct, always emitted -- Phase 1 deliberately skips the
+-    // "primitives/leaf functions don't need it" optimisation the design
+-    // allows, to get the simple version right first. rt_stack_limit is 0 on
+-    // any thread that has never run a green thread (runtime/rt.c), and an
+-    // address is never 0, so this is a dead compare-and-branch for every
+-    // program until something starts switching into green threads.
+-    writeln!(o, "    rt_stack_check();").unwrap();
++    // Emitted in every function except a probe leaf (src/middle/probe.rs):
++    // one that calls no function of the program, cannot park, and has a
++    // frame small enough to fit in the guard zone that a passing probe in
++    // its caller already promised (RT_STACK_GUARD, runtime/greenthread.h;
++    // the invariant is stated beside rt_stack_check in rt.h). The probe is
++    // never inlined, leaf or not.
++    if probe {
++        writeln!(o, "    rt_stack_check();").unwrap();
++    }
+ 
+     // A block parameter is allowed to be dead: a merge point carries every
+     // variable the arms disagree about, and nothing is obliged to read them
+diff --git a/src/middle/mod.rs b/src/middle/mod.rs
+index d9d5b5c..5a344d7 100644
+--- a/src/middle/mod.rs
++++ b/src/middle/mod.rs
+@@ -4,3 +4,4 @@ pub mod hoist;
+ pub mod ir;
+ pub mod lower;
+ pub mod mono;
++pub mod probe;
+diff --git a/src/middle/probe.rs b/src/middle/probe.rs
+new file mode 100644
+index 0000000..fb3f851
+--- /dev/null
++++ b/src/middle/probe.rs
+@@ -0,0 +1,112 @@
++//! Which emitted functions may skip the stack probe (`rt_stack_check`).
++//!
++//! Every emitted function used to open with a call to `rt_stack_check`
++//! (runtime/rt.h). On call-heavy code that call is the largest single cost
++//! against C (docs/c-parity.md, the `nostackcheck` ablation): a `rotr` helper
++//! that is three instructions of work pays a whole out-of-line call to check
++//! a stack it cannot overflow.
++//!
++//! A function may skip the probe when it is a **probe leaf**:
++//!
++//!   - it calls no function of the program: no direct `Call` to an m31
++//!     function, no `CallIface`, no `Spawn`. Runtime helpers are allowed,
++//!     because their stack use is the same whether the caller probed or not
++//!     and is already covered by the guard zone (below);
++//!   - it cannot park: no call to a `prim` (every `prim` may block or wait on
++//!     I/O), no `prim "c"` native, and none of the runtime functions in
++//!     `PARKS`, which wait on a channel, a file descriptor or a process;
++//!   - its own frame is small: the C locals the emitter declares for it (one
++//!     per IR value, at its C size) add up to at most `LEAF_FRAME_MAX` bytes.
++//!
++//! Why that is safe. `rt_stack_limit` is not the bottom of the stack: the
++//! scheduler sets it `RT_STACK_GUARD` bytes above it (runtime/greenthread.h),
++//! and a probe that passes therefore promises that much room below the
++//! probing frame. A probe leaf is entered only from a probed function (it
++//! calls nothing that could recurse back into itself), so it runs inside that
++//! room: its own frame (at most `LEAF_FRAME_MAX` bytes of locals, a small
++//! multiple of that even unoptimised) plus whatever runtime helper it calls.
++//! The invariant, stated in rt.h beside `rt_stack_check`, is
++//! `leaf frame bound + runtime helper margin < RT_STACK_GUARD`.
++//! Recursion always goes through a function that calls something, and every
++//! such function keeps its probe, so deep recursion still traps cleanly.
++//!
++//! The probe itself is untouched everywhere else: still a real, `noinline`,
++//! out-of-line call (rt.h explains the clang TLS-caching bug that inlining it
++//! reintroduces).
++
++use crate::middle::ir::{Func, Inst, IrTy, Module, TypeDef};
++use std::collections::{BTreeSet, HashSet};
++
++/// The most bytes of declared C locals a probe leaf may have. Small against
++/// `RT_STACK_GUARD` (runtime/greenthread.h) on purpose: an unoptimised build
++/// gives every local its own slot and adds temporaries, so the real frame is
++/// some multiple of this, and the rest of the guard is the runtime helpers'.
++pub const LEAF_FRAME_MAX: u64 = 512;
++
++/// Runtime functions that can park the calling green thread (a channel, a
++/// file descriptor, a child process) or end it. A function that calls one
++/// keeps its probe. Every `prim` target is excluded separately.
++const PARKS: &[&str] = &[
++    "rt_chan_send",
++    "rt_chan_recv",
++    "rt_chan_close",
++    "rt_wait_io",
++    "rt_wait_io_timeout",
++    "rt_proc_wait",
++    "rt_poll",
++    "rt_exit",
++];
++
++/// The names of every function that may skip the probe.
++pub fn probe_leaves(m: &Module) -> BTreeSet<String> {
++    let program: HashSet<&str> = m.funcs.iter().map(|f| f.name.as_str()).collect();
++    m.funcs
++        .iter()
++        .filter(|f| is_probe_leaf(f, m, &program))
++        .map(|f| f.name.clone())
++        .collect()
++}
++
++fn is_probe_leaf(f: &Func, m: &Module, program: &HashSet<&str>) -> bool {
++    let calls_ok = f.blocks.iter().flat_map(|b| &b.insts).all(|i| match i {
++        Inst::CallIface { .. } | Inst::Spawn { .. } => false,
++        Inst::Call { func, .. } => {
++            !program.contains(func.as_str())
++                && func.starts_with("rt_")
++                && !m.prim_targets.contains(func.as_str())
++                && !m.natives.contains_key(func.as_str())
++                && !PARKS.contains(&func.as_str())
++        }
++        _ => true,
++    });
++    calls_ok && frame_estimate(f, &m.types) <= LEAF_FRAME_MAX
++}
++
++/// The bytes of C locals the emitter declares for `f`: one per IR value.
++pub fn frame_estimate(f: &Func, types: &[TypeDef]) -> u64 {
++    f.types.iter().map(|t| c_size(*t, types, 0)).sum()
++}
++
++/// An upper bound on the C size of a value of type `t`. A value enum is a
++/// tag and a union; summing every variant's payload over-counts the union,
++/// which only makes the estimate more conservative.
++fn c_size(t: IrTy, types: &[TypeDef], depth: u32) -> u64 {
++    match t {
++        IrTy::I64 | IrTy::F64 | IrTy::Ref => 8,
++        IrTy::I1 => 1,
++        IrTy::Val(i) => {
++            // Value enums cannot contain themselves; the depth cap only
++            // keeps a malformed module from recursing forever.
++            if depth > 16 {
++                return u64::MAX / 4;
++            }
++            let payload: u64 = types[i as usize]
++                .variants
++                .iter()
++                .flat_map(|v| &v.payload)
++                .map(|p| c_size(*p, types, depth + 1))
++                .sum();
++            8 + payload
++        }
++    }
++}

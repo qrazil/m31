@@ -1,0 +1,109 @@
+// A `Result` whose error is itself a value enum with a payload keeps ONE tag:
+// the error's tag is folded into the Result's (docs/value-enums.md §3a), so
+// `Result<int, Error>` below is 24 bytes, not 32. Nothing a program can see
+// changes: construction, `match` on both levels, `?`, `is_ok`, passing,
+// returning, a struct field, a boxed enum around it, and `clone`.
+
+enum Error {
+    Truncated(int);
+    BadCode(int, int);
+    Empty;
+}
+
+str Error.to_str() {
+    match (this) {
+        case Truncated(int at): { return "truncated at " + str(at); }
+        case BadCode(int at, int code): { return "bad code " + str(code) + " at " + str(at); }
+        case Empty: { return "empty"; }
+    }
+}
+
+Result<int, Error> take(int n) {
+    if (n == 0) {
+        return Result<int, Error>.Err(Error.Empty);
+    }
+    if (n % 7 == 0) {
+        return Result<int, Error>.Err(Error.Truncated(n));
+    }
+    if (n % 5 == 0) {
+        return Result<int, Error>.Err(Error.BadCode(n, -n * 3));
+    }
+    return Result<int, Error>.Ok(n * 2);
+}
+
+str show(Result<int, Error> r) {
+    match (r) {
+        case Ok(int v): { return "ok " + str(v); }
+        case Err(Error e): { return "err " + e.to_str(); }
+    }
+}
+
+// Matching the inner enum straight from the outer binding.
+int score(Result<int, Error> r) {
+    match (r) {
+        case Ok(int v): { return v; }
+        case Err(Error e): {
+            match (e) {
+                case Truncated(int at): { return -at; }
+                case BadCode(int at, int code): { return at + code; }
+                case Empty: { return -1000; }
+            }
+        }
+    }
+}
+
+// `?` hands the merged error on, rebuilt at this function's own type.
+Result<int, Error> twice(int n) {
+    int a = take(n)?;
+    int b = take(a + 1)?;
+    return Result<int, Error>.Ok(a + b);
+}
+
+int i = 0;
+int total = 0;
+while (i < 16) {
+    Result<int, Error> r = take(i);
+    print(show(r));
+    total = total + score(r);
+    i = i + 1;
+}
+print(total);
+
+print(show(twice(1)));   // 2, then take(3) = 6 -> ok 8
+print(show(twice(2)));   // 4, then take(5) -> bad code
+print(show(twice(7)));   // truncated
+print(show(twice(0)));   // empty
+print(take(3).is_ok());
+print(take(14).is_err());
+
+// The error value taken out and put back in, unchanged.
+Error kept = Error.BadCode(9, 99);
+match (take(10)) {
+    case Ok(int v): { print(v); }
+    case Err(Error e): { kept = e; }
+}
+print(kept);
+print(show(Result<int, Error>.Err(kept)));
+print(show(clone(take(21))));
+
+// As a struct field, and inside an enum that is boxed because of a `str`.
+type Slot {
+    Result<int, Error> last;
+    int seen;
+}
+Slot s = Slot(take(25), 1);
+print(show(s.last));
+s.last = take(4);
+print(show(s.last));
+
+enum Note {
+    Text(str);
+    Code(Result<int, Error>);
+}
+List<Note> notes = [Note.Text("hi"), Note.Code(take(35)), Note.Code(take(6))];
+for (Note n in notes) {
+    match (n) {
+        case Text(str t): { print(t); }
+        case Code(Result<int, Error> r): { print(show(r)); }
+    }
+}

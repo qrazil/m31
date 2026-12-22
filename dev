@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One entry point for the repeatable jobs in this tree. `./dev help` lists them.
 #
-# Every verb runs as
+# Every heavy verb runs as
 #     env TMPDIR=$DEV_TMPDIR flock $M31_BUILD_LOCK heavy --mem <cap> -- <command>
 # so that jobs writing this tree's shared outputs (target/, the corpus work
 # dirs) never overlap, only one heavy job runs on the host at a time under a
@@ -22,10 +22,11 @@ TMP=${DEV_TMPDIR:-$ROOT/target/tmp}
 HEAVY=${HEAVY:-$HOME/mine/ai-kit/toolkit/bin/heavy}
 
 help() {
-    cat <<'EOF'
+    cat <<'HELP'
 usage: ./dev <verb> [args...]
 
   build                cargo build, debug and release (m31c)
+  test                 cargo test (RUST_TEST_THREADS=1)
   gates                full gates.sh (RUST_TEST_THREADS=1)
   gates-quick          gates.sh --quick (no corpus)
   corpus               the differential corpus (scripts/run.sh)
@@ -43,12 +44,36 @@ usage: ./dev <verb> [args...]
   g6 ARGS              neo_reader book-list rounds: $M31_NEO_READER/tests/perf/rounds.py
   nr-build ARGS        neo_reader against m31 runtime trees: scripts/nr-build.sh
                        [--rev REV] [--out DIR] [--m31c PATH] NAME=TREE...
+
+Parity (m31 vs C, see docs/c-parity.md once it exists):
+  parity-run ARGS      bench/parity/run.sh [-n N] [-c core] [--ablate knob]
+                       [--all|workload...]
+  emitstat ARGS        bench/parity/emitstat.sh <main.m31> [--tsv]
+                       (static census of the emitted C; not heavy)
+  ablate ARGS          bench/parity/ablate.sh <knob> <workload|--all>, --list,
+                       check, census, cvariants, sweep
+  parity-report ARGS   bench/parity/report.sh [--resopt|--fixes|--shares|--check]
+                       (docs/c-parity.md tables from results/; not heavy)
+  parity-verdicts ARGS bench/parity/verdicts.sh [-l label] [--doc file]
+                       (every row over 1.10x is in Exceptions or Remaining
+                       gaps; not heavy)
+  parity-ab ARGS       bench/parity/ab.sh -p <patch> [-b rev] [-n N] <workload|--all>
+                       (before/after of one change in a private worktree;
+                       heavy per step, inside the script)
+  counters ARGS        bench/parity/counters.sh <file.m31|dir|workload>
+                       (RT_COUNT_OPS dynamic counts)
+  parity-check ARGS    scripts/parity-check.sh [-n N] [--selftest]
+                       (regression guard; --selftest must exit 0)
+  parity-thresholds    bench/parity/thresholds.sh [-m margin] [-f floor] <results...>
+                       (thresholds.txt from tip runs; not heavy)
+
   help                 this list
 
-Each verb runs under flock $M31_BUILD_LOCK (default target/.build.lock) and
-heavy --mem 2G (builds, gates, json-bench) or 1G (tests), with
+A parity verb whose script does not exist yet prints 'not yet' and exits 2.
+Each heavy verb runs under flock $M31_BUILD_LOCK (default target/.build.lock)
+and heavy --mem 2G (builds, gates, benchmarks) or 1G (tests), with
 TMPDIR=$DEV_TMPDIR (default target/tmp). See TOOLS.md.
-EOF
+HELP
 }
 
 # heavy_run CAP COMMAND...: the lock, the heavy runner and TMPDIR around COMMAND.
@@ -63,11 +88,20 @@ heavy_run() {
     exec env TMPDIR="$TMP" flock "$LOCK" "$@"
 }
 
+# need SCRIPT VERB: exit 2 with 'not yet' while SCRIPT is missing.
+need() {
+    if [ ! -f "$1" ]; then
+        echo "dev: $2: not yet ($1 does not exist)" >&2
+        exit 2
+    fi
+}
+
 verb=${1:-help}
 [ $# -gt 0 ] && shift
 case $verb in
     help | -h | --help) help ;;
     build) heavy_run 2G bash -c 'cargo build && cargo build --release' ;;
+    test) heavy_run 1G env RUST_TEST_THREADS=1 cargo test "$@" ;;
     gates) heavy_run 2G env RUST_TEST_THREADS=1 bash gates.sh "$@" ;;
     gates-quick) heavy_run 2G env RUST_TEST_THREADS=1 bash gates.sh --quick ;;
     corpus) heavy_run 1G bash scripts/run.sh "$@" ;;
@@ -90,6 +124,43 @@ case $verb in
         heavy_run 1G python3 -I "$M31_NEO_READER/tests/perf/rounds.py" "$@"
         ;;
     nr-build) heavy_run 2G bash scripts/nr-build.sh "$@" ;;
+    parity-run)
+        need bench/parity/run.sh parity-run
+        heavy_run 2G bash bench/parity/run.sh "$@"
+        ;;
+    emitstat)
+        need bench/parity/emitstat.sh emitstat
+        mkdir -p "$TMP"
+        exec env TMPDIR="$TMP" bash bench/parity/emitstat.sh "$@"
+        ;;
+    parity-report)
+        need bench/parity/report.sh parity-report
+        exec bash bench/parity/report.sh "$@"
+        ;;
+    parity-verdicts)
+        need bench/parity/verdicts.sh parity-verdicts
+        exec bash bench/parity/verdicts.sh "$@"
+        ;;
+    ablate)
+        need bench/parity/ablate.sh ablate
+        heavy_run 2G bash bench/parity/ablate.sh "$@"
+        ;;
+    parity-ab)
+        need bench/parity/ab.sh parity-ab
+        exec bash bench/parity/ab.sh "$@"
+        ;;
+    counters)
+        need bench/parity/counters.sh counters
+        heavy_run 2G bash bench/parity/counters.sh "$@"
+        ;;
+    parity-check)
+        need scripts/parity-check.sh parity-check
+        heavy_run 2G bash scripts/parity-check.sh "$@"
+        ;;
+    parity-thresholds)
+        need bench/parity/thresholds.sh parity-thresholds
+        exec bash bench/parity/thresholds.sh "$@"
+        ;;
     *)
         echo "dev: unknown verb '$verb'" >&2
         help >&2

@@ -1,0 +1,28 @@
+/* stdlib_math: the benchmark repo's stdlib-math workload
+ * (workloads/stdlib-math, read-only there), with this comment added, the
+ * formatter applied and short names renamed. Ten lib/math.m31 functions per
+ * iteration over 6M LCG-drawn arguments; the C twin is the same loop over
+ * glibc libm. Both print the sum to 4 places. */
+import math;
+
+int count = 6000000;
+int lcg_mod = 2147483647;
+int lcg_mul = 48271;
+int state = 42;
+float sum = 0.0;
+int index = 0;
+while (index < count) {
+    state = state * lcg_mul % lcg_mod;
+    float first = float(state) / float(lcg_mod);
+    state = state * lcg_mul % lcg_mod;
+    float second = float(state) / float(lcg_mod);
+    float x = first * 2.8 - 1.4;
+    float y = second * 10.0 - 5.0;
+    float positive = first * 1000.0 + 0.001;
+    float base = 1.0 + second * 9.0;
+    float power = first * 6.0 - 3.0;
+    float terms = math.sin(x) + math.cos(y) + math.tan(x) + math.exp(y) + math.log(positive) + math.pow(base, power) + math.atan2(y, x) + math.sqrt(positive) + math.hypot(x, y) + math.cbrt(y);
+    sum = sum + terms;
+    index = index + 1;
+}
+print(sum.to_fixed(4));

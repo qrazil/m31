@@ -90,9 +90,11 @@ run "no unsafe" bash -c '
     fi'
 
 # The runtime must stay a separate translation unit and must not be built with
-# LTO, and nothing in rt.h may reach free() -- docs/ir-v0.md §7.1. Any of them
-# would reintroduce -Wfree-nonheap-object. rc_inc and rc_dec's decrement are
-# inline in rt.h; rc_dec's release (rc_release_last) must stay in rt.c.
+# LTO -- docs/ir-v0.md §7.1. Either would reintroduce -Wfree-nonheap-object.
+# The retain/release FAST PATH is inline in rt.h (the immortal test and the
+# count update); everything that can free -- rc_dec_last and what it calls,
+# rt_chan_release -- stays out of line in rt.c, so no translation unit that
+# holds a static literal object ever sees a free() it could be passed to.
 run "runtime stays separate TU" bash -c '
     # Only run.sh, and only real code: this check kept matching prose about
     # itself -- first this script own source, then run.sh comment explaining
@@ -107,10 +109,41 @@ run "runtime stays separate TU" bash -c '
         echo "free must stay out of line: rt.h calls free/realloc"
         exit 1
     fi
-    if printf "%s\n" "$code" | grep -qE "^static inline (void )?rc_release"; then
-        echo "rc_release_last must stay out of line in rt.c, not inline in rt.h"
+    # The free path must stay in rt.c: rc_dec_last defined there, and
+    # neither it nor rc_release given a body (or an inline) in rt.h.
+    if ! grep -qE "^void rc_dec_last\(Obj \*o\) \{" runtime/rt.c; then
+        echo "rc_dec_last (the release path) must be defined out of line in rt.c"
         exit 1
-    fi'
+    fi
+    if grep -nE "(inline[^;]*|^[a-z].*)\b(rc_dec_last|rc_release)\([^;]*\)[[:space:]]*\{" runtime/rt.h; then
+        echo "the release path (rc_dec_last/rc_release) must stay out of line in rt.c, not in rt.h"
+        exit 1
+    fi
+    # And the reason for the rule, checked directly: a translation unit with
+    # a static literal object that retains and releases it through rt.h
+    # compiles without a warning under both compilers.
+    w=$(mktemp -d)
+    trap "rm -rf $w" EXIT
+    cat > "$w/lit.c" <<"PROBE"
+#include "rt.h"
+static Str lit = { { RC_IMMORTAL, &rt_str_type }, 5, "hello" };
+void probe_take(Obj *o);
+void probe(void) {
+    rc_inc(&lit.hdr);
+    probe_take(&lit.hdr);
+    rc_dec(&lit.hdr);
+    rc_dec(&lit.hdr);
+}
+PROBE
+    for cc in gcc clang; do
+        command -v "$cc" >/dev/null || continue
+        for opt in -O0 -O2 -O3; do
+            for hw in "" -DRT_HEAPWATCH; do
+                out=$("$cc" "$opt" $hw -Wall -Wextra -DRC_DEBUG -I runtime -c "$w/lit.c" -o /dev/null 2>&1)
+                if [ -n "$out" ]; then echo "$cc $opt $hw (static literal through rt.h):"; echo "$out"; exit 1; fi
+            done
+        done
+    done'
 
 # Heap watch costs nothing in a build without it (docs/heap-watch-design.md,
 # "Builds"): no symbol of it in the runtime, and no call to it in a program's

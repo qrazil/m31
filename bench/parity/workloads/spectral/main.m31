@@ -1,0 +1,65 @@
+/* spectral: float arithmetic over arrays. The Benchmarks Game spectral-norm:
+ * the largest singular value of the infinite matrix A(i, j) =
+ * 1 / ((i + j)(i + j + 1) / 2 + i + 1), approximated by ten rounds of the
+ * power method on its leading N x N corner. Every A(i, j) is recomputed on
+ * the fly, so the inner loop is an integer multiply, a float divide, a load
+ * and a multiply-add over Array<float>. */
+import math;
+
+const int ORDER = 3000;
+
+float entry(int row, int column) {
+    return 1.0 / float((row + column) * (row + column + 1) / 2 + row + 1);
+}
+
+void times(Array<float> vector, Array<float> out) {
+    int row = 0;
+    while (row < ORDER) {
+        float sum = 0.0;
+        int column = 0;
+        while (column < ORDER) {
+            sum = sum + entry(row, column) * vector[column];
+            column = column + 1;
+        }
+        out[row] = sum;
+        row = row + 1;
+    }
+}
+
+void times_transposed(Array<float> vector, Array<float> out) {
+    int row = 0;
+    while (row < ORDER) {
+        float sum = 0.0;
+        int column = 0;
+        while (column < ORDER) {
+            sum = sum + entry(column, row) * vector[column];
+            column = column + 1;
+        }
+        out[row] = sum;
+        row = row + 1;
+    }
+}
+
+void times_ata(Array<float> vector, Array<float> out, Array<float> scratch) {
+    times(vector, scratch);
+    times_transposed(scratch, out);
+}
+
+Array<float> approx = [1.0; ORDER];
+Array<float> vector = [0.0; ORDER];
+Array<float> scratch = [0.0; ORDER];
+int round = 0;
+while (round < 10) {
+    times_ata(approx, vector, scratch);
+    times_ata(vector, approx, scratch);
+    round = round + 1;
+}
+float norm_uv = 0.0;
+float norm_v = 0.0;
+int row = 0;
+while (row < ORDER) {
+    norm_uv = norm_uv + approx[row] * vector[row];
+    norm_v = norm_v + vector[row] * vector[row];
+    row = row + 1;
+}
+print(math.sqrt(norm_uv / norm_v).to_fixed(9));

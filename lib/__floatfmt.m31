@@ -1,7 +1,7 @@
 /* A float as text and text as a float, written entirely in this language.
  *
- * This is what `print` of a float, `f.to_str()`, `str(f)` and
- * `s.parse_float()` call. The compiler loads it into any program that could
+ * This is what `print` of a float, `f.to_str()`, `str(f)`, `f.to_fixed(n)`
+ * and `s.parse_float()` call. The compiler loads it into any program that could
  * reach one of those, and no program can name it: the module's name begins
  * with `__`, which no source may write. See docs/stdlib-seam.md §6.
  *
@@ -89,6 +89,187 @@ pub str format(float x) {
         return sign + digit_text;
     }
     return sign + "0." + "0".repeat(-point - 1) + digit_text;
+}
+
+/** `x.to_fixed(places)`: `x` with exactly `places` digits after the point,
+ * correctly rounded -- the digits of the exact value of the double, rounded
+ * once, a tie going to the even digit -- and never an exponent. It is
+ * CPython's `format(x, f'.{places}f')` byte for byte: `2.675` to 2 places is
+ * `2.67`, because the double nearest 2.675 is just below it; `2.5` to 0 is
+ * `2`; `1e22` to 0 is all 23 digits. No point when `places` is 0. A NaN is
+ * `nan` whatever its sign, an infinity `inf` or `-inf`, and a negative sign
+ * survives rounding to zero (`-0.001` to 2 is `-0.00`), as in Python.
+ *
+ * The float is `significand * 2^e` exactly, so `x * 10^places` is
+ * `significand * 5^places * 2^(e + places)`: a big integer times a power of
+ * two. A non-negative power is a shift and nothing is lost; a negative one is
+ * a shift right that rounds half to even on the bits it drops. The integer's
+ * decimal digits, with the point put back, are the answer. No float
+ * arithmetic happens anywhere, so nothing is rounded twice. */
+pub str fixed(float x, int places) {
+    if (places < 0) {
+        trap("to_fixed(): places may not be negative");
+    }
+    int bits = x.to_bits();
+    str sign = "";
+    if (bits < 0) {
+        sign = "-";
+        bits = bits & ~(1 << 63);
+    }
+    if (bits > inf_bits()) {
+        return "nan";
+    }
+    if (bits == inf_bits()) {
+        return sign + "inf";
+    }
+    int ieee_exp = bits >> 52;
+    int significand = bits & hidden_bit() - 1;
+    int binary_exponent = -1074;
+    if (ieee_exp != 0) {
+        significand = significand | hidden_bit();
+        binary_exponent = ieee_exp - 1075;
+    }
+    str digits = "";
+    int small = fixed_small(significand, binary_exponent, places);
+    if (small >= 0) {
+        digits = small.to_str();
+    } else {
+        List<int> scaled = [significand & mask32(), significand >> 32];
+        mul_pow5(scaled, places);
+        int shift = binary_exponent + places;
+        if (shift >= 0) {
+            scaled = shift_left(scaled, shift);
+        } else {
+            scaled = shift_right_even(scaled, -shift);
+        }
+        digits = big_decimal(scaled);
+    }
+    if (places > 0) {
+        if (digits.size() <= places) {
+            digits = "0".repeat(places + 1 - digits.size()) + digits;
+        }
+        int point = digits.size() - places;
+        digits = digits.substr(0, point) + "." + digits.substr(point, digits.size());
+    }
+    // No sign, no copy: `"" + s` would allocate a new string all the same.
+    if (sign == "") {
+        return digits;
+    }
+    return sign + digits;
+}
+
+/* `fixed`'s integer, `significand * 5^places * 2^(binary_exponent + places)`
+ * rounded half to even, when the product and the result both fit in an
+ * `int`; -1 when one does not, and the big integers above are needed. Same
+ * arithmetic, same rounding: `kept` is the shifted value, `rest` the bits
+ * dropped, `half` the last of them. This is the common case -- a value
+ * below about 10^15 to a few places -- and it is one multiply and one shift
+ * where the general path builds three limb lists and a list of chunks. */
+int fixed_small(int significand, int binary_exponent, int places) {
+    // 5^27 is the largest power of 5 below 2^63.
+    if (places > 27) {
+        return -1;
+    }
+    int power = 1;
+    for (int step in 0 .. places) {
+        power = power * 5;
+    }
+    int largest = 0x7FFF_FFFF_FFFF_FFFF;
+    if (significand > largest / power) {
+        return -1;
+    }
+    int product = significand * power;
+    int shift = binary_exponent + places;
+    if (shift >= 0) {
+        if (shift >= 63 || product > largest >> shift) {
+            return -1;
+        }
+        return product << shift;
+    }
+    int drop = -shift;
+    if (drop >= 64) {
+        // The product is below 2^63, so below half of 2^drop: it rounds to 0.
+        return 0;
+    }
+    if (drop == 63) {
+        return -1;
+    }
+    int kept = product >> drop;
+    int rest = product & ((1 << drop) - 1);
+    int half = 1 << (drop - 1);
+    if (rest > half || (rest == half && (kept & 1) == 1)) {
+        kept = kept + 1;
+    }
+    return kept;
+}
+
+/* `limbs >> bits`, for `bits` of at least 1, rounded half to even: the last
+ * bit dropped is the half, and any bit below it makes the dropped part more
+ * than half. */
+List<int> shift_right_even(List<int> limbs, int bits) {
+    int count = limbs.size();
+    int words = bits / 32;
+    int bit_shift = bits % 32;
+    List<int> out = [];
+    int index = words;
+    while (index < count) {
+        int limb = limbs[index] >> bit_shift;
+        if (bit_shift != 0 && index + 1 < count) {
+            limb = limb | limbs[index + 1] << 32 - bit_shift & mask32();
+        }
+        out.push(limb);
+        index = index + 1;
+    }
+    int half_word = (bits - 1) / 32;
+    int half_bit = (bits - 1) % 32;
+    if (half_word >= count || (limbs[half_word] >> half_bit & 1) == 0) {
+        return out;
+    }
+    bool is_above_half = (limbs[half_word] & (1 << half_bit) - 1) != 0;
+    int below = 0;
+    while (!is_above_half && below < half_word) {
+        is_above_half = limbs[below] != 0;
+        below = below + 1;
+    }
+    bool is_odd = out.size() > 0 && (out[0] & 1) == 1;
+    if (is_above_half || is_odd) {
+        mul_add(out, 1, 1);
+    }
+    return out;
+}
+
+/* The decimal digits of a big integer, `0` for zero, consuming it: nine digits at a time,
+ * by dividing by 10^9 from the top limb down. The remainder is below 10^9 <
+ * 2^30, so remainder * 2^32 + limb stays below 2^63. */
+str big_decimal(List<int> limbs) {
+    List<int> work = limbs;
+    int count = significant_limbs(work);
+    List<str> chunks = [];
+    while (count > 0) {
+        int remainder = 0;
+        int index = count - 1;
+        while (index >= 0) {
+            int current = remainder * 4294967296 + work[index];
+            work[index] = current / 1000000000;
+            remainder = current % 1000000000;
+            index = index - 1;
+        }
+        chunks.push(remainder.to_str());
+        while (count > 0 && work[count - 1] == 0) {
+            count = count - 1;
+        }
+    }
+    if (chunks.size() == 0) {
+        return "0";
+    }
+    List<str> parts = [chunks[chunks.size() - 1]];
+    int index = chunks.size() - 2;
+    while (index >= 0) {
+        str chunk = chunks[index];
+        parts.push("0".repeat(9 - chunk.size()) + chunk);
+        index = index - 1;
+    }
+    return parts.join("");
 }
 
 /** The float a decimal names, correctly rounded, or None if `text` is not one.
