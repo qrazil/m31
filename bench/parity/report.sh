@@ -9,8 +9,19 @@
 #   bench/parity/report.sh --check     exit 1 unless docs/c-parity.md holds
 #                                      all four outputs verbatim
 #
+# Which run is "the" run: `final` once a results/<date>-final[-HHMMSS].txt
+# exists (M9: ablate.sh sweep -l final on the branch tip), else `baseline`
+# (M2); PARITY_LABEL overrides. With `final`, the knob, cvariants and
+# census inputs are the files dated at or after the first final file (the
+# tip sweep), the Scoreboard gains before/after columns (before: the M2
+# baseline, or for a workload M2 did not have, its *-s1-before or
+# *-s2-before run), and --fixes stays the M2 decision table, read from the
+# files dated before the first final file. PARITY_LABEL=baseline prints
+# the M2 tables exactly as M2 did.
+#
 # Inputs, ordered by their "# date:" header (PARITY_RESULTS overrides the
 # directory):
+#   <date>-final[-HHMMSS].txt             run.sh -n 11 -l final --all
 #   <date>-baseline[-HHMMSS].txt          run.sh -n 11 -l baseline --all
 #                                         (run files: every file of a label is
 #                                         read, oldest first, and a later
@@ -83,17 +94,21 @@ def matching(label, ext='txt'):
     cands = [os.path.join(res, f) for f in os.listdir(res) if pat.match(f)] if os.path.isdir(res) else []
     return sorted(cands, key=lambda p: (header_date(p), p))
 
-def newest(label, ext='txt'):
-    c = matching(label, ext)
+def window(paths, since='', until=''):
+    """The paths whose "# date:" is >= since and (if until) < until."""
+    return [p for p in paths if header_date(p) >= since and (not until or header_date(p) < until)]
+
+def newest(label, ext='txt', since='', until=''):
+    c = window(matching(label, ext), since, until)
     return c[-1] if c else None
 
-def runfile(label, keep=''):
+def runfile(label, keep='', since='', until=''):
     """Rows of every run file for `label`, a later file's row replacing an
     earlier one's for the same workload (a rerun of a NOISY row, say). Only
     rows whose name starts with `keep` are read.
     Returns (the files that supplied a row, {workload: row or None})."""
     rows, src = {}, {}
-    for p in matching(label):
+    for p in window(matching(label), since, until):
         for line in open(p):
             if line.startswith('#') or not line.strip():
                 continue
@@ -110,13 +125,26 @@ def runfile(label, keep=''):
     files = sorted(set(src.values()), key=lambda p: (header_date(p), p))
     return files, rows
 
-base_p, base = runfile('baseline')
-knob = {k: runfile('ablate-' + k) for k in KNOBS}
+label = os.environ.get('PARITY_LABEL') or ('final' if matching('final') else 'baseline')
+final_p = matching('final')
+cut = header_date(final_p[0]) if final_p else ''
+# The tip sweep's inputs (final), or the M2 ones (baseline): split at the
+# first final file's date.
+since, until = (cut, '') if label != 'baseline' else ('', cut)
+base_p, base = runfile(label)
+knob = {k: runfile('ablate-' + k, since=since, until=until) for k in KNOBS}
 # The Result and Option table is about the resopt_* twins; other workloads'
 # variants (sha256's word representations) are cited by their own docs.
-cv_p, cv = runfile('cvariants', keep='resopt_')
+cv_p, cv = runfile('cvariants', keep='resopt_', since=since, until=until)
+# --fixes is the M2 decision table whatever the label.
+m2_p, m2 = runfile('baseline')
+m2knob = {k: runfile('ablate-' + k, until=cut) for k in KNOBS}
+m2cv = runfile('cvariants', keep='resopt_', until=cut)[1]
+# Before columns: M2's baseline, else the run before the S1/S2 fix that
+# added the workload.
+BEFORE = [('M2', m2_p, m2)] + [(tag, *runfile(l)) for tag, l in (('S1', 's1-before'), ('S2', 's2-before'))]
 
-cnt_p = newest('census-counters')
+cnt_p = newest('census-counters', since=since, until=until)
 cnt = {}
 if cnt_p:
     for line in open(cnt_p):
@@ -125,7 +153,7 @@ if cnt_p:
         a = line.split()
         cnt[a[0]] = dict(zip(['rc_inc', 'rc_dec', 'alloc', 'free', 'stack', 'live'], a[1:7]))
 
-es_p = newest('census-emitstat', 'tsv')
+es_p = newest('census-emitstat', 'tsv', since=since, until=until)
 es = {}
 if es_p:
     for line in open(es_p):
@@ -144,7 +172,7 @@ def rel(p):
 def ratio(r):
     return '%.2fx' % r
 
-def win(w, k):
+def win(w, k, base=base, knob=knob):
     b = base.get(w)
     r = knob[k][1].get(w)
     if not b or not r:
@@ -184,18 +212,50 @@ def main():
     P('an earlier one\'s for the same workload). CPU time is the median user+sys')
     P('of the timed runs (m31 and C alternating, pinned to one core). PARITY means m31/C <= 1.10x;')
     P('NOISY means one side\'s interquartile range was over 10% of its median.')
-    P('')
-    P('| workload | m31 (s) | C (s) | m31/C | spread | load | verdict |')
-    P('|---|---:|---:|---:|---:|---:|---|')
-    for w in names:
-        b = base[w]
-        if not b:
-            P('| %s | - | - | - | - | - | FAILED |' % w); continue
-        P('| %s | %.4f | %.4f | %s | %.1f%% | %s | %s |' % (w, b['m'], b['c'], ratio(b['ratio']), b['spread'], b['load'], b['verdict']))
-    g = geomean([base[w]['ratio'] for w in names if base[w]])
-    if g:
-        npar = sum(1 for w in names if base[w] and base[w]['ratio'] <= 1.10)
-        P('| **geometric mean** | | | **%s** | | | %d of %d at parity |' % (ratio(g), npar, len(names)))
+    if label == 'baseline':
+        P('')
+        P('| workload | m31 (s) | C (s) | m31/C | spread | load | verdict |')
+        P('|---|---:|---:|---:|---:|---:|---|')
+        for w in names:
+            b = base[w]
+            if not b:
+                P('| %s | - | - | - | - | - | FAILED |' % w); continue
+            P('| %s | %.4f | %.4f | %s | %.1f%% | %s | %s |' % (w, b['m'], b['c'], ratio(b['ratio']), b['spread'], b['load'], b['verdict']))
+        g = geomean([base[w]['ratio'] for w in names if base[w]])
+        if g:
+            npar = sum(1 for w in names if base[w] and base[w]['ratio'] <= 1.10)
+            P('| **geometric mean** | | | **%s** | | | %d of %d at parity |' % (ratio(g), npar, len(names)))
+    else:
+        bef = {}
+        for tag, ps, rows in BEFORE:
+            for w, r in rows.items():
+                if r and w not in bef:
+                    bef[w] = (tag, r['ratio'])
+        P('"before" is m31/C before the fixes: M2\'s baseline (`%s`), or for a' % rel(m2_p).replace(' + ', '` + `'))
+        P('workload M2 did not have, the run before the S1 or S2 fix that added it (`%s`). "change" is' %
+          '`, `'.join(rel(ps) for tag, ps, rows in BEFORE[1:]))
+        P('after / before - 1: negative means m31 moved closer to C. The C twins also drift between')
+        P('the two dates, so a change of a few percent is not a measured effect of the fixes.')
+        P('')
+        P('| workload | before m31/C | from | m31 (s) | C (s) | after m31/C | change | spread | load | verdict |')
+        P('|---|---:|---|---:|---:|---:|---:|---:|---:|---|')
+        for w in names:
+            b = base[w]
+            t, r0 = bef.get(w, ('-', None))
+            r0s = ratio(r0) if r0 else '-'
+            if not b:
+                P('| %s | %s | %s | - | - | - | - | - | - | FAILED |' % (w, r0s, t)); continue
+            ch = pct((b['ratio'] / r0 - 1) * 100) if r0 else '-'
+            P('| %s | %s | %s | %.4f | %.4f | %s | %s | %.1f%% | %s | %s |' % (
+                w, r0s, t, b['m'], b['c'], ratio(b['ratio']), ch, b['spread'], b['load'], b['verdict']))
+        ok = [w for w in names if base[w]]
+        g = geomean([base[w]['ratio'] for w in ok])
+        if g:
+            npar = sum(1 for w in ok if base[w]['ratio'] <= 1.10)
+            both = [w for w in ok if w in bef]
+            g0, g1 = geomean([bef[w][1] for w in both]), geomean([base[w]['ratio'] for w in both])
+            P('| **geometric mean** | **%s** | | | | **%s** | %s | | | %d of %d at parity |' % (
+                ratio(g0), ratio(g1), pct((g1 / g0 - 1) * 100), npar, len(names)))
     P('')
     P('## Breakdown')
     P('')
@@ -316,10 +376,11 @@ def fixes():
     P = out.append
     P('| fix | what | knob | geomean win (13) | best win | workloads >= 10% | approval | decision |')
     P('|---|---|---|---:|---|---|---|---|')
+    base, knob, cv = m2, m2knob, m2cv
     for fid, what, k, appr in FIXES:
-        ws = [w for w in names if base[w] and knob[k][1].get(w)]
+        ws = [w for w in sorted(base) if base[w] and knob[k][1].get(w)]
         g = geomean([knob[k][1][w]['ratio'] / base[w]['ratio'] for w in ws])
-        wins = sorted(((win(w, k), w) for w in ws), reverse=True)
+        wins = sorted(((win(w, k, base, knob), w) for w in ws), reverse=True)
         best = '%s %s' % (pct(wins[0][0]), wins[0][1]) if wins else 'n/a'
         hit = [w for v, w in wins if v is not None and v >= 10]
         if fid.startswith('F'):
