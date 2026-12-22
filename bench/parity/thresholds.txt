@@ -1,0 +1,28 @@
+# Parity regression thresholds for scripts/parity-check.sh (./dev parity-check).
+#
+# One line per workload: <workload> <max m31/C ratio>  # comment.
+# Threshold = the ratio measured on the post-fix tip x 1.10, rounded up to
+# two decimals, so a 10% slowdown relative to the C twin fails the check.
+# Source: results/2026-12-21-m8-thresholds.txt (run.sh -n 7 --all, tip 32cb124 after S1 and S2,
+# load average 1.02-1.15 during the run).
+#
+# To re-baseline after a deliberate change: ./dev parity-run -n 7 -l m8-thresholds --all,
+# then recompute every line from the new file and say why in the commit body.
+# Never raise one line to make a failing check pass without that measurement.
+
+bytescan          3.34  # measured 3.028 (m31 1.2603s, C 0.4162s, spread 3.0%), GAP
+dyncall           3.09  # measured 2.807 (m31 2.0696s, C 0.7372s, spread 7.8%), GAP
+fannkuch          1.65  # measured 1.498 (m31 0.7760s, C 0.5180s, spread 1.4%), GAP
+fib               3.82  # measured 3.464 (m31 1.4704s, C 0.4245s, spread 2.7%), GAP
+hashmap           1.30  # measured 1.178 (m31 0.8211s, C 0.6971s, spread 0.9%), GAP
+nbody             2.71  # measured 2.463 (m31 0.9589s, C 0.3894s, spread 2.0%), GAP
+resopt_opt_int    0.73  # measured 0.657 (m31 0.7327s, C 1.1149s, spread 1.0%), PARITY
+resopt_opt_str    9.79  # measured 8.898 (m31 3.6056s, C 0.4052s, spread 1.8%), GAP
+resopt_res16      0.98  # measured 0.882 (m31 0.4330s, C 0.4907s, spread 3.6%), PARITY
+resopt_res32      0.64  # measured 0.580 (m31 0.2847s, C 0.4909s, spread 2.4%), PARITY
+sha256            2.81  # measured 2.550 (m31 1.7480s, C 0.6856s, spread 1.2%), GAP
+spectral          3.25  # measured 2.951 (m31 1.2014s, C 0.4071s, spread 3.0%), GAP
+stdlib_format     1.75  # measured 1.586 (m31 1.5334s, C 0.9667s, spread 2.4%), GAP
+stdlib_math       2.54  # measured 2.306 (m31 2.1187s, C 0.9188s, spread 1.6%), GAP
+stdlib_text       3.50  # measured 3.174 (m31 3.1570s, C 0.9948s, spread 1.3%), GAP
+trees             3.82  # measured 3.464 (m31 1.0745s, C 0.3102s, spread 3.8%), GAP
