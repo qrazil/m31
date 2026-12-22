@@ -730,6 +730,13 @@ impl Lowerer {
         // of them, and each instantiation has its own concrete capture
         // types. A counter is what makes the name unique AND the emission
         // reproducible, since lowering order is fixed.
+        // The captures become fields, and a value enum holding a reference
+        // is never stored in one (docs/value-enums.md §7).
+        for (p, _) in caps {
+            if self.is_counted_value(p.ty) {
+                return Err(self.box_it(p.ty, span, "be captured by a lambda"));
+            }
+        }
         self.lambdas += 1;
         let tname = format!("__lam${}${iname}", self.lambdas);
         let tid = self.typedefs.len() as u32;

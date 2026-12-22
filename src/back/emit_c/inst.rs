@@ -412,8 +412,16 @@ pub(super) fn emit_inst(
             writeln!(o, "        rt_spawn(trampoline_{}, sa);", c_name(func)).unwrap();
             writeln!(o, "    }}").unwrap();
         }
-        Inst::RcInc { val } => writeln!(o, "    rc_inc({val});").unwrap(),
-        Inst::RcDec { val } => writeln!(o, "    rc_dec({val});").unwrap(),
+        // A value enum holding a reference is counted through its payload
+        // (`emit_value_enums`, docs/value-enums.md §7).
+        Inst::RcInc { val } => match f.ty_of(*val) {
+            IrTy::Val(t) => writeln!(o, "    rcv_inc_T{t}({val});").unwrap(),
+            _ => writeln!(o, "    rc_inc({val});").unwrap(),
+        },
+        Inst::RcDec { val } => match f.ty_of(*val) {
+            IrTy::Val(t) => writeln!(o, "    rcv_dec_T{t}({val});").unwrap(),
+            _ => writeln!(o, "    rc_dec({val});").unwrap(),
+        },
         // Read by emit_func, which passes the line on as `loc`.
         Inst::Site { .. } => {}
     }

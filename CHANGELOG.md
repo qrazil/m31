@@ -5,6 +5,20 @@ change landed on master.
 
 ## Unreleased (local branch feat/neo-reader-libs)
 
+### Changed (feat/json-fast JF3: enums with one reference payload are values)
+
+- **An enum that carries at most one reference per variant, and is never
+  stored inside anything, is a value** (docs/value-enums.md §7,
+  `lower::value_enums`). `Result<str, Error>`, `Result<Value, Error>` and
+  `Option<Value>` are a tag and a pointer, passed and returned by copy in
+  two registers, with no `rt_alloc`. The refcount is the payload's: `RcInc`
+  and `RcDec` on such a value emit `rcv_inc_T<n>`/`rcv_dec_T<n>`, a switch
+  on the tag. A field, another enum's payload or a container element keeps
+  the type boxed, decided from the declarations; a `const` local or block,
+  a lambda capture, `spawn` or moving a payload out demotes it and lowers
+  again. `Module::verify` panics if one reaches a field, a payload, a
+  runtime call, `EnumTake` or `EnumClone`. corpus/core/990.
+
 ### Changed (feat/json-fast JF2: loop fields in registers, const-aware hoisting, bounds checks)
 
 - **A loop-carried field lives in a register** (src/middle/promote.rs).

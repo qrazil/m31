@@ -45,6 +45,11 @@ impl Lowerer {
                 let snapshot = *is_const && self.const_snapshots(*ty);
                 if snapshot {
                     self.refuse_const_resource(*ty, *span)?;
+                    // A value enum holding a reference has no object for
+                    // `rt_snapshot` to freeze or copy (docs/value-enums.md §7).
+                    if self.is_counted_value(*ty) {
+                        return Err(self.box_it(*ty, *span, "be bound by `const`"));
+                    }
                 }
                 // The local must hold a +1. A borrowed source needs one added;
                 // an owned temp is handed straight over, so drop it from the
@@ -1193,6 +1198,11 @@ impl Lowerer {
                 }
                 return Err(self.unknown_variable(name, *nspan));
             };
+            // No object for `rt_freeze_enter` to freeze, and its payload may
+            // be mutable (docs/value-enums.md §7).
+            if self.is_counted_value(ty) {
+                return Err(self.box_it(ty, *nspan, "be frozen by a `const` block"));
+            }
             resolved.push((name.clone(), ty, val, was_const));
         }
 

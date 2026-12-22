@@ -329,6 +329,24 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
         writeln!(o, "typedef struct {{").unwrap();
         emit_enum_body(o, t);
         writeln!(o, "}} T{i}v;").unwrap();
+        // One that carries a reference is refcounted through it: a retain or
+        // a release reaches the payload its tag selects, and a tag with
+        // none does nothing (docs/value-enums.md §7). At most one reference
+        // per variant, so each arm is one call.
+        if t.holds_ref() {
+            for (name, op) in [("inc", "rc_inc"), ("dec", "rc_dec")] {
+                writeln!(o, "static inline void rcv_{name}_T{i}(T{i}v v) {{").unwrap();
+                writeln!(o, "    switch (v.tag) {{").unwrap();
+                for (tag, var) in t.variants.iter().enumerate() {
+                    if let Some(k) = var.payload.iter().position(|p| *p == IrTy::Ref) {
+                        writeln!(o, "    case {tag}: {op}(v.u.v{tag}.p{k}); break;").unwrap();
+                    }
+                }
+                writeln!(o, "    default: break;").unwrap();
+                writeln!(o, "    }}").unwrap();
+                writeln!(o, "}}").unwrap();
+            }
+        }
     }
 
     let mut seen = vec![false; m.types.len()];

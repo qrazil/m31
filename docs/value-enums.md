@@ -38,7 +38,7 @@ enum: a tag, eight bytes, no allocation.
 |---|---|---|
 | `int`, `float`, `bool` | yes | a scalar; a copy is the whole value |
 | `distinct int Price` | yes | erased to `int` before the IR |
-| `str`, `bytes` | **no** | a reference: a copy would have to retain, which is the refcount traffic this removes |
+| `str`, `bytes` | **no**, except under §7 | a reference: a copy would have to retain. §7 admits one reference per variant when the enum is never stored |
 | `Array<int>`, `List<T>`, `Map<K,V>`, `Chan<T>` | **no** | the same, and they are mutable, so a copy would be a second name for one object |
 | a struct | **no** | the same |
 | another value enum | **yes** | it nests as a union member, at its own size |
@@ -46,7 +46,7 @@ enum: a tag, eight bytes, no allocation.
 | a value enum inside a **boxed** enum | fine, and the outer one stays boxed | a boxed enum has the same tag-and-union layout, so the value one sits inline (§3) |
 | an enum that reaches itself | **no** | it would have no finite size — see below |
 | `Option<int>`, `Result<int, int>` | yes | generic, instantiated at a scalar |
-| `Option<str>`, `Result<bytes, E>` | no | instantiated at a reference |
+| `Option<str>`, `Result<bytes, E>` | §7 | instantiated at a reference: a value counted through it unless stored somewhere |
 | `Option<void>` | yes | monomorphisation drops a `void` payload, so `Some` carries nothing |
 
 **Recursion.** `enum Tree { Leaf; Node(int, Tree); }` is not a value enum: a
@@ -295,10 +295,9 @@ In one line: fifty million `Option<int>`s returned from a loop went from
 
 ## 6. What this does not do
 
-  - It does not make a `Result` carrying a `str` free. A payload that is
-    genuinely text still costs an object — though a boxed enum's inline
-    payload (§3) means only that one enum pays, not everything that mentions
-    it.
+  - It does not make a `Result` carrying a `str` free in every position. §7
+    makes it a value in locals, parameters and returns; stored in a field,
+    another enum's payload or a container it is still an object.
   - It does not make a big `Result` free. Over 16 bytes the value goes through
     the stack, and `apps/git`'s zlib rewrite came out 14% slower than its
     sentinel because of it (`bench/value-enums.md` §4). The two things that
@@ -306,3 +305,68 @@ In one line: fifty million `Option<int>`s returned from a loop went from
     enum's tag into its parent's — are both additive and neither is here.
   - It does not remove the allocation from a `List<Option<int>>`. §2 (1).
   - It does not change what a person writes. That is the point.
+
+## 7. Enums that carry one reference (JF3)
+
+**An enum whose variants each carry at most one reference, and which is
+never stored inside anything, is a value too: a tag and a pointer, with the
+refcount on the pointer.** `Result<str, Error>`, `Result<Value, Error>` and
+`Option<Value>` are the cases it exists for — `encoding.json` returned one
+of them from every `string()`, `value()`, `number()` and `get()`, and each
+was an `rt_alloc` and a `free`.
+
+### The rule
+
+`lower::value_enums`, second tier, after the scalar-only fixpoint of §1:
+
+  - every payload is a scalar, a scalar-only value enum, or a reference
+    (`str`, `bytes`, a collection, a struct, a boxed enum, an interface);
+  - no variant carries more than one reference, so a copy costs at most one
+    retain;
+  - the enum is **not stored anywhere**: no struct declares a field of it,
+    no enum carries it as a payload, and no container holds it (§2 (1)).
+    That is read off the declarations once. It also keeps out an enum that
+    reaches itself, since it is then its own payload.
+
+A value of such an enum lives only in locals, parameters, returns and
+temporaries. No drop, walk, copy or heap-watch function ever meets one, so
+none of them changed.
+
+### How it is counted
+
+The lowering already treats every enum as a reference — locals own a +1,
+parameters are borrowed, a call result is an owned temporary — and drops the
+refcount instructions for a value enum at the one place they are emitted
+(`Lowerer::rc_inc`/`rc_dec`). For an enum that holds a reference they are
+kept: `Lowerer::is_managed` and `ir_managed` say yes, and the C backend emits
+`rcv_inc_T<n>` / `rcv_dec_T<n>` for `RcInc`/`RcDec` on it — a `switch` on the
+tag that retains or releases the one pointer that variant carries, and does
+nothing for a variant without one. A copy of the value is a borrow of the
+pointer, exactly as copying an `Obj *` is, so every ownership rule in the
+lowering applies unchanged. A payload is immutable (§4), so two copies
+holding one pointer are indistinguishable from two references to one boxed
+enum. `Module::verify` panics if one reaches a field, a payload, a runtime
+call, `EnumTake` or `EnumClone`.
+
+### What takes it back to the heap
+
+What the declarations cannot show demotes the type and lowers the program
+again (`Lowerer::box_it`), as `spawn` already did:
+
+| site | why |
+|---|---|
+| `spawn` with it as an argument | uniqueness is checked on an object (§2 (3)) |
+| moving a `case V(T x)` binding out with `spawn`/`send` | taking a payload edits the enum |
+| a `const` local of it | `rt_snapshot` freezes an object, and the payload may be mutable |
+| a `const` block naming it | `rt_freeze_enter` freezes an object |
+| a lambda capturing it | the captures are fields |
+
+So `const`, the thread boundary and every diagnostic around them behave
+exactly as before. `corpus/core/990` exercises each case.
+
+### Size
+
+A tag and a pointer is 16 bytes and returns in two registers (§3). An enum
+whose variants also carry scalars beside the reference is larger and goes
+through memory, which is still no allocation. `json.Error` carries nothing,
+so `Result<str, json.Error>` is 16 bytes.

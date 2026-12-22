@@ -1688,7 +1688,7 @@ impl Lowerer {
             func: key,
             args: vec![arg],
         });
-        if self.types[d.0 as usize].is_managed() {
+        if self.ir_managed(self.types[d.0 as usize]) {
             self.stmt_temps.push(d);
         }
         Ok(d)

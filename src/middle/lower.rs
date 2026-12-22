@@ -833,6 +833,86 @@ fn value_enums(p: &Program, forced: &BTreeSet<String>) -> HashMap<String, u32> {
         }
     }
 
+    // Second tier: an enum that carries a REFERENCE can be a value too, as a
+    // tag and a pointer with the refcount on the pointer (docs/value-enums.md
+    // §7). `Result<str, Error>`, `Result<Value, Error>` and `Option<Value>`
+    // are the cases this exists for. The rule:
+    //
+    //   - every payload is a scalar, a scalar-only value enum (the tier
+    //     above), or a reference; and no variant carries more than ONE
+    //     reference, so a copy is at most one retain;
+    //   - the enum is never stored inside anything: not a struct's field
+    //     (a lambda's captures included, `Lowerer::lambda_wrapper`), not
+    //     another enum's payload, not a container's element (`forced`
+    //     above). A value of it lives only in locals, parameters, returns
+    //     and temporaries, so no drop, walk, copy or heap-watch function ever
+    //     meets one, and nothing but the refcount traffic of the lowering
+    //     handles it. Being stored is a property of the declarations, so it
+    //     is decided here once; this also keeps out an enum that reaches
+    //     itself, which is a payload of itself.
+    //
+    // What the type table cannot show -- a `const` binding or block, moving
+    // a payload out with `spawn`, a capture -- demotes the type and lowers
+    // again, like the thread boundary above (`Lowerer::box_it`).
+    let mut stored: BTreeSet<usize> = BTreeSet::new();
+    let mut note_stored = |t: Ty| {
+        let mut t = t;
+        while let Some(j) = decl_of(t) {
+            stored.insert(j);
+            match p.types[j].distinct_base {
+                Some(b) => t = b,
+                None => break,
+            }
+        }
+    };
+    for t in &p.types {
+        if t.is_enum {
+            for v in &t.variants {
+                for pt in &v.payload {
+                    note_stored(*pt);
+                }
+            }
+        } else {
+            for f in &t.fields {
+                note_stored(f.ty);
+            }
+        }
+    }
+    let mut refs = vec![false; p.types.len()];
+    for (i, t) in p.types.iter().enumerate() {
+        if ok[i] || !t.is_enum || forced.contains(&t.name) || stored.contains(&i) {
+            continue;
+        }
+        let fine = t.variants.iter().all(|v| {
+            let mut nrefs = 0;
+            for pt in &v.payload {
+                let mut pt = *pt;
+                while let Some(j) = decl_of(pt) {
+                    match p.types[j].distinct_base {
+                        Some(b) => pt = b,
+                        None => break,
+                    }
+                }
+                let scalar = match pt {
+                    Ty::Int | Ty::Float | Ty::Bool => true,
+                    Ty::User(_) => decl_of(pt).is_some_and(|j| ok[j]),
+                    _ => false,
+                };
+                if !scalar {
+                    if !pt.is_ref() {
+                        return false; // `void`: monomorphisation dropped it
+                    }
+                    nrefs += 1;
+                }
+            }
+            nrefs <= 1
+        });
+        refs[i] = fine;
+    }
+    for i in 0..ok.len() {
+        ok[i] = ok[i] || refs[i];
+    }
+
     p.types
         .iter()
         .enumerate()

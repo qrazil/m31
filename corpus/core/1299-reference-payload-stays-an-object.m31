@@ -1,7 +1,7 @@
-// A payload that is a reference keeps the enum on the heap: a copy would
-// have to retain it, which is the refcount traffic the value representation
-// exists to remove. This is `Option<str>`, `Result<bytes, E>` and any enum
-// carrying a collection or a struct.
+// A payload that is a reference: `str`, `bytes`, a collection, a struct.
+// Each variant carries at most one and `Holder` is never stored, so it is a
+// value counted through its payload (docs/value-enums.md §7); before JF3 it
+// was a heap object. The output is the same either way.
 
 type Item {
     int n;

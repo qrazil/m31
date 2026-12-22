@@ -16,10 +16,12 @@ pub enum IrTy {
     /// value enum, so it is a tag and a union passed and returned by copy.
     /// `u32` is its index in `Module::types`.
     ///
-    /// It is NOT managed: no header, no refcount, no allocation. `Ref` is
-    /// still the only managed shape, which is what keeps the refcount pass
-    /// mechanical (docs/ir-v0.md §2). See `docs/value-enums.md` for the rule
-    /// and for why nothing observable changes.
+    /// No header and no allocation. One whose variants carry a reference
+    /// (`TypeDef::holds_ref`) is refcounted THROUGH that reference: `RcInc`
+    /// and `RcDec` on it retain and release the payload the tag selects, so
+    /// the lowering's ownership rules apply to it unchanged. See
+    /// `docs/value-enums.md` for the rule and for why nothing observable
+    /// changes.
     Val(u32),
 }
 
@@ -34,7 +36,9 @@ impl IrTy {
         }
     }
 
-    /// Whether this shape is refcounted. Only `Ref` is.
+    /// Whether this shape is an `Obj *` with a refcount. A value enum that
+    /// holds a reference is refcounted too, but through its payload, and
+    /// only `TypeDef::holds_ref` can say so: `Lowerer::rc_inc` asks both.
     pub fn is_managed(self) -> bool {
         self == IrTy::Ref
     }
@@ -221,7 +225,9 @@ pub struct TypeDef {
     /// nothing observable changes, and the cases that are excluded.
     ///
     /// A value enum has no object: no header, no TypeInfo, no drop, walk or
-    /// copy function, and no vtable. Its values are `IrTy::Val(tid)`.
+    /// copy function, and no vtable. Its values are `IrTy::Val(tid)`. One
+    /// may carry a reference (`holds_ref`), at most one per variant, and is
+    /// then never stored inside anything (docs/value-enums.md §7).
     pub is_value: bool,
     /// The IR name of the type's destructor (`File.drop`), if it declares
     /// one. The drop function calls it before releasing any field, so the
@@ -257,6 +263,14 @@ impl TypeDef {
     /// and a value enum is a plain C struct passed by copy.
     pub fn has_no_object(&self) -> bool {
         self.is_interface || self.is_chan || self.is_distinct || self.is_value
+    }
+
+    /// Whether this is a value enum some variant of which carries a
+    /// reference: refcounted through that payload (`RcInc`/`RcDec` on it
+    /// retain and release the payload its tag selects), and never stored in
+    /// a field, a payload or a slot (docs/value-enums.md §7).
+    pub fn holds_ref(&self) -> bool {
+        self.is_value && self.variants.iter().any(|v| v.payload.contains(&IrTy::Ref))
     }
 
     /// Whether this type holds references, and therefore needs a drop
@@ -903,6 +917,12 @@ impl Module {
     /// instruction and panics rather than raising a diagnostic.
     pub fn verify(&self) {
         let bad = |f: &Func, v: Value| matches!(f.ty_of(v), IrTy::Val(_));
+        // A value enum carrying a reference is refcounted through it, and
+        // is never stored inside anything (docs/value-enums.md §7).
+        let counted = |f: &Func, v: Value| match f.ty_of(v) {
+            IrTy::Val(t) => self.types[t as usize].holds_ref(),
+            _ => false,
+        };
         let ret_of: std::collections::HashMap<&str, Option<IrTy>> = self
             .funcs
             .iter()
@@ -921,9 +941,25 @@ impl Module {
             for b in &f.blocks {
                 for i in &b.insts {
                     match i {
-                        // The refcount pass only ever touches `Ref`.
-                        Inst::RcInc { val } | Inst::RcDec { val } if bad(f, *val) => {
+                        // The refcount pass only ever touches `Ref`, and a
+                        // value enum that holds one.
+                        Inst::RcInc { val } | Inst::RcDec { val }
+                            if bad(f, *val) && !counted(f, *val) =>
+                        {
                             ice("a value enum reached a refcount operation", i)
+                        }
+                        // No field, payload or slot releases what it holds,
+                        // so one that carries a reference is never put in one.
+                        Inst::StoreField { val, .. } if counted(f, *val) => {
+                            ice("a value enum holding a reference reached a field", i)
+                        }
+                        Inst::EnumPack { args, .. } if args.iter().any(|a| counted(f, *a)) => {
+                            ice("a value enum holding a reference reached a payload", i)
+                        }
+                        Inst::EnumTake { obj, .. } | Inst::EnumClone { src: obj, .. }
+                            if bad(f, *obj) =>
+                        {
+                            ice("a value enum reached an instruction for an object", i)
                         }
                         // The runtime's generic slot is one machine word, and
                         // every collection and channel argument rides in one.

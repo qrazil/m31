@@ -1,0 +1,227 @@
+// An enum whose variants carry at most one reference each, and which is never
+// stored inside anything, is a value: a tag and a pointer, by copy, with the
+// refcount on the pointer (docs/value-enums.md §7). Every way such a value
+// is made, copied, passed, returned, matched, rebound and dropped is here,
+// and the refcount invariant (zero live objects at exit) checks the retains
+// and releases a copy now carries. Whatever needs an object -- a `const`, a
+// lambda's capture, `spawn`, a field -- takes the type back to the heap, and
+// those are here too: the output is the same either way.
+
+enum Fault {
+    Syntax;
+    Deep;
+}
+
+enum Token {
+    End;
+    Word(str);
+    Count(int);
+    Items(List<int>);
+}
+
+Result<str, Fault> word(str text, int at) {
+    if (at >= text.size()) {
+        return Result<str, Fault>.Err(Fault.Deep);
+    }
+    if (text.byte_at(at) == 32) {
+        return Result<str, Fault>.Err(Fault.Syntax);
+    }
+    return Result<str, Fault>.Ok(text.substr(at, at + 1));
+}
+
+// `?` hands the failure back unchanged and the payload out by value.
+Result<str, Fault> pair(str text, int at) {
+    str a = word(text, at)?;
+    str b = word(text, at + 1)?;
+    return Result<str, Fault>.Ok(a + b);
+}
+
+str show(Result<str, Fault> r) {
+    match (r) {
+        case Ok(str s): {
+            return "ok " + s;
+        }
+        case Err(Fault f): {
+            match (f) {
+                case Syntax: {
+                    return "syntax";
+                }
+                case Deep: {
+                    return "deep";
+                }
+            }
+        }
+    }
+}
+
+// A parameter is borrowed; returning it hands the caller its own +1.
+Token same(Token t) {
+    return t;
+}
+
+Token pick(int i) {
+    if (i % 4 == 0) {
+        return Token.End;
+    }
+    if (i % 4 == 1) {
+        return Token.Word("w" + str(i));
+    }
+    if (i % 4 == 2) {
+        return Token.Count(i);
+    }
+    return Token.Items([i, i + 1]);
+}
+
+str Token.to_str() {
+    match (this) {
+        case End: {
+            return "end";
+        }
+        case Word(str s): {
+            return "word " + s;
+        }
+        case Count(int n): {
+            return "count " + str(n);
+        }
+        case Items(List<int> xs): {
+            return "items " + str(xs.size());
+        }
+    }
+}
+
+// The payload is shared, not copied: a list reached through one copy is
+// the list reached through the other.
+int grow(Token t) {
+    match (t) {
+        case Items(List<int> xs): {
+            xs.push(99);
+            return xs.size();
+        }
+        case End: {
+            return -1;
+        }
+        case Word: {
+            return -1;
+        }
+        case Count: {
+            return -1;
+        }
+    }
+}
+
+Option<str> first_word(List<str> ws) {
+    for (str w in ws) {
+        if (w.size() > 2) {
+            return Option<str>.Some(w);
+        }
+    }
+    return Option<str>.None;
+}
+
+print(show(pair("ab", 0)));
+print(show(pair("a b", 0)));
+print(show(pair("a", 0)));
+
+// Rebinding releases the old payload and keeps the new one.
+Token t = pick(1);
+print(t);
+t = pick(3);
+print(t);
+Token u = t;
+print(grow(u));
+print(grow(t));
+print(same(pick(5)));
+t = Token.End;
+print(t);
+print(u);
+print(clone(u));
+
+// In a loop, with an early exit that leaves a value behind.
+int words = 0;
+for (int i in 0 .. 1000) {
+    Token k = pick(i);
+    match (k) {
+        case Word(str s): {
+            words = words + s.size();
+        }
+        case End: {
+        }
+        case Count: {
+        }
+        case Items: {
+        }
+    }
+    if (i == 997) {
+        break;
+    }
+}
+print(words);
+
+print(first_word(["a", "bb", "ccc", "dddd"]).or("none"));
+print(first_word(["a"]).or("none"));
+
+// A `const` binding needs an object to freeze: the type is boxed again, and
+// nothing a program can see changes.
+enum Held {
+    Empty;
+    Some2(List<int>);
+}
+
+Held keep(int n) {
+    return Held.Some2([n]);
+}
+
+const Held h = keep(4);
+match (h) {
+    case Some2(List<int> xs): {
+        print(xs[0]);
+    }
+    case Empty: {
+        print("empty");
+    }
+}
+
+// A lambda's captures are fields: boxed again.
+enum Name {
+    Anon;
+    Known(str);
+}
+
+interface Greeter {
+    str greet(str who);
+}
+
+Name n = Name.Known("ann");
+Greeter g = (str who) => match_name(n) + " greets " + who;
+print(g.greet("bob"));
+
+str match_name(Name m) {
+    match (m) {
+        case Known(str s): {
+            return s;
+        }
+        case Anon: {
+            return "?";
+        }
+    }
+}
+
+// A field: boxed, from the declarations alone.
+enum Tag {
+    NoTag;
+    Label(str);
+}
+
+type Labeled {
+    Tag tag;
+}
+
+Labeled l = Labeled(Tag.Label("x"));
+match (l.tag) {
+    case Label(str s): {
+        print("label " + s);
+    }
+    case NoTag: {
+        print("none");
+    }
+}

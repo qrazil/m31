@@ -4,7 +4,7 @@
 use super::{Lowerer, PayloadBind, Val, NO_CLONE, OWNER_MOVES};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{Inst, Value};
+use crate::middle::ir::{Inst, IrTy, Value};
 
 impl Lowerer {
     /// Hand a reference across a thread boundary -- `send` or `spawn`.
@@ -201,6 +201,13 @@ impl Lowerer {
             pb.depth,
             pb.sole_owner,
         );
+        // Taking a payload out edits the enum it lives in, and a value enum
+        // is a copy with no object to edit or check for uniqueness: the type
+        // goes back to being a heap object, as at `transfer` above.
+        if self.typedefs[tid as usize].is_value {
+            let name = self.typedefs[tid as usize].name.clone();
+            return Err(self.box_named(name, span, "have a payload moved out of it"));
+        }
         if !sole_owner {
             // The tail only when a copy is possible at all: advising `clone`
             // on a `net.Conn` would send the reader to a second error.
@@ -310,8 +317,27 @@ impl Lowerer {
     /// types (a thread boundary moves, `clone` makes a second object, `==`
     /// is the type's `eq`) keeps asking `is_ref`, which is why making an
     /// enum a value changes nothing a program can see.
+    ///
+    /// A value enum that carries a reference (docs/value-enums.md §7) IS
+    /// managed: its refcount is its payload's, so a copy retains and a
+    /// release releases exactly as a reference would.
     pub(crate) fn is_managed(&self, t: Ty) -> bool {
-        self.is_ref(t) && !self.is_value_enum(t)
+        self.is_ref(t) && (!self.is_value_enum(t) || self.is_counted_value(t))
+    }
+
+    /// Whether `t` is a value enum some variant of which carries a
+    /// reference: refcounted through it, never stored inside anything.
+    pub(super) fn is_counted_value(&self, t: Ty) -> bool {
+        matches!(self.irty(t), IrTy::Val(tid) if self.typedefs[tid as usize].holds_ref())
+    }
+
+    /// Whether an IR value of shape `t` is refcounted: a reference, or a
+    /// value enum that carries one (`RcInc`/`RcDec` on it reach the payload).
+    pub(super) fn ir_managed(&self, t: IrTy) -> bool {
+        match t {
+            IrTy::Val(tid) => self.typedefs[tid as usize].holds_ref(),
+            t => t.is_managed(),
+        }
     }
 
     /// `rc_inc`, but only on a value the IR says is managed.
@@ -321,13 +347,13 @@ impl Lowerer {
     /// it costs nothing and cannot emit `rc_inc` on a struct. The IR verifier
     /// checks that no `rc_inc` escaped this.
     pub(super) fn rc_inc(&mut self, val: Value) {
-        if self.types[val.0 as usize].is_managed() {
+        if self.ir_managed(self.types[val.0 as usize]) {
             self.push(Inst::RcInc { val });
         }
     }
 
     pub(super) fn rc_dec(&mut self, val: Value) {
-        if self.types[val.0 as usize].is_managed() {
+        if self.ir_managed(self.types[val.0 as usize]) {
             self.push(Inst::RcDec { val });
         }
     }
@@ -338,11 +364,16 @@ impl Lowerer {
     /// The `Diag` returned is never shown: the driver sees a non-empty
     /// demotion list and starts over. It is worded anyway, because a bug that
     /// let it escape should say what happened.
-    fn box_it(&mut self, t: Ty, span: Span, why: &str) -> Diag {
+    pub(super) fn box_it(&mut self, t: Ty, span: Span, why: &str) -> Diag {
         let name = match self.underlying(t) {
             Ty::User(i) => self.ty_exprs[i as usize].name.clone(),
             _ => unreachable!("only a user type can be a value enum"),
         };
+        self.box_named(name, span, why)
+    }
+
+    /// `box_it`, by the type's name.
+    fn box_named(&mut self, name: String, span: Span, why: &str) -> Diag {
         self.demote.borrow_mut().insert(name.clone());
         Diag::new(
             span,
