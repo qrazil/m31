@@ -5,7 +5,10 @@
 #
 #   scripts/parity-check.sh [-n N] [-c core]
 #
-#   -n N     timed rounds per workload (default 7, PARITY_ROUNDS overrides)
+#   -n N     timed rounds per workload (default 5, PARITY_ROUNDS overrides).
+#            5, not the 7 the M8 plan named: at -n 7 a full check took
+#            282-320 s, at the 5-minute budget; -n 5 keeps about 20%
+#            headroom. Thresholds are ratios, so they hold for any N.
 #   -c core  CPU to pin to (passed to run.sh; default: run.sh's, the last CPU)
 #
 # Steps:
@@ -42,7 +45,7 @@ cd "$ROOT"
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
-rounds=${PARITY_ROUNDS:-7}
+rounds=${PARITY_ROUNDS:-5}
 core_args=()
 while [ $# -gt 0 ]; do
     case $1 in

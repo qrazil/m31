@@ -4,7 +4,8 @@
 # Threshold = the ratio measured on the post-fix tip x 1.10, rounded up to
 # two decimals, so a 10% slowdown relative to the C twin fails the check.
 # Source: results/2026-12-21-m8-thresholds.txt (run.sh -n 7 --all, tip 32cb124 after S1 and S2,
-# load average 1.02-1.15 during the run).
+# load average 1.02-1.15 during the run). The check itself runs -n 5 (time
+# budget); the ratios hold for any round count.
 #
 # To re-baseline after a deliberate change: ./dev parity-run -n 7 -l m8-thresholds --all,
 # then recompute every line from the new file and say why in the commit body.
