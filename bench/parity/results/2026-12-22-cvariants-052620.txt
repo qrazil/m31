@@ -1,0 +1,27 @@
+# m31 vs C parity -- bench/parity/run.sh
+# date: 2026-12-22T05:26:20-06:00
+# git: bb54db15e3ca24aa33ea48de9702c1715dacd400
+# m31c: /home/nox/homelab/repo-extractions/m31-wt/stdlib/tmp/build-F2L/clone/target/release/m31c (4f385340b7db)
+# cc: cc = cc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)
+# gcc: gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)
+# clang: clang version 18.1.8 (Fedora 18.1.8-2.fc40)
+# flags: -O2 -ffp-contract=off -pthread (m31: + -I runtime, runtime as separate TU: rt.c scheduler.c runtime/reactor_epoll.c runtime/ctx_switch_x86_64.S; both -lm)
+# ablate: none
+# cpu: Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz; pinned to core 11 with taskset
+# rounds: 5 (alternating ABBA, plus one untimed output check each)
+# load average at start: 1.29 1.28 1.22
+# time = median/min user+sys CPU seconds; ratio = m31_med/c_med; spread% = max IQR/median of both sides; rss MiB; NOISY when spread% > 10
+# workload          m31_med  m31_min    c_med    c_min  ratio spread% m31_rss   c_rss  load output       verdict
+resopt_opt_int.inline0   0.7656   0.7628   1.1661   1.1616  0.657     0.4     6.3     6.1  1.29 OK           PARITY
+resopt_opt_int.inline1   0.7647   0.7616   0.7112   0.7104  1.075     1.0     6.4     6.1  1.43 OK           PARITY
+resopt_opt_str.inline0   3.6649   3.6359   0.4291   0.4231  8.541     1.9     6.3     6.0  1.43 OK           GAP
+resopt_opt_str.inline1   3.5910   3.5538   0.3384   0.3374 10.612     2.0     6.3     6.1  2.24 OK           GAP
+resopt_res16.inline0   0.4547   0.4487   0.4731   0.4636  0.961     2.2     6.4     6.0  2.24 OK           PARITY
+resopt_res16.inline1   0.4538   0.4528   0.4502   0.4496  1.008     0.9     6.4     6.1  2.14 OK           PARITY
+resopt_res32.nested32   0.2998   0.2985   0.5071   0.4948  0.591     0.7     6.4     6.1  2.13 OK           PARITY
+resopt_res32.merged24   0.2985   0.2975   0.3841   0.3820  0.777     1.4     6.3     6.1  2.13 OK           PARITY
+resopt_res32.flat16   0.2995   0.2979   0.3653   0.3523  0.820     1.4     6.3     6.1  2.12 OK           PARITY
+sha256.u32           1.8189   1.8144   0.7197   0.7145  2.527     0.3     7.2     6.1  2.03 OK           GAP
+sha256.mask64        1.8260   1.8114   1.0565   1.0539  1.728     0.8     7.2     6.1  1.80 OK           GAP
+sha256.rot64         1.8226   1.8146   0.7741   0.7731  2.354     0.2     7.3     6.0  1.57 OK           GAP
+# load average at end: 1.51 1.44 1.29
