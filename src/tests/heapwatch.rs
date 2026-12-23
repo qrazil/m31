@@ -83,7 +83,7 @@ fn a_destructor_sets_the_count_and_nothing_beside_it() {
 #[test]
 fn a_reference_field_is_in_the_type_records_field_table() {
     let c = c_of(
-        "type S { str name; int n; }\nenum E { A(str); B; }\n\
+        "type S { str name; int n; }\nenum E { A(str); B(str, str); }\n\
          S s = S(\"a\", 1);\nE e = E.A(\"x\");\nprint(s.n);",
     );
     let t = |name: &str| -> String {
