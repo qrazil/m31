@@ -957,7 +957,7 @@ revision 6 did, was well over that on allocation-bound code (+16 % to
 
 | Piece | Feasible? | Main risk | How it is caught |
 |---|---|---|---|
-| Count word fields (59 → 51 bits + NOTE, EPOCH, SAMPLED), heap watch build only | yes; the `rc_inc`/`rc_dec` fast path is static inline in `runtime/rt.h` and `rc_dec_last` is in `runtime/rt.c`, so the mask still changes in one header | a path that reads the count word raw | sanitizers + a runtime test that a retain and a release leave the fields alone |
+| Count word fields (59 → 51 bits + NOTE, EPOCH, SAMPLED), heap watch build only | yes; the `rc_inc`/`rc_dec` fast path is static inline in `runtime/rt.h` and the release (`rc_release_last`) is in `runtime/rt.c`, so the mask still changes in one header | a path that reads the count word raw | sanitizers + a runtime test that a retain and a release leave the fields alone |
 | Per-site `TypeInfo` for user types | yes; the compiler already emits one `TypeInfo` per type | a runtime type check on a user type's record | none exists; the runtime's own types are never copied (revision 7) |
 | Nothing in a default build | yes; `#if RT_HEAPWATCH` in the runtime, macros for the emitted hooks | a hook left outside them | a gate: no heap watch symbol in a default runtime, no heap watch call in a default program |
 | `live` / `lifetime` counters, mmap ledger, suspect log | yes; plain memory writes, one file per process | thread shards and file layout versioning | corpus run with the ledger read back by the tool |

@@ -666,6 +666,22 @@ still reports its allocation counts. The final sweep above is from
 `bb54db1`: dyncall 1.98x and nbody 1.66x, as predicted, and both moved
 from Remaining gaps to Exceptions. The design law is now "the free path is
 out of line" (docs/ir-v0.md §7.1, README.md, gates.sh).
+
+**F2 after the merge into feat/json-fast (JM, 2026-12-22).** feat/json-fast's
+JF1 had inlined the same fast path with a different test: unlikely immortal
+tests, decrement in place, call rt.c when the count reaches zero
+(`rc_release_last`). F2's test reads the word once and calls `rc_dec_last` at a
+count of one. The merge kept F2's test first. That made the JSON traverse walk
+3-10% slower than before the merge, so `rc_dec` is JF1's again in release
+builds. `-DRC_DEBUG` builds keep F2's test, because its `rc_dec_last` asserts
+that no decrement goes below zero. Against F2's test, on all 16 workloads
+(`results/2026-12-22-ab-jm-rc-jf1-*.txt`), fib moved +12.7% in ratio and
++12.2% direct. The other 15 moved -6.9% to +5.8% in ratio and -6.0% to +4.0%
+direct, with mixed signs. An A/B of the same code in another rt.c layout had
+dyncall at -3.3% and fannkuch at +1.1%. fib does no refcounting, and its machine
+code is the same instructions at a different address, so that change is code
+placement; aligning `rt_stack_check` alone reverses its sign. The numbers are
+in bench/json/results/jm.md.
 - **F3. GO**: 7 workloads >= 10%. The largest single win in the table: fib
   +65%, sha256 +54%, spectral +37%, resopt_opt_int +31%. The plan's leaf
   elision removes only part of the probe calls. nostackcheck removes every

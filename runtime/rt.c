@@ -277,11 +277,13 @@ __attribute__((cold)) static _Noreturn void rt_busy_gone_trap(long rc) {
             "`hash` or `eq` dropped the very map being looked in");
 }
 
-/* rt.h's rc_dec found at most one reference left: the slow path, out of
- * line so no inline caller sees the free() (docs/ir-v0.md §7.1). It is
- * written as the whole release, not just the zero case -- it re-reads the
- * word and tests the count again -- so it stays correct whatever the inline
- * test is. Not counted: rc_dec already counted the call. */
+/* The release, out of line so no inline caller sees the free()
+ * (docs/ir-v0.md §7.1). Not counted: rc_dec already counted the call.
+ *
+ * rc_dec_last is the checked whole release, which -DRC_DEBUG's rc_dec calls
+ * at a count of one or less: it re-reads the word, asserts the count is
+ * above zero, decrements and releases at zero. rc_release_last is the zero
+ * case alone, which the plain rc_dec calls once its decrement reached zero. */
 void rc_dec_last(Obj *o) {
     if (o->rc == RC_IMMORTAL) return;
     RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
@@ -289,6 +291,10 @@ void rc_dec_last(Obj *o) {
      * count is the low bits alone: a frozen object is freed like any other
      * when its last reference goes. */
     if ((--o->rc & RC_COUNT) != 0) return;
+    rc_release_last(o);
+}
+
+void rc_release_last(Obj *o) {
     /* Letting go of the last reference to a collection the runtime is in the
      * middle of sorting or probing would free the buffer under it. The
      * callback that did it -- dropping the field the receiver was read from,

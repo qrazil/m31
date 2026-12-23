@@ -384,14 +384,21 @@ objects from that analysis and is clean under `-O0` and `-O2` with
 **What may be inline, then, is everything that cannot free.** Since
 2026-12-15 (the C-parity work, docs/c-parity.md, fix F2) `rc_inc` and the
 FAST path of `rc_dec` are `static inline` in `rt.h`: the immortal test and
-the count update, nothing else. When the count is about to reach zero the
-inline `rc_dec` calls `rc_dec_last`, out of line in `rt.c`, and only that
-function -- and the release queue, drop functions and `free()` behind it --
-can free. A channel's atomic count is `rt_chan_retain`/`rt_chan_release`,
+the count update, nothing else. When the count reaches zero the
+inline `rc_dec` calls `rc_release_last`, out of line in `rt.c`, and only
+that function -- and the release queue, drop functions and `free()` behind
+it -- can free. Under `-DRC_DEBUG` `rc_dec` calls `rc_dec_last` instead at a
+count of one or less, which asserts that no decrement goes below zero and
+then releases the same way. A channel's atomic count is `rt_chan_retain`/`rt_chan_release`,
 reached from the immortal branch and also out of line in `rt.c`
-(`feat/json-fast` JF1 inlined the same fast path independently; the merge of
-`perf/c-parity` kept F2's shape and JF1's channel branch, its `cold` marks
-and its check that `rt.h`'s code never calls `free` or `realloc`). The
+(`feat/json-fast` JF1 inlined the same fast path independently. The merge of
+`perf/c-parity` first kept F2's shape -- read the word once, call
+`rc_dec_last` at a count of one -- but that measured 3-10% slower on the
+JSON traverse walk, so `rc_dec` is JF1's again: unlikely immortal tests,
+decrement in place, call `rc_release_last` at zero. It keeps F2's
+`RT_COUNT_OPS` counters, and JF1's channel branch, its `cold` marks and
+its check that `rt.h`'s code never calls `free` or `realloc`;
+bench/json/results/jm.md has the numbers). The
 emitted code's TU therefore still never contains a path from a static
 literal to `free()`, and the warning stays gone: gates.sh "runtime stays
 separate TU" compiles a TU holding a static literal that it retains and
@@ -407,29 +414,26 @@ heap-allocate literals once at startup**, so no static `Obj` exists at all —
 it costs a little startup time and removes the special case in §5.4
 entirely.
 
-The v0 shape, before the fast path moved into `rt.h`:
+The shape now, inline fast path in `rt.h` and the release in `rt.c`:
 
 ```c
 /* rt.h — included by emitted code */
 #define RC_IMMORTAL (-1)
 typedef struct Obj { long rc; const TypeInfo *ty; } Obj;
-void rc_dec_last(Obj *o);                  /* rt.c: may free */
+void rc_release_last(Obj *o);              /* rt.c: may free */
 static inline void rc_inc(Obj *o) {
-    if (o->rc == RC_IMMORTAL) return;
+    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) return;
     o->rc++;
 }
 static inline void rc_dec(Obj *o) {
-    long rc = o->rc;
-    if (rc == RC_IMMORTAL) return;
-    if ((rc & RC_COUNT) > 1) { o->rc = rc - 1; return; }
-    rc_dec_last(o);                        /* last reference: out of line */
+    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) return;
+    if (__builtin_expect((--o->rc & RC_COUNT) == 0, 0))
+        rc_release_last(o);                /* last reference: out of line */
 }
 
 /* rt.c — its own translation unit */
-void rc_dec_last(Obj *o) {
-    if (o->rc == RC_IMMORTAL) return;
-    RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
-    if ((--o->rc & RC_COUNT) == 0) { /* drop, RC_TRACK_FREE(), free */ }
+void rc_release_last(Obj *o) {
+    /* busy trap, drop, RC_TRACK_FREE(), free */
 }
 ```
 
@@ -439,7 +443,7 @@ release queue; `runtime/rt.h` and `runtime/rt.c` have them.
 The before/after timings of the inline fast path are in the F2 commit
 and in docs/c-parity.md.
 
-`alloc` calls `RC_TRACK_ALLOC()`; `rc_dec_last` calls `RC_TRACK_FREE()` on the
+`alloc` calls `RC_TRACK_ALLOC()`; the release calls `RC_TRACK_FREE()` on the
 transition to zero. Under `-DRC_DEBUG` the two must balance at exit, which is
 oracle layer 4.
 

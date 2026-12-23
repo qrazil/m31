@@ -8,12 +8,19 @@ change landed on master.
 ### Changed (feat/json-fast JM: perf/c-parity and 0.15.0 merged in)
 
 - **perf/c-parity (on master 0.15.0) is merged into feat/json-fast.** The
-  refcount fast path both branches inlined keeps F2's shape (`rc_dec`
-  decrements in place while the count is above one and hands the rest to
-  `rc_dec_last` in rt.c; `RT_COUNT_OPS` counters) with JF1's channel
-  branch in the immortal test (`rt_chan_retain`/`rt_chan_release`, cold).
-  gates.sh keeps both checks: no `free`/`realloc` in rt.h's code, and the
-  static-literal probe under gcc and clang. `-ffp-contract=off` now also
+  refcount fast path both branches inlined is JF1's shape: unlikely
+  immortal tests, `rc_dec` decrements in place and calls `rc_release_last`
+  (rt.c) when the count reaches zero, and a channel's count goes through
+  the cold `rt_chan_retain`/`rt_chan_release`. From F2 it keeps the
+  `RT_COUNT_OPS` counters and `rc_dec_last`, the checked release that
+  `-DRC_DEBUG` builds call at a count of one or less. The merge first kept
+  F2's test (read the word once, call rt.c at a count of one); that made
+  the JSON traverse walk 3-10% slower (twitter, citm_catalog, catalog).
+  Against F2's test, JF1's moves the parity workloads by code placement
+  only; fib, which does no refcounting, is +12% from its new address
+  (bench/json/results/jm.md). gates.sh keeps both checks: no
+  `free`/`realloc` in rt.h's code, and the static-literal probe under gcc
+  and clang. `-ffp-contract=off` now also
   builds programs in apps/build.sh, bench/ab/ab.sh, bench/json/run.py and
   scripts/nr-build.sh, as it does in build.sh and scripts/run.sh.
 - **The parity runner builds with the placement flags.** bench/parity/run.sh

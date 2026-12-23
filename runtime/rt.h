@@ -310,19 +310,25 @@ typedef struct {
 /* Retain and release (docs/ir-v0.md §7.1). The fast path is inline, here:
  * the immortal test and the count update, nothing else. Everything that can
  * free -- the last reference going, the drop function, the release queue,
- * the busy trap, the RC_DEBUG underflow assert -- is rc_dec_last, out of
- * line in rt.c. That split is load-bearing: an inline path that reaches
- * free() lets gcc see a free of a static literal object and warn
- * -Wfree-nonheap-object (gates.sh "runtime stays separate TU" checks it).
+ * the busy trap -- is rc_release_last (or, under -DRC_DEBUG, rc_dec_last),
+ * out of line in rt.c. That split is
+ * load-bearing: an inline path that reaches free() lets gcc see a free of a
+ * static literal object and warn -Wfree-nonheap-object (gates.sh "runtime
+ * stays separate TU" checks it).
  *
  * Emitted code still says rc_inc/rc_dec and nothing else, so whether they
  * are atomic stays a choice made here, not in any backend.
  *
- * rc_dec's test is on the count bits alone (RC_COUNT masks off the flags and
- * heap watch's fields): more than one reference, decrement in place and
- * return; one (or, in a buggy program, none), hand the object to rt.c, which
- * re-reads the word, asserts and releases. An immortal object has every bit
- * set, so it is tested for first.
+ * rc_dec decrements in place and tests the count bits alone (RC_COUNT masks
+ * off the flags and heap watch's fields): when they reach zero,
+ * rc_release_last releases the object. An immortal object has every bit
+ * set, so it is tested for first. Both immortal tests are marked unlikely.
+ * This is JF1's shape. perf/c-parity's F2 read the word once and called
+ * rt.c at a count of one; after the merge that measured 3-10% slower on
+ * the JSON traverse walk. Going back to this shape moved the parity
+ * workloads by placement noise only (bench/json/results/jm.md). Under -DRC_DEBUG
+ * rc_dec keeps F2's test instead and calls rc_dec_last, which asserts that
+ * no decrement goes below zero.
  *
  * A channel is the one immortal object with a real count: its header says
  * RC_IMMORTAL and its count is a separate atomic field of the Chan, so the
@@ -338,7 +344,11 @@ typedef struct {
 extern const TypeInfo rt_chan_type;
 __attribute__((cold)) void rt_chan_retain(Obj *o);
 __attribute__((cold)) void rt_chan_release(Obj *o);
+/* At most one reference is left: check, decrement, release at zero (rt.c,
+ * the -DRC_DEBUG path). */
 void rc_dec_last(Obj *o);
+/* The count of `o` has just reached zero: release it (rt.c). */
+void rc_release_last(Obj *o);
 #ifdef RT_COUNT_OPS
 void rt_count_rc(bool dec);
 #define RT_COUNT_RC(dec) rt_count_rc(dec)
@@ -348,7 +358,7 @@ void rt_count_rc(bool dec);
 
 static inline void rc_inc(Obj *o) {
     RT_COUNT_RC(false);
-    if (o->rc == RC_IMMORTAL) {
+    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) {
         if (__builtin_expect(o->ty == &rt_chan_type, 0)) rt_chan_retain(o);
         return;
     }
@@ -357,16 +367,19 @@ static inline void rc_inc(Obj *o) {
 
 static inline void rc_dec(Obj *o) {
     RT_COUNT_RC(true);
-    long rc = o->rc;
-    if (rc == RC_IMMORTAL) {
+    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) {
         if (__builtin_expect(o->ty == &rt_chan_type, 0)) rt_chan_release(o);
         return;
     }
-    if (__builtin_expect((rc & RC_COUNT) > 1, 1)) {
-        o->rc = rc - 1;
+#ifdef RC_DEBUG
+    if ((o->rc & RC_COUNT) > 1) {
+        o->rc--;
         return;
     }
     rc_dec_last(o);
+#else
+    if (__builtin_expect((--o->rc & RC_COUNT) == 0, 0)) rc_release_last(o);
+#endif
 }
 
 /* The queue `rc_dec` releases a graph with, saved across a destructor's body
