@@ -205,9 +205,6 @@ struct Loader {
     /// Whether any file mentions `chars` or `from_chars`, and so needs
     /// `stdlib::TEXT` -- see `mentions_text`.
     wants_text: bool,
-    /// Set by a module that mentions `simd8x32`, or imports `__cpu` itself:
-    /// the emitted C calls into lib/__cpu.m31.
-    wants_cpu: bool,
 }
 
 /// A loaded program, and where each module was read from, so a diagnostic
@@ -262,7 +259,6 @@ pub fn load(entry: &str) -> Result<Loaded, Located> {
         arena: Vec::new(),
         wants_floatfmt: false,
         wants_text: false,
-        wants_cpu: false,
     };
     let entry_site = Site {
         path: entry.to_string(),
@@ -308,23 +304,6 @@ pub fn load(entry: &str) -> Result<Loaded, Located> {
             l.root.clone(),
         )?;
         order.splice(0..0, extra);
-    }
-
-    // The feature level for `simd8x32` is language source as well
-    // (lib/__cpu.m31). Unless something imported it already, it is loaded
-    // here, its own imports first.
-    if l.wants_cpu && !l.done.contains_key(crate::resolve::stdlib::CPU) {
-        let cm = crate::resolve::stdlib::CPU;
-        let site = Site {
-            path: display_path(cm),
-            root: l.root.clone(),
-            dotted: false,
-            embedded: true,
-            shown: cm.to_string(),
-            looked_for: String::new(),
-        };
-        let extra = l.visit(cm, site, Some((&name, Span::new(1, 1))))?;
-        order.extend(extra);
     }
 
     // Concatenate in dependency order: a module is appended after everything
@@ -466,12 +445,7 @@ impl Loader {
         // file of the same name beside the program is a COLLISION rather
         // than an override -- module names are globally unique, and `math`
         // is taken.
-        let hidden = if name == crate::resolve::stdlib::CPU {
-            crate::resolve::stdlib::embedded(name)
-        } else {
-            None
-        };
-        if let Some(text) = crate::resolve::stdlib::source(name).or(hidden) {
+        if let Some(text) = crate::resolve::stdlib::source(name) {
             if std::path::Path::new(path).exists() {
                 let (importer, span) = from.expect("an embedded module is always imported");
                 return Err(Located {
@@ -575,9 +549,7 @@ impl Loader {
         // any, is still looked for at the same place, so that `visit` can
         // refuse it as a collision rather than shadow it.
         let from_stdlib = self.paths.get(importer).is_some_and(|p| p.starts_with('<'));
-        if crate::resolve::stdlib::by_path(&shown).is_some()
-            || (from_stdlib && shown == crate::resolve::stdlib::CPU)
-        {
+        if crate::resolve::stdlib::by_path(&shown).is_some() {
             if !from_stdlib && segs.len() > 1 {
                 let first = &segs[0];
                 if crate::resolve::deps::declares(root, first)? {
@@ -748,12 +720,6 @@ impl Loader {
         }
         if mentions_text(&toks) {
             self.wants_text = true;
-        }
-        if toks
-            .iter()
-            .any(|t| t.tok == crate::front::lexer::Tok::KwSimd8x32)
-        {
-            self.wants_cpu = true;
         }
         let mut parser = Parser::with_arena(toks, std::mem::take(&mut self.arena));
         if stdlib {

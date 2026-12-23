@@ -16,8 +16,6 @@ pub enum IrTy {
     /// and every operation on it come from the prelude the emitter writes
     /// (src/back/emit_c/simd.rs).
     Simd,
-    /// A `simd8x32`, passed and returned by copy like `Simd`.
-    Simd32,
     /// A **value enum**: an enum whose every payload is a scalar or another
     /// value enum, so it is a tag and a union passed and returned by copy.
     /// `u32` is its index in `Module::types`.
@@ -39,7 +37,6 @@ impl IrTy {
             IrTy::I1 => "bool".to_string(),
             IrTy::Ref => "Obj *".to_string(),
             IrTy::Simd => "m31_simd8x16".to_string(),
-            IrTy::Simd32 => "m31_simd8x32".to_string(),
             IrTy::Val(i) => format!("T{i}v"),
         }
     }
@@ -138,7 +135,6 @@ pub enum SimdOp {
     AndNot,
     Not,
     Mask,
-    Lookup,
 }
 
 impl SimdOp {
@@ -157,7 +153,6 @@ impl SimdOp {
             SimdOp::AndNot => "and_not",
             SimdOp::Not => "not",
             SimdOp::Mask => "mask",
-            SimdOp::Lookup => "lookup",
         }
     }
 }
@@ -508,8 +503,6 @@ pub enum Inst {
         dst: Value,
         op: SimdOp,
         args: Vec<Value>,
-        /// The operands are `simd8x32`, not `simd8x16`.
-        wide: bool,
     },
     /// `v? = call f(args)`
     Call {
@@ -1235,15 +1228,7 @@ fn show_inst(i: &Inst) -> String {
         Inst::EnumClone { dst, src, tid } => format!("{dst} = enum_clone T{tid} {src}"),
         Inst::Not { dst, src } => format!("{dst} = not {src}"),
         Inst::BitCount { dst, op, src } => format!("{dst} = {} {src}", op.name()),
-        Inst::Simd {
-            dst,
-            op,
-            args: a,
-            wide,
-        } => {
-            let width = if *wide { "32" } else { "" };
-            format!("{dst} = simd{width}.{} {}", op.name(), args(a))
-        }
+        Inst::Simd { dst, op, args: a } => format!("{dst} = simd.{} {}", op.name(), args(a)),
         Inst::Call { dst, func, args: a } => match dst {
             Some(d) => format!("{d} = call {func}({})", args(a)),
             None => format!("call {func}({})", args(a)),

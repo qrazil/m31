@@ -492,19 +492,29 @@ bool did_index_structure(str text, List<int> positions, List<int> backslashes) {
     int run_carry = 0;
     int base = 0;
     while (base < size) {
-        simd8x32 first = simd8x32.splat(' ');
-        simd8x32 second = first;
+        simd8x16 first = simd8x16.splat(' ');
+        simd8x16 second = first;
+        simd8x16 third = first;
+        simd8x16 fourth = first;
         if (base + 64 <= size) {
-            first = simd8x32.load(text, base);
-            second = simd8x32.load(text, base + 32);
+            first = simd8x16.load(text, base);
+            second = simd8x16.load(text, base + 16);
+            third = simd8x16.load(text, base + 32);
+            fourth = simd8x16.load(text, base + 48);
         } else {
             // Past the end reads as spaces, which mean nothing.
-            first = simd8x32.load_padded(text, base, ' ');
+            first = simd8x16.load_padded(text, base, ' ');
+            if (base + 16 < size) {
+                second = simd8x16.load_padded(text, base + 16, ' ');
+            }
             if (base + 32 < size) {
-                second = simd8x32.load_padded(text, base + 32, ' ');
+                third = simd8x16.load_padded(text, base + 32, ' ');
+            }
+            if (base + 48 < size) {
+                fourth = simd8x16.load_padded(text, base + 48, ' ');
             }
         }
-        int backslash = equal_bits(first, second, '\\');
+        int backslash = equal_bits(first, second, third, fourth, '\\');
         int escaped = 0;
         if ((backslash | escaped_carry) != 0) {
             /* A byte is escaped when an odd run of backslashes ends just
@@ -521,7 +531,7 @@ bool did_index_structure(str text, List<int> positions, List<int> backslashes) {
                 escaped_carry = 1;
             }
         }
-        int quotes = equal_bits(first, second, '"') & ~escaped;
+        int quotes = equal_bits(first, second, third, fourth, '"') & ~escaped;
         // Prefix xor: set from each opening quote up to its closing one.
         int inside = quotes ^ quotes << 1;
         inside = inside ^ inside << 2;
@@ -530,15 +540,17 @@ bool did_index_structure(str text, List<int> positions, List<int> backslashes) {
         inside = inside ^ inside << 16;
         inside = inside ^ inside << 32 ^ string_carry;
         string_carry = inside >> 63;
-        if ((control_bits(first, second) & inside) != 0) {
+        if ((control_bits(first, second, third, fourth) & inside) != 0) {
             return false;
         }
         // `[` and `]` differ from `{` and `}` in the 0x20 bit only.
-        const simd8x32 lower = simd8x32.splat(' ');
-        const simd8x32 first_folded = first.or(lower);
-        const simd8x32 second_folded = second.or(lower);
-        int structural = equal_bits(first_folded, second_folded, '{') | equal_bits(first_folded, second_folded, '}') | equal_bits(first, second, ':') | equal_bits(first, second, ',');
-        int space = equal_bits(first, second, ' ') | equal_bits(first, second, '\n') | equal_bits(first, second, '\t') | equal_bits(first, second, '\r');
+        const simd8x16 lower = simd8x16.splat(' ');
+        const simd8x16 first_folded = first.or(lower);
+        const simd8x16 second_folded = second.or(lower);
+        const simd8x16 third_folded = third.or(lower);
+        const simd8x16 fourth_folded = fourth.or(lower);
+        int structural = equal_bits(first_folded, second_folded, third_folded, fourth_folded, '{') | equal_bits(first_folded, second_folded, third_folded, fourth_folded, '}') | equal_bits(first, second, third, fourth, ':') | equal_bits(first, second, third, fourth, ',');
+        int space = equal_bits(first, second, third, fourth, ' ') | equal_bits(first, second, third, fourth, '\n') | equal_bits(first, second, third, fourth, '\t') | equal_bits(first, second, third, fourth, '\r');
         int run = ~(structural | space | quotes | inside);
         int starts = run & ~(run << 1 | run_carry);
         run_carry = run >> 63 & 1;
@@ -561,16 +573,16 @@ void push_positions(List<int> positions, int base, int bits) {
     }
 }
 
-// Bit i is set when byte i of the 64 in the two vectors is `octet`.
-int equal_bits(simd8x32 first, simd8x32 second, int octet) {
-    const simd8x32 wanted = simd8x32.splat(octet);
-    return first.equal(wanted).mask() | second.equal(wanted).mask() << 32;
+// Bit i is set when byte i of the 64 in the four vectors is `octet`.
+int equal_bits(simd8x16 first, simd8x16 second, simd8x16 third, simd8x16 fourth, int octet) {
+    const simd8x16 wanted = simd8x16.splat(octet);
+    return first.equal(wanted).mask() | second.equal(wanted).mask() << 16 | third.equal(wanted).mask() << 32 | fourth.equal(wanted).mask() << 48;
 }
 
 // Bit i is set when byte i is a C0 control character.
-int control_bits(simd8x32 first, simd8x32 second) {
-    const simd8x32 space = simd8x32.splat(' ');
-    return first.less_than(space).mask() | second.less_than(space).mask() << 32;
+int control_bits(simd8x16 first, simd8x16 second, simd8x16 third, simd8x16 fourth) {
+    const simd8x16 space = simd8x16.splat(' ');
+    return first.less_than(space).mask() | second.less_than(space).mask() << 16 | third.less_than(space).mask() << 32 | fourth.less_than(space).mask() << 48;
 }
 
 const int EVEN_BITS = 0x5555_5555_5555_5555;

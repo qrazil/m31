@@ -21,8 +21,8 @@ impl Mono {
         for a in &e.args {
             args.push(self.subst_ty(*a, sub, span)?);
         }
-        if let Some(&v) = args.iter().find(|t| t.is_simd()) {
-            return Err(simd_outside_locals(v, "a type argument or an element", span));
+        if args.contains(&Ty::Simd) {
+            return Err(simd_outside_locals("a type argument or an element", span));
         }
 
         // `Chan<T>` has no declaration to instantiate: the runtime owns its
@@ -109,8 +109,8 @@ impl Mono {
         let mut fields = Vec::new();
         for f in &decl.fields {
             let ty = self.subst_ty(f.ty, &sub, f.span)?;
-            if ty.is_simd() {
-                return Err(simd_outside_locals(ty, "a field or an element", f.span));
+            if ty == Ty::Simd {
+                return Err(simd_outside_locals("a field or an element", f.span));
             }
             // A field has to hold something. Unlike a payload, it cannot
             // simply vanish: a construction names it, and so does every read.
@@ -149,8 +149,8 @@ impl Mono {
             let mut payload = Vec::new();
             for t in &v.payload {
                 let t = self.subst_ty(*t, &sub, v.span)?;
-                if t.is_simd() {
-                    return Err(simd_outside_locals(t, "an enum payload", v.span));
+                if t == Ty::Simd {
+                    return Err(simd_outside_locals("an enum payload", v.span));
                 }
                 if t != Ty::Void {
                     payload.push(t);
@@ -308,8 +308,8 @@ impl Mono {
         let mut fields = Vec::new();
         for f in &t.fields {
             let ty = self.subst_ty(f.ty, sub, f.span)?;
-            if ty.is_simd() {
-                return Err(simd_outside_locals(ty, "a field", f.span));
+            if ty == Ty::Simd {
+                return Err(simd_outside_locals("a field", f.span));
             }
             fields.push(Param {
                 doc: None,
@@ -330,8 +330,8 @@ impl Mono {
             let mut payload = Vec::new();
             for p in &v.payload {
                 let p = self.subst_ty(*p, sub, v.span)?;
-                if p.is_simd() {
-                    return Err(simd_outside_locals(p, "an enum payload", v.span));
+                if p == Ty::Simd {
+                    return Err(simd_outside_locals("an enum payload", v.span));
                 }
                 payload.push(p);
             }
@@ -348,8 +348,8 @@ impl Mono {
         };
         // A distinct type would be a second name the storage rules and the
         // methods would both have to see through, for no use yet.
-        if let Some(b) = distinct_base.filter(|b| b.is_simd()) {
-            return Err(simd_outside_locals(b, "the base of a distinct type", t.span));
+        if distinct_base == Some(Ty::Simd) {
+            return Err(simd_outside_locals("the base of a distinct type", t.span));
         }
         Ok(TypeDecl {
             doc: None,
@@ -371,13 +371,12 @@ impl Mono {
 
 /// The rule every storage position breaks the same way
 /// (docs/simd-decision.md): a `simd8x16` is never inside an object.
-pub(super) fn simd_outside_locals(ty: Ty, what: &str, span: Span) -> Diag {
+pub(super) fn simd_outside_locals(what: &str, span: Span) -> Diag {
     Diag::new(
         span,
         format!(
-            "a `{}` cannot be {what}; it lives only in locals, parameters and \
-             return values. Keep its `mask()` or its lanes instead",
-            if ty == Ty::Simd32 { "simd8x32" } else { "simd8x16" }
+            "a `simd8x16` cannot be {what}; it lives only in locals, parameters and \
+             return values. Keep its `mask()` or its lanes instead"
         ),
     )
 }

@@ -405,20 +405,6 @@ pub fn check_destructor_decls(p: &Program) -> Result<(), Diag> {
             )
             .in_module(&t.module));
         }
-        // A function that holds a `simd8x32` is compiled twice, and a call
-        // through an interface has one signature.
-        if let Some(m) = t
-            .methods
-            .iter()
-            .find(|m| m.ret == Ty::Simd32 || m.params.iter().any(|p| p.ty == Ty::Simd32))
-        {
-            return Err(Diag::new(
-                m.span,
-                "an interface cannot take or return a `simd8x32`; \
-                 pass its `mask()` or its lanes instead",
-            )
-            .in_module(&t.module));
-        }
     }
     for f in &p.funcs {
         let Some(recv) = &f.recv else { continue };
@@ -651,7 +637,6 @@ fn ir_ty(t: Ty) -> IrTy {
         Ty::Bool => IrTy::I1,
         Ty::Str | Ty::Bytes => IrTy::Ref,
         Ty::Simd => IrTy::Simd,
-        Ty::Simd32 => IrTy::Simd32,
         Ty::User(_) => IrTy::Ref,
         Ty::Void => unreachable!("void is not a value type"),
     }

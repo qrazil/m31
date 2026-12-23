@@ -374,8 +374,14 @@ reference). Two predictions follow:
 
 - **`simd32x4`, `simd64x2`** are reserved by name for 32- and 64-bit lanes.
   They are not built: JSON needs only octets.
-- **`simd8x32` and `lookup`** come with J13 if it is kept. Its numbers,
-  whether kept or reverted, are recorded here.
+- **`simd8x32` and `lookup`** were built (J13, f12cd9c) and reverted. The AVX2
+  stage 1 ran, but end to end it gained at most 5% on json.Doc parse over the
+  SSE2 baseline (`bench/json/results/j13.md`), short of the 10% on 3 of 4 bar
+  files needed to keep a second clone of every function that uses the type, a
+  CPUID dispatch and a new module. Revisit when stage 2 is cheap enough for
+  stage 1 to show, or when a user needs the 32-lane type or `lookup`; that
+  commit is the start. Until then the "If J13 is kept" paragraph under
+  Dispatch is a design only.
 - **A store** (`v.store(b, at)` into a `bytes`) waits for a user. Stringify's
   escape scan only reads.
 - **Lane shifts and byte shuffles** (`shift_lanes`, `interleave`) wait for a

@@ -2,12 +2,7 @@
 # Every simd8x16 lowering against the lane-at-a-time reference
 # (docs/simd-decision.md), on random vectors: tests/simd/equiv.c.
 #
-#   bash tests/simd/equiv.sh [--arch x86_64|aarch64|riscv64] [--level avx2]
-#
-# Every run covers simd8x16 and the baseline clone's simd8x32. --level avx2
-# (x86-64 only, on a CPU that has AVX2) makes the native side's simd8x32 the
-# AVX2 clone's helpers; M31_SIMD=off leaves the baseline, as it does in a
-# program.
+#   bash tests/simd/equiv.sh [--arch x86_64|aarch64|riscv64]
 #
 # No --arch runs all three. The host's own architecture is built with gcc and
 # clang at -O0 and -O2; another one with clang and an lld (the Rust
@@ -23,23 +18,15 @@ cd "$(dirname "$0")/../.."
 . ./config.sh
 
 arches=(x86_64 aarch64 riscv64)
-level=""
-while [ $# -gt 0 ]; do
-    case $1 in
-        --arch)
-            case ${2:-} in
-                x86_64|aarch64|riscv64) arches=("$2") ;;
-                *) echo "equiv.sh: unknown --arch '${2:-}'" >&2; exit 2 ;;
-            esac
-            shift 2 ;;
-        --level)
-            [ "${2:-}" = avx2 ] || { echo "equiv.sh: unknown --level '${2:-}'" >&2; exit 2; }
-            level=avx2
-            shift 2 ;;
-        *) echo "usage: equiv.sh [--arch x86_64|aarch64|riscv64] [--level avx2]" >&2; exit 2 ;;
+if [ "${1:-}" = "--arch" ]; then
+    case ${2:-} in
+        x86_64|aarch64|riscv64) arches=("$2") ;;
+        *) echo "equiv.sh: unknown --arch '${2:-}'" >&2; exit 2 ;;
     esac
-done
-case ${M31_SIMD:-} in off|0) level="" ;; esac
+elif [ $# -gt 0 ]; then
+    echo "usage: equiv.sh [--arch x86_64|aarch64|riscv64]" >&2
+    exit 2
+fi
 
 LANGC=${LANGC:-./target/debug/$LANG_BIN}
 CASES=${CASES:-1000000}
@@ -87,10 +74,8 @@ build_and_run() {
     for f in "${cc[@]}"; do
         case $f in --ld-path=*) ;; *) compile+=("$f") ;; esac
     done
-    local wide=()
-    [ "$level" = avx2 ] && [ "$lowering" = sse2 ] && wide=(-DAVX2_SIDE)
     if ! { "${compile[@]}" -DSIDE=ref -DM31_SIMD_REFERENCE -c tests/simd/equiv.c -o "$WORK/ref.o" &&
-           "${compile[@]}" -DSIDE=native ${wide[@]+"${wide[@]}"} -c tests/simd/equiv.c -o "$WORK/native.o" &&
+           "${compile[@]}" -DSIDE=native -c tests/simd/equiv.c -o "$WORK/native.o" &&
            "${compile[@]}" -DSIDE=words -DM31_SIMD_SCALAR -c tests/simd/equiv.c -o "$WORK/words.o" &&
            "${cc[@]}" -nostdlib -static -o "$WORK/equiv" tests/simd/equiv.c \
                "$WORK/ref.o" "$WORK/native.o" "$WORK/words.o"; } 2>"$WORK/err"; then

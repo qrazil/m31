@@ -11,13 +11,10 @@
 
 enum op {
     OP_SPLAT, OP_LOAD, OP_LOAD_PADDED, OP_LANE, OP_EQUAL, OP_LESS_THAN,
-    OP_AND, OP_OR, OP_XOR, OP_AND_NOT, OP_NOT, OP_MASK, OP_LOOKUP,
-    /* The same, on simd8x32, in the same order. */
-    OP_WIDE, OP_COUNT = 2 * OP_WIDE
+    OP_AND, OP_OR, OP_XOR, OP_AND_NOT, OP_NOT, OP_MASK, OP_COUNT
 };
 
-/* a, b: the operand bytes. p, q: the op's ints. out: 32 result bytes, the
- * upper half zero for a simd8x16 op. */
+/* a, b: the operand bytes. p, q: the op's ints. out: 16 result bytes. */
 typedef void side_fn(int op, const uint8_t *a, const uint8_t *b, int64_t p, int64_t q,
                      uint8_t *out);
 
@@ -40,53 +37,8 @@ const char *JOIN(lowering_, SIDE)(void) {
 #endif
 }
 
-/* --level avx2: the native side's simd8x32 is the clone's. */
-#if defined(AVX2_SIDE)
-#define WIDE_TARGET M31_AVX2_TARGET
-#define WIDE(name) m31_simd8x32_avx2_##name
-typedef m31_simd8x32_avx2 wide;
-#else
-#define WIDE_TARGET
-#define WIDE(name) m31_simd8x32_##name
-typedef m31_simd8x32 wide;
-#endif
-
-WIDE_TARGET static void wide_side(int op, const uint8_t *a, const uint8_t *b, int64_t p,
-                                  int64_t q, uint8_t *out) {
-    wide va = WIDE(from)(a);
-    wide vb = WIDE(from)(b);
-    wide r = va;
-    int64_t n = 0;
-    int is_int = 0;
-    switch (op) {
-    case OP_SPLAT: r = WIDE(splat)(p); break;
-    case OP_LOAD: r = WIDE(load)(a, p, q); break;
-    case OP_LOAD_PADDED: r = WIDE(load_padded)(a, p, q, b[0]); break;
-    case OP_LANE: n = WIDE(lane)(va, p); is_int = 1; break;
-    case OP_EQUAL: r = WIDE(equal)(va, vb); break;
-    case OP_LESS_THAN: r = WIDE(less_than)(va, vb); break;
-    case OP_AND: r = WIDE(and)(va, vb); break;
-    case OP_OR: r = WIDE(or)(va, vb); break;
-    case OP_XOR: r = WIDE(xor)(va, vb); break;
-    case OP_AND_NOT: r = WIDE(and_not)(va, vb); break;
-    case OP_NOT: r = WIDE(not)(va); break;
-    case OP_MASK: n = WIDE(mask)(va); is_int = 1; break;
-    case OP_LOOKUP: r = WIDE(lookup)(va, m31_simd8x16_from(b)); break;
-    }
-    if (is_int) {
-        memset(out, 0, 32);
-        memcpy(out, &n, sizeof n);
-    } else {
-        memcpy(out, &r, 32);
-    }
-}
-
 void JOIN(side_, SIDE)(int op, const uint8_t *a, const uint8_t *b, int64_t p, int64_t q,
                        uint8_t *out) {
-    if (op >= OP_WIDE) {
-        wide_side(op - OP_WIDE, a, b, p, q, out);
-        return;
-    }
     m31_simd8x16 va = m31_simd8x16_from(a);
     m31_simd8x16 vb = m31_simd8x16_from(b);
     m31_simd8x16 r = va;
@@ -105,10 +57,9 @@ void JOIN(side_, SIDE)(int op, const uint8_t *a, const uint8_t *b, int64_t p, in
     case OP_AND_NOT: r = m31_simd8x16_and_not(va, vb); break;
     case OP_NOT: r = m31_simd8x16_not(va); break;
     case OP_MASK: n = m31_simd8x16_mask(va); is_int = 1; break;
-    case OP_LOOKUP: r = m31_simd8x16_lookup(va, vb); break;
     }
-    memset(out, 0, 32);
     if (is_int) {
+        memset(out, 0, 16);
         memcpy(out, &n, sizeof n);
     } else {
         memcpy(out, &r, 16);
@@ -199,9 +150,9 @@ const char *lowering_ref(void);
 const char *lowering_native(void);
 const char *lowering_words(void);
 
-static const char *const op_name[OP_WIDE] = {
+static const char *const op_name[OP_COUNT] = {
     "splat", "load", "load_padded", "lane", "equal", "less_than",
-    "and", "or", "xor", "and_not", "not", "mask", "lookup",
+    "and", "or", "xor", "and_not", "not", "mask",
 };
 
 static uint64_t state = UINT64_C(0x9e3779b97f4a7c15);
@@ -222,57 +173,53 @@ static uint8_t random_byte(void) {
 }
 
 static int differ(const uint8_t *x, const uint8_t *y) {
-    for (int i = 0; i < 32; i++)
+    for (int i = 0; i < 16; i++)
         if (x[i] != y[i]) return 1;
     return 0;
 }
 
 static int run(void) {
-    /* 15 of misalignment + 15 of offset + 32 lanes + 32 of tail. */
-    static uint8_t buffer[96], other[32];
+    /* 15 of misalignment + 15 of offset + 16 lanes + 16 of tail. */
+    static uint8_t buffer[64], other[16];
     uint64_t bad_native = 0, bad_words = 0;
     for (int op = 0; op < OP_COUNT; op++) {
-        int base = op % OP_WIDE, lanes = op < OP_WIDE ? 16 : 32;
         uint64_t native = 0, words = 0;
         for (long i = 0; i < CASES; i++) {
             uint8_t *a = buffer + i % 16;
-            for (int k = 0; k < 80; k++) a[k] = random_byte();
-            for (int k = 0; k < 32; k++) other[k] = random_byte();
-            /* Lookup indices are mostly in range. */
-            if (base == OP_LOOKUP && i % 2 == 0)
-                for (int k = 0; k < 32; k++) a[k] &= 31;
+            for (int k = 0; k < 48; k++) a[k] = random_byte();
+            for (int k = 0; k < 16; k++) other[k] = random_byte();
             /* A quarter of the pairs share about half their lanes. */
             if (i % 4 == 0) {
                 uint64_t shared = next();
-                for (int k = 0; k < 32; k++)
+                for (int k = 0; k < 16; k++)
                     if (shared >> k & 1) other[k] = a[k];
             }
             int64_t p = 0, q = 0;
-            int64_t offset = i / (lanes + 1) % 16, tail = i % (lanes + 1);
-            if (base == OP_SPLAT) p = i % 256;
-            if (base == OP_LANE) p = i % lanes;
-            if (base == OP_LOAD) {
+            int64_t offset = i / 17 % 16, tail = i % 17;
+            if (op == OP_SPLAT) p = i % 256;
+            if (op == OP_LANE) p = i % 16;
+            if (op == OP_LOAD) {
                 q = offset;
-                p = offset + lanes + tail;
+                p = offset + 16 + tail;
             }
-            if (base == OP_LOAD_PADDED) {
+            if (op == OP_LOAD_PADDED) {
                 q = offset;
                 p = offset + tail;
             }
-            uint8_t want[32], got[32];
+            uint8_t want[16], got[16];
             side_ref(op, a, other, p, q, want);
             /* The loads, lane and splat share code with the reference, so
              * they are also checked against the definition here. */
-            if (base == OP_LOAD || base == OP_LOAD_PADDED || base == OP_LANE || base == OP_SPLAT) {
-                uint8_t defined[32] = {0};
-                for (int k = 0; k < lanes; k++) {
-                    if (base == OP_SPLAT) defined[k] = (uint8_t)p;
-                    else if (base == OP_LANE) defined[k] = k == 0 ? a[p] : 0;
+            if (op == OP_LOAD || op == OP_LOAD_PADDED || op == OP_LANE || op == OP_SPLAT) {
+                uint8_t defined[16];
+                for (int k = 0; k < 16; k++) {
+                    if (op == OP_SPLAT) defined[k] = (uint8_t)p;
+                    else if (op == OP_LANE) defined[k] = k == 0 ? a[p] : 0;
                     else defined[k] = q + k < p ? a[q + k] : other[0];
                 }
                 if (differ(defined, want)) {
                     say("reference breaks the definition: ");
-                    say(op_name[base]);
+                    say(op_name[op]);
                     say("\n");
                     return 1;
                 }
@@ -284,8 +231,8 @@ static int run(void) {
         }
         if (native || words) {
             say("  ");
-            say(op_name[base]);
-            say(lanes == 32 ? " (32): " : ": ");
+            say(op_name[op]);
+            say(": ");
             say(lowering_native());
             say(" ");
             say_number(native);
