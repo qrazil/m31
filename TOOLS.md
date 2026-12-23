@@ -18,12 +18,15 @@ same outputs.
 | `test` | `cargo test` | `RUST_TEST_THREADS=1`, heavy 1G |
 | `gates` | `gates.sh` | grep the log for `FAILED`; XFAIL lines are expected failures |
 | `gates-quick` | `gates.sh --quick` | compiler-only gates, no corpus |
-| `corpus` | `scripts/run.sh` | gcc/clang x -O0/-O2, twins, refcount invariant |
+| `corpus` | `bench/load/run.sh` | what `./dev load` runs, without the lock and heavy wrapper |
+| `bench/load/load.m31` | `load gen` (the generator) and `load run` (orchestrator and table) |
+| `scripts/run.sh` | gcc/clang x -O0/-O2, twins, refcount invariant |
 | `json-suite` | `tests/json/suite.sh` | `--simd=scalar`, `--doc`, `--pin` |
 | `json-diff` | `tests/json/diff.py` | `--build OUT ... [--simd=scalar]`, `--old/--new [--doc]`, `--oracle python` |
 | `json-bench` | `bench/json/run.py --scratch $M31_JSON_SCRATCH` | `--check`, `--verify`, `--variant simd\|scalar`, `--m31-env K=V` |
 | `simd-equiv` | `tests/simd/equiv.sh [--arch A]` | every simd lowering against the reference; `CASES=n` (default 1e6); missing qemu/clang/lld is skipped |
 | `ab` | `bench/ab/ab.sh OUT A_ROOT B_ROOT RUNS [PROGRAM...]` | program-wide A/B; each side built as its root's build.sh builds (placement flags from its runtime/arch.sh); `XCFLAGS` adds to both; outputs compared; prints B/A medians and the scan probe's ns/byte |
+| `load` | `bench/load/run.sh` | the runtime load suite (docs/load-testing.md): quick by default, `--full`, `--scenario A,B`, `--base REV`, `--ref go`, `--rounds N`, `--soak MIN`; results in `tmp/load/<date>-<time>/` |
 | `g6` | `$M31_NEO_READER/tests/perf/rounds.py` | book-list rounds against Rust |
 | `nr-build` | `scripts/nr-build.sh` | neo_reader at `--rev` linked against each `NAME=TREE` runtime; one emit, binaries in `target/nr-build/nr-NAME` |
 
@@ -50,7 +53,7 @@ A verb whose script does not exist yet prints `not yet` and exits 2.
 | script | what |
 |---|---|
 | `build.sh SRC [-o OUT] [--heapwatch] [--simd=simd\|scalar]` | compile one program; `--simd=scalar` passes `-DM31_SIMD_SCALAR` to cc |
-| `gates.sh [--quick]` | every gate; `xfail` lines print XFAIL/XPASS and are not counted |
+| `gates.sh [--quick]` | every gate; `GATE_LOAD=auto\|1\|0` controls the load-suite gate; `xfail` lines print XFAIL/XPASS and are not counted |
 | `scripts/run.sh` | the differential corpus |
 | `scripts/one.sh <corpus case>` | one corpus case with run.sh semantics (`TMPDIR=$PWD/tmp/<label>`) |
 | `scripts/sanitize.sh` | every corpus program under ASan+UBSan |
@@ -84,3 +87,7 @@ A verb whose script does not exist yet prints `not yet` and exits 2.
     ./dev parity-run -n 11 --all
     ./dev emitstat bench/trees/trees.m31
     ./dev parity-check --selftest                   # exit 0: the guard bites
+    ./dev load                                   # quick tier, this tree
+    ./dev load --base $(git merge-base HEAD master)
+    ./dev load --full --base master --ref go
+    ./dev load --scenario ramp-go --ref go --base 145cf9b

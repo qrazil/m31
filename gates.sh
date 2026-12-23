@@ -667,6 +667,28 @@ if [ $quick -eq 0 ]; then
     run "sanitizers (ASan, UBSan)" bash scripts/sanitize.sh
 fi
 
+# The load suite's quick tier against the merge base (docs/load-testing.md,
+# docs/concurrency.md section 10), when the scheduler, green threads, reactor
+# or rt.c's channel/park code differ from it. GATE_LOAD=auto (default) does
+# that; 1 always runs it, 0 never does. GATE_LOAD_BASE names the branch to
+# take the merge base with (default master). About 5 minutes.
+load_mode=${GATE_LOAD:-auto}
+if [ "$load_mode" != 0 ]; then
+    load_mb=$(git merge-base HEAD "${GATE_LOAD_BASE:-master}" 2>/dev/null || true)
+    load_hit=0
+    if [ "$load_mode" = 1 ]; then
+        load_hit=1
+    elif [ -n "$load_mb" ]; then
+        if git diff --name-only "$load_mb" -- 'runtime/scheduler*' 'runtime/greenthread*' 'runtime/reactor*' | grep -q . ||
+            git diff "$load_mb" -- runtime/rt.c | grep -E '^[-+]' | grep -qiE 'chan|park|wake'; then
+            load_hit=1
+        fi
+    fi
+    if [ $load_hit -eq 1 ] && [ -n "$load_mb" ]; then
+        run "load suite vs merge base" bash bench/load/run.sh --base "$load_mb"
+    fi
+fi
+
 echo
 if [ $fail -eq 0 ]; then
     printf '\033[32mall gates passed\033[0m\n'

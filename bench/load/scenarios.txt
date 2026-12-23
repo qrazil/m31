@@ -1,0 +1,103 @@
+# The load suite's scenarios (docs/load-testing.md has what each protects).
+#
+#   NAME  TIERS  KIND  key=value ...
+#
+# TIERS: quick (./dev load), full (./dev load --full), extra (only by name).
+# KIND:  http       fresh `server` per run, driven by `load gen`
+#        probe      the side's own `probe` binary (in-process runtime patterns)
+#        coldstart  wall time of `probe noop`
+#
+# Every key=value that is not one of these goes to gen (http) or probe:
+#   cmp=M+,M-@TOL   compare the median with the base side: + higher is better,
+#                   - lower is better; FAIL past the tolerance (default tol=,
+#                   else 5%); *_ms differences under 0.5 ms are never a FAIL
+#   check=M<=V      absolute bound on the side under test (also >=, ==)
+#   target=M>=go    reported against the Go side (ref=go), never a FAIL
+#   srv=A,B,...     extra server arguments
+#   levels=L,...    one fresh server per level; {c} in arguments becomes L and
+#                   metrics are prefixed c<L>.; adds knee_level, knee_rps, dip_pct
+#   sample=S        sample server RSS every S s (rss_growth_mb)
+#   allow_err=1     error counters do not fail the scenario
+#   rounds_cap=N    at most N rounds per side (the soak)
+# Any counter ending in .err, lost, .bad or stuck that is nonzero in any round
+# fails the scenario. Tolerances above 5% are set from self-vs-self noise
+# (docs/load-testing.md, "Noise").
+#
+# gen: g=NAME:CLIENTS:PATH[:close][:post=KB][:timeout=MS][:retry][:expect=TEXT]
+#      secs= warm_ms= phases=SECSxCLIENTS,... (first group) rate= workers= path=
+#      idle= silent= dribble= slowread= (background clients)  mode=herd n= rounds=
+#      connect=1 expect=
+
+# 1 steady closed loop
+steady-1     quick,full  http g=main:1:/ secs=2 cmp=main.rps+@0.50,main.p99_ms-@0.50
+steady-16    full        http g=main:16:/ secs=2 cmp=main.rps+@0.10,main.p99_ms-@0.25
+steady-64    quick,full  http g=main:64:/ secs=2 cmp=main.rps+@0.10,main.p99_ms-@0.25,srv.vcsw_per_req-@0.25
+steady-256   quick,full  http g=main:256:/ secs=2 cmp=main.rps+@0.10,main.p99_ms-@0.25
+steady-1000  full        http g=main:1000:/ secs=3 warm_ms=1000 cmp=main.rps+@0.10,main.p99_ms-@0.25
+
+# 2 open loop, constant arrival rate (latency from the scheduled send time)
+open-loop    full        http rate=5000 workers=128 path=/ secs=3 cmp=open.p99_ms-@0.25,open.p999_ms-@0.50 check=open.rps>=4500
+
+# 3 step ramp (SCALING.md) with the post-c=500 dip check; Go reference side
+ramp         full        http ref=go levels=100,250,500,1000,2500,5000,10000,20000 g=main:{c}:/ secs=3 warm_ms=1000 cmp=c100.total.rps+@0.10,c500.total.rps+@0.10,c1000.total.rps+@0.10,c2500.total.rps+@0.10,c5000.total.rps+@0.10,c10000.total.rps+@0.15,c1000.main.p99_ms-@0.25,c5000.main.p99_ms-@0.25,dip_pct-@0.50 target=c1000.total.rps>=go,c2500.total.rps>=go,c5000.total.rps>=go,c1000.main.p99_ms<=go,c2500.main.p99_ms<=go,c5000.main.p99_ms<=go
+ramp-quick   extra       http ref=go levels=100,250,500,1000 g=main:{c}:/ secs=2 warm_ms=500 cmp=c100.total.rps+@0.10,c500.total.rps+@0.10,c1000.total.rps+@0.10,c1000.main.p99_ms-@0.25 target=c1000.total.rps>=go,c1000.main.p99_ms<=go
+ramp-go      extra       http ref=go levels=1000,2500,5000,10000,20000 g=main:{c}:/ secs=3 warm_ms=1000 cmp=c1000.total.rps+@0.10,c2500.total.rps+@0.10,c5000.total.rps+@0.10,c10000.total.rps+@0.15,c5000.main.p99_ms-@0.25 target=c1000.total.rps>=go,c2500.total.rps>=go,c5000.total.rps>=go,c1000.main.p99_ms<=go,c2500.main.p99_ms<=go,c5000.main.p99_ms<=go
+
+# 4 spike: 16 clients, 160 at once for 1 s, back to 16; recovery time
+spike        quick,full  http g=main:160:/ phases=2x16,1x160,2x16 cmp=ph1.rps+@0.10,ph2.p99_ms-@0.25 check=recovery_ms<=1000
+
+# 5 thundering herds
+herd-chan    quick,full  probe herd-chan n=10000 rounds=5 cmp=wake.p99_ms-@0.25,spread_ms-@0.25 check=wake.max_ms<=1000
+herd-accept  quick,full  http mode=herd n=1000 rounds=5 connect=1 path=/ cmp=herd.p99_ms-@0.25,herd.spread_ms-@0.25 check=herd.ok>=5000
+herd-timer   quick,full  probe herd-timer n=10000 rounds=2 cmp=late.p99_ms-@0.25 check=late.max_ms<=250,late_starts==0
+herd-cache   quick,full  http mode=herd n=500 rounds=5 path=/cache?key={r}&ms=50 expect=1 cmp=herd.p99_ms-@0.25 check=herd.ok>=2500,herd.max_ms<=500
+
+# 6 connection churn: connect, one request, close
+churn        quick,full  http g=churn:32:/:close secs=2 cmp=churn.rps+@0.10,churn.p99_ms-@0.25
+
+# 7 many idle keep-alive connections plus a small active set
+idle-keepalive full      http idle=5000 g=active:16:/ secs=3 cmp=active.rps+@0.10,active.p99_ms-@0.25,srv.rss_mb-@0.10
+
+# 8 slow clients: silent half-requests and slow readers must be cut by the
+#   server's timeouts, dribblers kept; the active set must not notice
+slowloris    full        http srv=--io-timeout-ms,1000 silent=200 dribble=200 slowread=20 g=active:16:/ secs=4 cmp=active.rps+@0.10,active.p99_ms-@0.25
+
+# 9 large payloads, down (1 MiB responses) and up (1 MiB request bodies)
+large        full        http g=down:8:/big?kb=1024 g=up:8:/echo:post=1024 secs=3 cmp=down.rps+@0.10,up.rps+@0.10,down.p99_ms-@0.25
+
+# 10 mixed CPU-bound + hand-off-heavy requests; carriers all busy
+mixed        quick,full  http g=hot:64:/hot?n=8 g=cpu:12:/cpu?us=20000 secs=3 cmp=hot.rps+@0.10,hot.p99_ms-@0.25,cpu.rps+@0.10,srv.busy_threads+@0.20
+
+# 11 long CPU tasks: a hand-off then 50 ms of computation; queued work must
+#    start on another carrier within the kept-wake bound (1 ms + monitor tick)
+starvation   quick,full  probe starvation hogs=4 rounds=60 hog_ms=50 shorts=200 cmp=wake.p50_ms-@0.25,short.p50_ms-@0.25 check=stall_max_ms<=10
+
+# 12 fan-out / fan-in over channels
+fanout       full        probe fanout c=64 k=16 workers=32 work_us=20 secs=2 cmp=ops_per_s+@0.10,gather.p99_ms-@0.25
+
+# 13 producer/consumer imbalance: bounded channel, memory stays bounded
+backpressure full        probe backpressure producers=16 cap=64 work_us=50 secs=2 cmp=consumed_per_s+@0.10 check=rss_growth_mb<=32
+
+# 14 hot spot: one actor green thread, in process and behind HTTP
+hotspot      full        probe hotspot g=1000 secs=2 cmp=ops_per_s+@0.10,rtt.p99_ms-@0.25
+hotspot-http full        http g=hot:256:/hot secs=2 cmp=hot.rps+@0.10,hot.p99_ms-@0.25
+
+# 15 blocking file IO (read + write + fsync) mixed with plain requests
+file-io      full        http g=file:32:/file?kb=64&sync=1 g=net:32:/ secs=3 cmp=net.rps+@0.40,net.p99_ms-@0.50,file.rps+@0.40
+
+# 16 retry storm: 512 clients retrying 503s at once on a 32-slot server, then 16
+retry-storm  full        http srv=--limit,32 g=storm:512:/limited?ms=5:retry phases=2x512,2x16 cmp=ph0.rps+@0.15,ph1.p99_ms-@0.25 check=ph0.rps>=3000
+
+# 17 mass timeouts: 500 requests that time out together, a healthy set beside
+mass-timeouts full       http g=to:500:/sleep?ms=300:timeout=50 g=ok:16:/ phases=2x500,2x0 cmp=ok.p99_ms-@0.25,ok.rps+@0.10 check=to.timeouts>=500
+
+# 18 allocation storm: RSS comes back between storms (no leak)
+alloc-storm  full        probe alloc-storm g=64 ms=1000 cmp=allocs_per_s+@0.10 check=rss_growth_mb<=16
+
+# 19 spawn storm (1M short green threads), a 100k parked burst; cold start
+spawn-storm  full        probe spawn-storm n=1000000 burst=100000 cmp=spawns_per_s+@0.10,parked_kb_each-@0.10
+cold-start   full        coldstart n=20 cmp=start.p50_ms-@0.25
+
+# 20 soak (--soak N minutes; default 2) and stress-to-break (find the knee)
+soak         full        http rounds_cap=1 sample=10 g=main:64:/ phases=30x64,30x64,30x64,30x64 cmp=ph3.p99_ms-@0.25 check=rss_growth_mb<=16,p99_drift<=1.5
+stress       full        http levels=1000,2000,4000,8000,16000 g=main:{c}:/ secs=3 warm_ms=1000 cmp=knee_rps+@0.10

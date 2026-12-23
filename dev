@@ -12,6 +12,7 @@
 #   HEAVY            the heavy runner (default: ~/mine/ai-kit/toolkit/bin/heavy;
 #                    when missing the job runs under the lock alone)
 #   M31_JSON_SCRATCH scratch dir for json-bench (corpus/, refs/, base/)
+#   LOAD_SCRATCH     base checkouts and builds for `load --base` (default tmp/load/build)
 #   M31_NEO_READER   neo_reader checkout for g6 and nr-build
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")" && pwd)
@@ -41,6 +42,9 @@ usage: ./dev <verb> [args...]
   simd-equiv [ARGS]    vector-op equivalence across lowerings: tests/simd/equiv.sh
   ab OUT A B RUNS [P]  program-wide A/B of two m31 roots: bench/ab/ab.sh
                        (trees valenum-result valenum-option zlib sha1 sha256 scan)
+  load [ARGS]          the load suite: bench/load/run.sh (docs/load-testing.md)
+                       quick (<= 5 min) | --full | --scenario NAME[,NAME]
+                       [--base REV] [--ref go] [--rounds N] [--soak MIN]
   g6 ARGS              neo_reader book-list rounds: $M31_NEO_READER/tests/perf/rounds.py
   nr-build ARGS        neo_reader against m31 runtime trees: scripts/nr-build.sh
                        [--rev REV] [--out DIR] [--m31c PATH] NAME=TREE...
@@ -119,6 +123,7 @@ case $verb in
         fi
         heavy_run 1G bash tests/simd/equiv.sh "$@"
         ;;
+    load) heavy_run 2G bash bench/load/run.sh "$@" ;;
     g6)
         : "${M31_NEO_READER:?g6 needs M31_NEO_READER (a neo_reader checkout)}"
         heavy_run 1G python3 -I "$M31_NEO_READER/tests/perf/rounds.py" "$@"

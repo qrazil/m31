@@ -1,0 +1,1750 @@
+/* The load suite's generator and orchestrator (docs/load-testing.md).
+ *
+ *   load gen  key=value ...    drive one server, print key=value results
+ *   load run  key=value ...    run scenarios.txt against one or more sides,
+ *                              interleaved, and write the PASS/FAIL table
+ *
+ * One generator binary serves every side of a comparison, so a --base run
+ * compares servers and runtimes, never two generators. ./dev load wraps
+ * `load run`; nothing here needs anything but the m31 standard library. */
+import net;
+import io;
+import os;
+import fs;
+import proc;
+import timer;
+import LOAD_kit;
+
+// --- arguments ----------------------------------------------------------------
+
+str arg(List<str> argv, str name, str fallback) {
+    for (str item in argv) {
+        if (item.starts_with(name + "=")) {
+            return item.substr(name.size() + 1, item.size());
+        }
+    }
+    return fallback;
+}
+
+int iarg(List<str> argv, str name, int fallback) {
+    return arg(argv, name, "").parse_int().or(fallback);
+}
+
+List<str> all_values(List<str> argv, str name) {
+    List<str> found = [];
+    for (str item in argv) {
+        if (item.starts_with(name + "=")) {
+            found.push(item.substr(name.size() + 1, item.size()));
+        }
+    }
+    return found;
+}
+
+/* =============================================================================
+ * The generator
+ * ============================================================================= */
+
+// One keep-alive HTTP/1.1 client connection with its own read buffer.
+type Http {
+    net.Conn connection;
+    bytes buffer;
+    bool is_keep;
+    bytes body;
+}
+
+// Read until `want` bytes are buffered: 0 ok, -1 error/closed, -2 timeout.
+int Http.fill_to(int want) {
+    while (buffer.size() < want) {
+        match (connection.read(65536)) {
+            case Ok(bytes got): {
+                if (got.size() == 0) {
+                    return -1;
+                }
+                buffer.extend(got);
+            }
+            case Err(io.Error error): {
+                if (is_timeout(error)) {
+                    return -2;
+                }
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+// One exchange. The status, or -1 (error/closed) or -2 (read timeout).
+int Http.call(bytes request) {
+    match (connection.write(request)) {
+        case Ok(int count): {
+        }
+        case Err(io.Error error): {
+            return -1;
+        }
+    }
+    bytes sep = "\r\n\r\n".to_bytes();
+    int head_end = -1;
+    while (head_end < 0) {
+        match (buffer.index_of(sep)) {
+            case Some(int offset): {
+                head_end = offset + 4;
+            }
+            case None: {
+                int round = fill_to(buffer.size() + 1);
+                if (round < 0) {
+                    return round;
+                }
+            }
+        }
+    }
+    str head = buffer.substr(0, head_end).utf8().or("").to_lower();
+    if (head.size() < 12) {
+        return -1;
+    }
+    int status = head.substr(9, 12).parse_int().or(-1);
+    int length = header_int(head, "content-length:");
+    is_keep = !head.contains("connection: close");
+    int body_result = fill_to(head_end + length);
+    if (body_result < 0) {
+        return body_result;
+    }
+    body = buffer.substr(head_end, head_end + length);
+    buffer.drop_front(head_end + length);
+    return status;
+}
+
+Result<Http, str> dial(int port, int timeout_ms) {
+    match (net.connect("127.0.0.1", port)) {
+        case Ok(net.Conn connection): {
+            match (connection.set_nodelay(true)) {
+                case Ok(bool is_on): {
+                }
+                case Err(net.Error error): {
+                }
+            }
+            if (timeout_ms > 0) {
+                match (connection.set_read_timeout(timeout_ms)) {
+                    case Ok(bool set_r): {
+                    }
+                    case Err(net.Error error): {
+                    }
+                }
+            }
+            bytes batch = [];
+            bytes none = [];
+            return Result<Http, str>.Ok(Http(connection, batch, true, none));
+        }
+        case Err(net.Error error): {
+            return Result<Http, str>.Err(error.to_str());
+        }
+    }
+}
+
+bool is_timeout(io.Error error) {
+    match (error) {
+        case Other(int code): {
+            return code == 11;
+        }
+        case NotFound: {
+            return false;
+        }
+        case PermissionDenied: {
+            return false;
+        }
+        case IsDirectory: {
+            return false;
+        }
+        case NotADirectory: {
+            return false;
+        }
+        case AlreadyExists: {
+            return false;
+        }
+        case NotEmpty: {
+            return false;
+        }
+        case InvalidUtf8: {
+            return false;
+        }
+    }
+}
+
+int header_int(str head, str name) {
+    match (head.index_of(name)) {
+        case Some(int offset): {
+            int counter = offset + name.size();
+            while (counter < head.size() && head.byte_at(counter) == 32) {
+                counter = counter + 1;
+            }
+            int value = 0;
+            while (counter < head.size() && head.byte_at(counter) >= 48 && head.byte_at(counter) <= 57) {
+                value = value * 10 + head.byte_at(counter) - 48;
+                counter = counter + 1;
+            }
+            return value;
+        }
+        case None: {
+            return 0;
+        }
+    }
+}
+
+bytes request_bytes(str path, bool is_close, int post_kb) {
+    str method = "GET";
+    if (post_kb > 0) {
+        method = "POST";
+    }
+    str head = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+    if (is_close) {
+        head = head + "Connection: close\r\n";
+    }
+    if (post_kb > 0) {
+        head = head + "Content-Length: " + (post_kb * 1024).to_str() + "\r\n";
+    }
+    bytes out = (head + "\r\n").to_bytes();
+    if (post_kb > 0) {
+        bytes payload = [121; post_kb * 1024];
+        out.extend(payload);
+    }
+    return out;
+}
+
+// What a client reports: counter deltas and (start_ms, latency_us) pairs.
+type Batch {
+    int group;
+    List<int> recs;
+    int ok_count;
+    int error_count;
+    int timeouts;
+    int s503;
+    int retries;
+    int bad;
+    bool is_last;
+}
+
+Batch new_batch(int group) {
+    List<int> round = [];
+    return Batch(group, round, 0, 0, 0, 0, 0, 0, false);
+}
+
+// Hand a full batch to the collector and start a fresh one.
+Batch flush(Chan<Batch> out, Batch batch_two, int group) {
+    Batch sent = Batch(batch_two.group, clone(batch_two.recs), batch_two.ok_count, batch_two.error_count, batch_two.timeouts, batch_two.s503, batch_two.retries, batch_two.bad, batch_two.is_last);
+    send(out, sent);
+    return new_batch(group);
+}
+
+// --- closed loop (and churn, retry, timeouts, phases) ------------------------
+
+int phase_at(Array<int> ph_end, int token) {
+    int counter = 0;
+    while (counter < ph_end.size() - 1 && token >= ph_end[counter]) {
+        counter = counter + 1;
+    }
+    return counter;
+}
+
+void closed_client(Chan<Batch> out, int group, int index, str path, bool is_close, int post_kb, int timeout_ms, bool is_retry, str expect, int port, int started, int end_ns, Array<int> ph_end, Array<int> ph_clients) {
+    bytes request = request_bytes(path, is_close, post_kb);
+    Batch batch_two = new_batch(group);
+    Option<Http> current = Option<Http>.None;
+    while (timer.monotonic_ns() < end_ns) {
+        if (ph_end.size() > 0) {
+            int phase = phase_at(ph_end, timer.monotonic_ns());
+            if (index >= ph_clients[phase]) {
+                current = Option<Http>.None;
+                timer.sleep_ms(2);
+                continue;
+            }
+        }
+        bool is_fresh = false;
+        match (current) {
+            case Some(Http open_http): {
+            }
+            case None: {
+                is_fresh = true;
+            }
+        }
+        int start = timer.monotonic_ns();
+        if (is_fresh) {
+            match (dial(port, timeout_ms)) {
+                case Ok(Http opened): {
+                    current = Option<Http>.Some(opened);
+                }
+                case Err(str why): {
+                    batch_two.error_count = batch_two.error_count + 1;
+                    timer.sleep_ms(5);
+                    continue;
+                }
+            }
+        }
+        int status = -1;
+        bool is_keep = false;
+        bool is_body_ok = true;
+        match (current) {
+            case Some(Http hist): {
+                status = hist.call(request);
+                is_keep = hist.is_keep;
+                if (status == 200 && expect.size() > 0) {
+                    is_body_ok = hist.body.utf8().or("") == expect;
+                }
+            }
+            case None: {
+            }
+        }
+        int done = timer.monotonic_ns();
+        if (status == 200) {
+            batch_two.ok_count = batch_two.ok_count + 1;
+            if (!is_body_ok) {
+                batch_two.bad = batch_two.bad + 1;
+            }
+            batch_two.recs.push((start - started) / 1000000);
+            batch_two.recs.push((done - start) / 1000);
+        } else if (status == 503) {
+            batch_two.s503 = batch_two.s503 + 1;
+            if (is_retry) {
+                batch_two.retries = batch_two.retries + 1;
+            }
+        } else if (status == -2) {
+            batch_two.timeouts = batch_two.timeouts + 1;
+            is_keep = false;
+            if (is_retry) {
+                batch_two.retries = batch_two.retries + 1;
+            }
+        } else {
+            batch_two.error_count = batch_two.error_count + 1;
+            is_keep = false;
+        }
+        if (is_close || !is_keep) {
+            current = Option<Http>.None;
+        }
+        if (batch_two.recs.size() >= 1024) {
+            batch_two = flush(out, batch_two, group);
+        }
+    }
+    batch_two.is_last = true;
+    send(out, batch_two);
+}
+
+// --- open loop: latency from the scheduled send time ------------------------
+
+void open_worker(Chan<Batch> out, int group, int slot, int workers, int period_ns, str path, int port, int started, int end_ns) {
+    bytes request = request_bytes(path, false, 0);
+    Batch batch_two = new_batch(group);
+    Option<Http> current = Option<Http>.None;
+    int cursor = 0;
+    while (true) {
+        int sched = started + (slot + cursor * workers) * period_ns;
+        cursor = cursor + 1;
+        if (sched >= end_ns) {
+            break;
+        }
+        int wait_ns = sched - timer.monotonic_ns();
+        if (wait_ns >= 1000000) {
+            timer.sleep_ms(wait_ns / 1000000);
+        }
+        bool is_fresh = false;
+        match (current) {
+            case Some(Http open_http): {
+            }
+            case None: {
+                is_fresh = true;
+            }
+        }
+        if (is_fresh) {
+            match (dial(port, 0)) {
+                case Ok(Http opened): {
+                    current = Option<Http>.Some(opened);
+                }
+                case Err(str why): {
+                    batch_two.error_count = batch_two.error_count + 1;
+                    continue;
+                }
+            }
+        }
+        int status = -1;
+        match (current) {
+            case Some(Http hist): {
+                status = hist.call(request);
+            }
+            case None: {
+            }
+        }
+        int done = timer.monotonic_ns();
+        if (status == 200) {
+            batch_two.ok_count = batch_two.ok_count + 1;
+            batch_two.recs.push((sched - started) / 1000000);
+            batch_two.recs.push((done - sched) / 1000);
+        } else {
+            batch_two.error_count = batch_two.error_count + 1;
+            current = Option<Http>.None;
+        }
+        if (batch_two.recs.size() >= 1024) {
+            batch_two = flush(out, batch_two, group);
+        }
+    }
+    batch_two.is_last = true;
+    send(out, batch_two);
+}
+
+// --- auxiliary clients: idle keep-alive, silent, dribbling, slow readers ----
+
+/* kind 0 idle: one request, hold the connection, one more request at the end.
+ * kind 1 silent: half a request head, then nothing; the server must close.
+ * kind 2 dribble: a header byte every 200 ms until the end, then the rest.
+ * kind 3 slowread: ask for 16 MiB and read none of it until the end. */
+void aux_client(Chan<Batch> out, int group, int kind, int port, int started, int end_ns) {
+    Batch batch_two = new_batch(group);
+    match (dial(port, 0)) {
+        case Ok(Http hist): {
+            int start = timer.monotonic_ns();
+            if (kind == 0) {
+                if (hist.call(request_bytes("/", false, 0)) == 200) {
+                    batch_two.ok_count = batch_two.ok_count + 1;
+                } else {
+                    batch_two.error_count = batch_two.error_count + 1;
+                }
+                while (timer.monotonic_ns() < end_ns) {
+                    timer.sleep_ms(50);
+                }
+                if (hist.call(request_bytes("/", false, 0)) == 200) {
+                    batch_two.ok_count = batch_two.ok_count + 1;
+                } else {
+                    batch_two.error_count = batch_two.error_count + 1;
+                }
+            } else if (kind == 1) {
+                match (hist.connection.write("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n".to_bytes())) {
+                    case Ok(int written): {
+                    }
+                    case Err(io.Error error): {
+                    }
+                }
+                int left_ms = (end_ns - timer.monotonic_ns()) / 1000000;
+                if (left_ms < 1) {
+                    left_ms = 1;
+                }
+                match (hist.connection.set_read_timeout(left_ms)) {
+                    case Ok(bool is_set): {
+                    }
+                    case Err(net.Error failure_two): {
+                    }
+                }
+                /* Closed by the server (EOF or reset) is the pass; still open
+                 * when our own timeout ends is the failure. */
+                if (hist.fill_to(1) == -2) {
+                    batch_two.error_count = batch_two.error_count + 1;
+                } else {
+                    batch_two.ok_count = batch_two.ok_count + 1;
+                    batch_two.recs.push((start - started) / 1000000);
+                    batch_two.recs.push((timer.monotonic_ns() - start) / 1000);
+                }
+            } else if (kind == 2) {
+                str head = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Slow: ";
+                bool is_alive = true;
+                match (hist.connection.write(head.to_bytes())) {
+                    case Ok(int written_two): {
+                    }
+                    case Err(io.Error error_two): {
+                        is_alive = false;
+                    }
+                }
+                while (is_alive && timer.monotonic_ns() < end_ns) {
+                    timer.sleep_ms(200);
+                    bytes one = [97];
+                    match (hist.connection.write(one)) {
+                        case Ok(int written_three): {
+                        }
+                        case Err(io.Error failure_three): {
+                            is_alive = false;
+                        }
+                    }
+                }
+                if (is_alive && hist.call("\r\n\r\n".to_bytes()) == 200) {
+                    batch_two.ok_count = batch_two.ok_count + 1;
+                } else {
+                    batch_two.error_count = batch_two.error_count + 1;
+                }
+            } else {
+                match (hist.connection.write(request_bytes("/big?kb=16384", false, 0))) {
+                    case Ok(int written_four): {
+                    }
+                    case Err(io.Error error_three): {
+                    }
+                }
+                while (timer.monotonic_ns() < end_ns) {
+                    timer.sleep_ms(50);
+                }
+                match (hist.connection.set_read_timeout(2000)) {
+                    case Ok(bool is_set_two): {
+                    }
+                    case Err(net.Error failure_four): {
+                    }
+                }
+                /* Cut short by the server's write timeout (EOF or reset
+                 * before the whole body) is the pass; the whole body, or a
+                 * server that neither sends nor closes, is the failure. */
+                int round = hist.fill_to(16384 * 1024 + 100);
+                if (round == -1) {
+                    batch_two.ok_count = batch_two.ok_count + 1;
+                } else {
+                    batch_two.error_count = batch_two.error_count + 1;
+                }
+            }
+        }
+        case Err(str why): {
+            batch_two.error_count = batch_two.error_count + 1;
+        }
+    }
+    batch_two.is_last = true;
+    send(out, batch_two);
+}
+
+// --- herd: n clients released at the same instant, `rounds` times -----------
+
+void herd_client(Chan<int> release, Chan<int> done, str path, bool is_connect_each, str expect, int port, int rounds) {
+    Option<Http> current = Option<Http>.None;
+    if (!is_connect_each) {
+        match (dial(port, 0)) {
+            case Ok(Http opened): {
+                current = Option<Http>.Some(opened);
+            }
+            case Err(str why): {
+            }
+        }
+    }
+    int round = 0;
+    while (round < rounds) {
+        int released = recv(release);
+        if (is_connect_each) {
+            match (dial(port, 0)) {
+                case Ok(Http redialed): {
+                    current = Option<Http>.Some(redialed);
+                }
+                case Err(str why2): {
+                    current = Option<Http>.None;
+                }
+            }
+        }
+        int result = -1;
+        match (current) {
+            case Some(Http hist): {
+                int status = hist.call(request_bytes(path.split("{r}").join(round.to_str()), is_connect_each, 0));
+                if (status == 200) {
+                    result = (timer.monotonic_ns() - released) / 1000;
+                    if (expect.size() > 0 && hist.body.utf8().or("") != expect) {
+                        result = -2;
+                    }
+                }
+            }
+            case None: {
+            }
+        }
+        if (is_connect_each) {
+            current = Option<Http>.None;
+        }
+        send(done, result);
+        round = round + 1;
+    }
+}
+
+str run_herd(List<str> argv, int port) {
+    int count = iarg(argv, "n", 1000);
+    int rounds = iarg(argv, "rounds", 5);
+    str path = arg(argv, "path", "/");
+    bool is_connect_each = arg(argv, "connect", "0") == "1";
+    str expect = arg(argv, "expect", "");
+    Chan<int> release = Chan<int>(count);
+    Chan<int> done = Chan<int>(count);
+    int counter = 0;
+    while (counter < count) {
+        spawn herd_client(release, done, clone(path), is_connect_each, clone(expect), port, rounds);
+        counter = counter + 1;
+    }
+    timer.sleep_ms(300);
+    LOAD_kit.Hist hist_two = LOAD_kit.hist();
+    int ok_count = 0;
+    int error_count = 0;
+    int bad = 0;
+    int worst = 0;
+    int round = 0;
+    while (round < rounds) {
+        int released = timer.monotonic_ns();
+        counter = 0;
+        while (counter < count) {
+            send(release, released);
+            counter = counter + 1;
+        }
+        int lowest = -1;
+        int highest = 0;
+        counter = 0;
+        while (counter < count) {
+            int micros = recv(done);
+            if (micros == -1) {
+                error_count = error_count + 1;
+            } else if (micros == -2) {
+                bad = bad + 1;
+            } else {
+                ok_count = ok_count + 1;
+                hist_two.record(micros);
+                if (lowest < 0 || micros < lowest) {
+                    lowest = micros;
+                }
+                if (micros > highest) {
+                    highest = micros;
+                }
+            }
+            counter = counter + 1;
+        }
+        if (lowest >= 0 && highest - lowest > worst) {
+            worst = highest - lowest;
+        }
+        timer.sleep_ms(100);
+        round = round + 1;
+    }
+    return hist_two.lines("herd") + LOAD_kit.pair_line("herd.ok", ok_count.to_str()) + LOAD_kit.pair_line("herd.err", error_count.to_str()) + LOAD_kit.pair_line("herd.bad", bad.to_str()) + LOAD_kit.pair_line("herd.spread_ms", LOAD_kit.as_ms(worst));
+}
+
+// Latency limits (us) the recovery bins count requests above.
+const Array<int> BIN_LIMITS = [1000, 2000, 5000, 10000, 20000, 50000, 100000];
+
+// --- the collector --------------------------------------------------------------
+
+type Group {
+    str name;
+    int clients;
+    str path;
+    bool is_close;
+    int post_kb;
+    int timeout_ms;
+    bool is_retry;
+    str expect;
+}
+
+// name:clients:path[:close][:post=KB][:timeout=MS][:retry][:expect=TEXT]
+Group parse_group(str spec) {
+    List<str> fields = spec.split(":");
+    Group group = Group(fields[0], fields[1].parse_int().or(1), fields[2], false, 0, 0, false, "");
+    int counter = 3;
+    while (counter < fields.size()) {
+        str flag = fields[counter];
+        if (flag == "close") {
+            group.is_close = true;
+        } else if (flag == "retry") {
+            group.is_retry = true;
+        } else if (flag.starts_with("post=")) {
+            group.post_kb = flag.substr(5, flag.size()).parse_int().or(0);
+        } else if (flag.starts_with("timeout=")) {
+            group.timeout_ms = flag.substr(8, flag.size()).parse_int().or(0);
+        } else if (flag.starts_with("expect=")) {
+            group.expect = flag.substr(7, flag.size());
+        }
+        counter = counter + 1;
+    }
+    return group;
+}
+
+str gen(List<str> argv) {
+    int port = iarg(argv, "port", 0);
+    if (arg(argv, "mode", "closed") == "herd") {
+        return run_herd(argv, port);
+    }
+    int warm_ms = iarg(argv, "warm_ms", 500);
+    int secs_ms = iarg(argv, "secs", 2) * 1000;
+    // phases=SECSxCLIENTS,...: the first group's active client count over time.
+    List<str> phase_specs = [];
+    if (arg(argv, "phases", "").size() > 0) {
+        phase_specs = arg(argv, "phases", "").split(",");
+    }
+    List<Group> groups = [];
+    for (str spec in all_values(argv, "g")) {
+        groups.push(parse_group(spec));
+    }
+    int open_rate = iarg(argv, "rate", 0);
+    int open_workers = iarg(argv, "workers", 64);
+    List<str> aux_names = ["idle", "silent", "dribble", "slowread"];
+    Array<int> aux_counts = [0, 0, 0, 0];
+    int slot = 0;
+    while (slot < 4) {
+        aux_counts[slot] = iarg(argv, aux_names[slot], 0);
+        slot = slot + 1;
+    }
+    int t_start = timer.monotonic_ns();
+    int started = t_start + warm_ms * 1000000;
+    Array<int> ph_end = [0; phase_specs.size()];
+    Array<int> ph_clients = [0; phase_specs.size()];
+    if (phase_specs.size() > 0) {
+        int acc = started;
+        int index = 0;
+        while (index < phase_specs.size()) {
+            List<str> phase_parts = phase_specs[index].split("x");
+            acc = acc + phase_parts[0].parse_int().or(1) * 1000000000;
+            ph_end[index] = acc;
+            ph_clients[index] = phase_parts[1].parse_int().or(1);
+            index = index + 1;
+        }
+        secs_ms = (acc - started) / 1000000;
+    }
+    int end_ns = started + secs_ms * 1000000;
+    Chan<Batch> out = Chan<Batch>(4096);
+    int expected = 0;
+    // Auxiliary clients first: they are the background the active set runs in.
+    slot = 0;
+    while (slot < 4) {
+        int connection = 0;
+        while (connection < aux_counts[slot]) {
+            spawn aux_client(out, 100 + slot, slot, port, started, end_ns);
+            expected = expected + 1;
+            connection = connection + 1;
+        }
+        slot = slot + 1;
+    }
+    if (aux_counts[0] + aux_counts[1] + aux_counts[2] + aux_counts[3] > 0) {
+        timer.sleep_ms(iarg(argv, "aux_settle_ms", 1000));
+        started = timer.monotonic_ns() + warm_ms * 1000000;
+        end_ns = started + secs_ms * 1000000;
+    }
+    int group_index = 0;
+    for (Group group_two in groups) {
+        int connection = 0;
+        while (connection < group_two.clients) {
+            spawn closed_client(out, group_index, connection, clone(group_two.path), group_two.is_close, group_two.post_kb, group_two.timeout_ms, group_two.is_retry, clone(group_two.expect), port, started, end_ns, clone(ph_end), clone(ph_clients));
+            expected = expected + 1;
+            connection = connection + 1;
+        }
+        group_index = group_index + 1;
+    }
+    if (open_rate > 0) {
+        int period = 1000000000 / open_rate;
+        int worker = 0;
+        while (worker < open_workers) {
+            spawn open_worker(out, 50, worker, open_workers, period, arg(argv, "path", "/"), port, started, end_ns);
+            expected = expected + 1;
+            worker = worker + 1;
+        }
+    }
+    /* Collect. Latencies before t0 (warm-up) are not recorded; the
+     * watchdog ends a run whose clients are stuck. */
+    spawn batch_watchdog(out, end_ns, iarg(argv, "grace_ms", 20000));
+    int ngroups = groups.size();
+    List<LOAD_kit.Hist> group_hists = [];
+    Array<int> ok_count = [0; 110];
+    Array<int> error_count = [0; 110];
+    Array<int> tmo = [0; 110];
+    Array<int> s503 = [0; 110];
+    Array<int> retries = [0; 110];
+    Array<int> bad = [0; 110];
+    int counter = 0;
+    while (counter < 110) {
+        group_hists.push(LOAD_kit.hist());
+        counter = counter + 1;
+    }
+    List<LOAD_kit.Hist> phh = [];
+    Array<int> ph_ok = [0; phase_specs.size()];
+    counter = 0;
+    while (counter < phase_specs.size()) {
+        phh.push(LOAD_kit.hist());
+        counter = counter + 1;
+    }
+    /* 50 ms bins for the recovery time after a spike: per bin, the request
+     * count and how many took longer than each of BIN_LIMITS. */
+    int nbins = secs_ms / 50 + 1;
+    Array<int> bin_counts = [0; nbins * 8];
+    int finished = 0;
+    int warm_dropped = 0;
+    while (finished < expected) {
+        Batch batch = recv(out);
+        if (batch.group < 0) {
+            break;
+        }
+        int grp = batch.group;
+        ok_count[grp] = ok_count[grp] + batch.ok_count;
+        error_count[grp] = error_count[grp] + batch.error_count;
+        tmo[grp] = tmo[grp] + batch.timeouts;
+        s503[grp] = s503[grp] + batch.s503;
+        retries[grp] = retries[grp] + batch.retries;
+        bad[grp] = bad[grp] + batch.bad;
+        int cursor = 0;
+        while (cursor + 1 < batch.recs.size()) {
+            int at_ms = batch.recs[cursor];
+            int micros = batch.recs[cursor + 1];
+            if (at_ms < 0 && grp < 100) {
+                warm_dropped = warm_dropped + 1;
+                ok_count[grp] = ok_count[grp] - 1;
+            } else {
+                group_hists[grp].record(micros);
+                if (grp == 0 && phase_specs.size() > 0) {
+                    int phase_two = phase_at(ph_end, started + at_ms * 1000000);
+                    phh[phase_two].record(micros);
+                    ph_ok[phase_two] = ph_ok[phase_two] + 1;
+                }
+                int bin = at_ms / 50;
+                if (bin >= 0 && bin < nbins) {
+                    bin_counts[bin * 8] = bin_counts[bin * 8] + 1;
+                    int limit_index = 0;
+                    while (limit_index < 7 && micros > BIN_LIMITS[limit_index]) {
+                        bin_counts[bin * 8 + 1 + limit_index] = bin_counts[bin * 8 + 1 + limit_index] + 1;
+                        limit_index = limit_index + 1;
+                    }
+                }
+            }
+            cursor = cursor + 2;
+        }
+        if (batch.is_last) {
+            finished = finished + 1;
+        }
+    }
+    str result = "";
+    int total_ok = 0;
+    int total_errors = 0;
+    counter = 0;
+    while (counter < 110) {
+        str name = "";
+        if (counter < ngroups) {
+            name = groups[counter].name;
+        } else if (counter == 50 && open_rate > 0) {
+            name = "open";
+        } else if (counter >= 100 && counter < 104 && aux_counts[counter - 100] > 0) {
+            name = aux_names[counter - 100];
+        }
+        if (name.size() > 0) {
+            int secs_for_rate = secs_ms;
+            if (secs_for_rate < 1) {
+                secs_for_rate = 1;
+            }
+            result = result + LOAD_kit.pair_line(name + ".ok", ok_count[counter].to_str()) + LOAD_kit.pair_line(name + ".err", error_count[counter].to_str()) + LOAD_kit.pair_line(name + ".rps", LOAD_kit.fixed(ok_count[counter] * 1000, secs_for_rate, 1));
+            if (tmo[counter] > 0 || group_hists[counter].count == 0 || counter < ngroups) {
+                result = result + LOAD_kit.pair_line(name + ".timeouts", tmo[counter].to_str());
+            }
+            if (s503[counter] + retries[counter] > 0) {
+                result = result + LOAD_kit.pair_line(name + ".s503", s503[counter].to_str()) + LOAD_kit.pair_line(name + ".retries", retries[counter].to_str());
+            }
+            if (bad[counter] > 0) {
+                result = result + LOAD_kit.pair_line(name + ".bad", bad[counter].to_str());
+            }
+            if (group_hists[counter].count > 0) {
+                result = result + group_hists[counter].lines(name);
+            }
+            if (counter < 100) {
+                total_ok = total_ok + ok_count[counter];
+                total_errors = total_errors + error_count[counter];
+            }
+        }
+        counter = counter + 1;
+    }
+    counter = 0;
+    while (counter < phase_specs.size()) {
+        int ph_ms = phase_specs[counter].split("x")[0].parse_int().or(1) * 1000;
+        result = result + LOAD_kit.pair_line("ph" + counter.to_str() + ".rps", LOAD_kit.fixed(ph_ok[counter] * 1000, ph_ms, 1)) + phh[counter].lines("ph" + counter.to_str());
+        counter = counter + 1;
+    }
+    if (phase_specs.size() >= 3) {
+        /* Recovery: from the end of phase 1 (the spike) to the end of the
+         * last 50 ms bin of phase 2 in which more than 1% of the requests
+         * took longer than the limit: the smallest of BIN_LIMITS at or
+         * above 2x phase 0's p99 (at least 2 ms). */
+        int want_us = phh[0].permille(990) * 2;
+        int limit_index_two = 1;
+        while (limit_index_two < 6 && BIN_LIMITS[limit_index_two] < want_us) {
+            limit_index_two = limit_index_two + 1;
+        }
+        int from_bin = (ph_end[1] - started) / 50000000;
+        int to_bin = (ph_end[2] - started) / 50000000;
+        int last_slow = from_bin;
+        int bin_index = from_bin;
+        while (bin_index < to_bin && bin_index < nbins) {
+            int in_bin = bin_counts[bin_index * 8];
+            int over = bin_counts[bin_index * 8 + 1 + limit_index_two];
+            if (in_bin > 0 && over * 100 > in_bin) {
+                last_slow = bin_index + 1;
+            }
+            bin_index = bin_index + 1;
+        }
+        result = result + LOAD_kit.pair_line("recovery_ms", ((last_slow - from_bin) * 50).to_str());
+    }
+    result = result + LOAD_kit.pair_line("total.ok", total_ok.to_str()) + LOAD_kit.pair_line("total.err", total_errors.to_str()) + LOAD_kit.pair_line("total.rps", LOAD_kit.fixed(total_ok * 1000, secs_ms, 1)) + LOAD_kit.pair_line("stuck", (expected - finished).to_str());
+    return result;
+}
+
+void batch_watchdog(Chan<Batch> out, int end_ns, int grace_ms) {
+    int wait_ms = (end_ns - timer.monotonic_ns()) / 1000000 + grace_ms;
+    if (wait_ms > 0) {
+        timer.sleep_ms(wait_ms);
+    }
+    Batch stop = new_batch(-1);
+    send(out, stop);
+}
+
+/* =============================================================================
+ * The orchestrator
+ * ============================================================================= */
+
+type Side {
+    str name;
+    str path;  // holds `server` and `probe`; for the Go side, the goserver path
+    bool is_go;
+}
+
+type Scenario {
+    str name;
+    List<str> tiers;
+    str kind;
+    List<str> pass;  // key=value handed to gen/probe
+    List<str> srv;  // extra server arguments
+    List<str> cmp;  // metric+ / metric-
+    List<str> checks;  // metric<=v, metric>=v, metric==v
+    List<str> targets;  // metric>=go / metric<=go (reported, never failing)
+    List<str> levels;
+    float tol;
+    bool has_go;
+}
+
+List<Scenario> parse_scenarios(str text) {
+    List<Scenario> out = [];
+    for (str raw in text.split("\n")) {
+        str line = raw.trim();
+        if (line.size() == 0 || line.starts_with("#")) {
+            continue;
+        }
+        List<str> tokens = [];
+        for (str token in line.split(" ")) {
+            if (token.size() > 0) {
+                tokens.push(token);
+            }
+        }
+        if (tokens.size() < 3) {
+            continue;
+        }
+        List<str> empty_pass = [];
+        List<str> empty_srv = [];
+        List<str> empty_cmp = [];
+        List<str> empty_checks = [];
+        List<str> empty_targets = [];
+        List<str> empty_levels = [];
+        Scenario scenario = Scenario(tokens[0], tokens[1].split(","), tokens[2], empty_pass, empty_srv, empty_cmp, empty_checks, empty_targets, empty_levels, 0.05, false);
+        int counter = 3;
+        while (counter < tokens.size()) {
+            str token_two = tokens[counter];
+            str key = token_two;
+            str value = "";
+            match (token_two.index_of("=")) {
+                case Some(int offset): {
+                    key = token_two.substr(0, offset);
+                    value = token_two.substr(offset + 1, token_two.size());
+                }
+                case None: {
+                }
+            }
+            if (key == "cmp") {
+                for (str connection in value.split(",")) {
+                    scenario.cmp.push(connection);
+                }
+            } else if (key == "check") {
+                for (str check_rule in value.split(",")) {
+                    scenario.checks.push(check_rule);
+                }
+            } else if (key == "target") {
+                for (str target_rule in value.split(",")) {
+                    scenario.targets.push(target_rule);
+                }
+            } else if (key == "srv") {
+                for (str server_arg in value.split(",")) {
+                    scenario.srv.push(server_arg);
+                }
+            } else if (key == "levels") {
+                scenario.levels = value.split(",");
+            } else if (key == "tol") {
+                scenario.tol = value.parse_float().or(0.05);
+            } else if (key == "ref") {
+                scenario.has_go = value == "go";
+            } else {
+                scenario.pass.push(token_two);
+            }
+            counter = counter + 1;
+        }
+        out.push(scenario);
+    }
+    return out;
+}
+
+Map<str, float> parse_kv(str text, str prefix, Map<str, float> into) {
+    for (str line in text.split("\n")) {
+        match (line.index_of("=")) {
+            case Some(int offset): {
+                str key = line.substr(0, offset).trim();
+                match (line.substr(offset + 1, line.size()).trim().parse_float()) {
+                    case Some(float value): {
+                        into.set(prefix + key, value);
+                    }
+                    case None: {
+                    }
+                }
+            }
+            case None: {
+            }
+        }
+    }
+    return into;
+}
+
+// --- the idle gate ---------------------------------------------------------------
+
+// Fraction of all CPUs busy over `ms`, from /proc/stat.
+float cpu_busy(int millis) {
+    List<str> item = LOAD_kit.read_text("/proc/stat").split("\n")[0].split(" ");
+    timer.sleep_ms(millis);
+    List<str> batch = LOAD_kit.read_text("/proc/stat").split("\n")[0].split(" ");
+    int total = 0;
+    int idle = 0;
+    int counter = 2;
+    while (counter < item.size() && counter < batch.size()) {
+        int delta = batch[counter].parse_int().or(0) - item[counter].parse_int().or(0);
+        total = total + delta;
+        if (counter == 5 || counter == 6) {
+            idle = idle + delta;  // idle, iowait
+        }
+        counter = counter + 1;
+    }
+    if (total <= 0) {
+        return 0.0;
+    }
+    return float(total - idle) / float(total);
+}
+
+bool is_render_running() {
+    match (fs.listdir("/proc")) {
+        case Ok(List<str> pids): {
+            for (str index in pids) {
+                if (index.size() > 0 && index.byte_at(0) >= 48 && index.byte_at(0) <= 57) {
+                    str comm = LOAD_kit.read_text("/proc/" + index + "/comm").trim();
+                    if (comm == "comfy_gen" || comm == "gen_views") {
+                        return true;
+                    }
+                }
+            }
+        }
+        case Err(io.Error error): {
+        }
+    }
+    return false;
+}
+
+// Wait until the host is quiet. True when it was; false after `max_s`.
+bool is_host_idle(float max_busy, int max_s) {
+    int until = timer.monotonic_ns() + max_s * 1000000000;
+    while (timer.monotonic_ns() < until) {
+        if (!is_render_running() && LOAD_kit.mem_available_kb() >= 3 * 1024 * 1024 && cpu_busy(400) < max_busy) {
+            return true;
+        }
+        timer.sleep_ms(2000);
+    }
+    return false;
+}
+
+// --- running one scenario on one side ---------------------------------------
+
+int free_port() {
+    match (net.listen("127.0.0.1", 0)) {
+        case Ok(net.Listener listener): {
+            int index = listener.local().port();
+            match (listener.close()) {
+                case Ok(bool closed): {
+                }
+                case Err(net.Error error): {
+                }
+            }
+            return index;
+        }
+        case Err(net.Error failure): {
+            return 0;
+        }
+    }
+}
+
+bool is_port_up(int port, int max_ms) {
+    int until = timer.monotonic_ns() + max_ms * 1000000;
+    while (timer.monotonic_ns() < until) {
+        match (net.connect("127.0.0.1", port)) {
+            case Ok(net.Conn connection): {
+                return true;
+            }
+            case Err(net.Error error): {
+                timer.sleep_ms(20);
+            }
+        }
+    }
+    return false;
+}
+
+void rss_sampler(str pid, int every_ms, int count, Chan<List<int>> out) {
+    List<int> samples = [];
+    int counter = 0;
+    while (counter < count) {
+        timer.sleep_ms(every_ms);
+        samples.push(LOAD_kit.rss_kb(pid));
+        counter = counter + 1;
+    }
+    send(out, samples);
+}
+
+List<str> subst(List<str> samples, str level) {
+    List<str> out = [];
+    for (str argument in samples) {
+        out.push(argument.split("{c}").join(level));
+    }
+    return out;
+}
+
+// One server run: start, wait, drive with `gen`, read /proc, stop.
+Map<str, float> http_run(Scenario scenario, Side side, str self_bin, str scratch, List<str> pass, str prefix, Map<str, float> into) {
+    int port = free_port();
+    List<str> cmd = [];
+    if (side.is_go) {
+        cmd = [side.path, "--host", "127.0.0.1", "--port", port.to_str()];
+    } else {
+        cmd = [fs.join(side.path, "server"), "--host", "127.0.0.1", "--port", port.to_str(), "--dir", scratch];
+        for (str item in scenario.srv) {
+            cmd.push(item);
+        }
+    }
+    match (proc.start(cmd)) {
+        case Ok(proc.Proc server): {
+            str pid = server.pid.to_str();
+            if (!is_port_up(port, 5000)) {
+                into.set(prefix + "start.err", 1.0);
+                match (server.kill(proc.SIGKILL)) {
+                    case Ok(bool is_killed): {
+                    }
+                    case Err(proc.Error error): {
+                    }
+                }
+                return into;
+            }
+            timer.sleep_ms(100);
+            List<str> gcmd = [self_bin, "gen", "port=" + port.to_str()];
+            for (str pass_arg in pass) {
+                gcmd.push(pass_arg);
+            }
+            int secs = arg(pass, "secs", "2").parse_int().or(2);
+            for (str phase_two in arg(pass, "phases", "").split(",")) {
+                if (phase_two.size() > 0) {
+                    secs = secs + phase_two.split("x")[0].parse_int().or(0);
+                }
+            }
+            int sample_s = arg(scenario.pass, "sample", "0").parse_int().or(0);
+            Chan<List<int>> samples = Chan<List<int>>(1);
+            if (sample_s > 0) {
+                spawn rss_sampler(clone(pid), sample_s * 1000, secs / sample_s, samples);
+            }
+            LOAD_kit.Snap before = LOAD_kit.snap(pid);
+            match (proc.run(gcmd, timeout_ms: (secs + 120) * 1000, should_check: false, is_quiet: true)) {
+                case Ok(proc.Completed done): {
+                    LOAD_kit.Snap after = LOAD_kit.snap(pid);
+                    into = parse_kv(done.stdout.utf8().or(""), prefix, into);
+                    into = parse_kv(LOAD_kit.snap_lines("srv", before, after), prefix, into);
+                    into.set(prefix + "srv.rss_mb", float(LOAD_kit.rss_kb(pid)) / 1024.0);
+                    if (done.returncode != 0) {
+                        into.set(prefix + "gen.err", 1.0);
+                        io.eprint("load: gen exited " + done.returncode.to_str() + ": " + done.stderr.utf8().or("").trim());
+                    }
+                    // Drift: the last phase's p99 over the first's (soak).
+                    int last_ph = 0;
+                    while (into.contains(prefix + "ph" + (last_ph + 1).to_str() + ".p99_ms")) {
+                        last_ph = last_ph + 1;
+                    }
+                    float first_p99 = into.get(prefix + "ph0.p99_ms").or(0.0);
+                    if (last_ph > 0 && first_p99 > 0.0) {
+                        into.set(prefix + "p99_drift", into.get(prefix + "ph" + last_ph.to_str() + ".p99_ms").or(0.0) / first_p99);
+                    }
+                    float total_ok = into.get(prefix + "total.ok").or(0.0);
+                    if (total_ok > 0.0) {
+                        into.set(prefix + "srv.vcsw_per_req", into.get(prefix + "srv.vcsw").or(0.0) / total_ok);
+                    }
+                }
+                case Err(proc.Error failure): {
+                    into.set(prefix + "gen.err", 1.0);
+                    io.eprint("load: gen: " + failure.to_str());
+                }
+            }
+            if (sample_s > 0) {
+                List<int> samples_two = recv(samples);
+                if (samples_two.size() >= 3) {
+                    // Flat RSS: the last sample against the first third's max.
+                    int early = 0;
+                    int counter = 0;
+                    while (counter < samples_two.size() / 3 + 1) {
+                        if (samples_two[counter] > early) {
+                            early = samples_two[counter];
+                        }
+                        counter = counter + 1;
+                    }
+                    into.set(prefix + "rss_first_mb", float(samples_two[0]) / 1024.0);
+                    into.set(prefix + "rss_last_mb", float(samples_two[samples_two.size() - 1]) / 1024.0);
+                    into.set(prefix + "rss_growth_mb", float(samples_two[samples_two.size() - 1] - early) / 1024.0);
+                }
+            }
+            match (server.kill(proc.SIGKILL)) {
+                case Ok(bool is_killed_two): {
+                }
+                case Err(proc.Error error_two): {
+                }
+            }
+            match (server.wait()) {
+                case Ok(os.ExitStatus exit_status): {
+                }
+                case Err(proc.Error failure_two): {
+                }
+            }
+        }
+        case Err(proc.Error error_three): {
+            into.set(prefix + "start.err", 1.0);
+            io.eprint("load: cannot start " + cmd[0] + ": " + error_three.to_str());
+        }
+    }
+    return into;
+}
+
+Map<str, float> probe_run(Scenario scenario, Side side, Map<str, float> into) {
+    List<str> cmd = [fs.join(side.path, "probe")];
+    for (str item in scenario.pass) {
+        if (!item.starts_with("sample=")) {
+            cmd.push(item);
+        }
+    }
+    match (proc.run(cmd, timeout_ms: 300000, should_check: false, is_quiet: true)) {
+        case Ok(proc.Completed done): {
+            into = parse_kv(done.stdout.utf8().or(""), "", into);
+            if (done.returncode != 0) {
+                into.set("probe.err", 1.0);
+                io.eprint("load: probe exited " + done.returncode.to_str() + ": " + done.stderr.utf8().or("").trim());
+            }
+        }
+        case Err(proc.Error error): {
+            into.set("probe.err", 1.0);
+            io.eprint("load: probe: " + error.to_str());
+        }
+    }
+    return into;
+}
+
+// Wall time to run `probe noop` to its end, n times.
+Map<str, float> coldstart_run(Scenario scenario, Side side, Map<str, float> into) {
+    LOAD_kit.Hist hist_two = LOAD_kit.hist();
+    int count = arg(scenario.pass, "n", "20").parse_int().or(20);
+    int counter = 0;
+    int failed = 0;
+    while (counter < count) {
+        int started = timer.monotonic_ns();
+        List<str> noop_cmd = [fs.join(side.path, "probe"), "noop"];
+        match (proc.run(noop_cmd, timeout_ms: 10000, should_check: false, is_quiet: true)) {
+            case Ok(proc.Completed done): {
+                if (done.returncode != 0) {
+                    failed = failed + 1;
+                }
+            }
+            case Err(proc.Error error): {
+                failed = failed + 1;
+            }
+        }
+        hist_two.record((timer.monotonic_ns() - started) / 1000);
+        counter = counter + 1;
+    }
+    into = parse_kv(hist_two.lines("start"), "", into);
+    into.set("start.err", float(failed));
+    return into;
+}
+
+Map<str, float> run_once(Scenario scenario, Side side, str self_bin, str scratch) {
+    Map<str, float> message = {};
+    if (scenario.kind == "probe") {
+        return probe_run(scenario, side, message);
+    }
+    if (scenario.kind == "coldstart") {
+        return coldstart_run(scenario, side, message);
+    }
+    if (scenario.levels.size() == 0) {
+        return http_run(scenario, side, self_bin, scratch, scenario.pass, "", message);
+    }
+    // A ramp: one fresh server per level, metrics under c<level>.
+    float best = -1.0;
+    float knee = 0.0;
+    float previous = -1.0;
+    float dip = 0.0;
+    for (str level in scenario.levels) {
+        message = http_run(scenario, side, self_bin, scratch, subst(scenario.pass, level), "c" + level + ".", message);
+        float rps = message.get("c" + level + ".total.rps").or(0.0);
+        float level_value = level.parse_float().or(0.0);
+        if (rps > best) {
+            best = rps;
+            knee = level_value;
+        }
+        if (previous > 0.0 && level_value > 500.0 && rps < previous) {
+            float drop = (previous - rps) / previous * 100.0;
+            if (drop > dip) {
+                dip = drop;
+            }
+        }
+        previous = rps;
+    }
+    message.set("knee_level", knee);
+    message.set("knee_rps", best);
+    message.set("dip_pct", dip);
+    return message;
+}
+
+// --- verdicts -------------------------------------------------------------------
+
+float median(List<float> samples) {
+    if (samples.size() == 0) {
+        return 0.0;
+    }
+    List<float> sorted = clone(samples);
+    sorted.sort();
+    return sorted[sorted.size() / 2];
+}
+
+type Row {
+    str scenario;
+    str metric;
+    str rule;
+    List<str> values;  // one per side, formatted
+    str delta;
+    str verdict;  // PASS, FAIL, TARGET-MET, TARGET-MISSED, INFO
+}
+
+str two_places(float x) {
+    return LOAD_kit.ffmt(x, 2);
+}
+
+// ("rps", "+") from "rps+", ("p99_ms", "-") from "p99_ms-".
+str metric_of(str rule) {
+    return rule.substr(0, rule.size() - 1);
+}
+
+str json_str(str scenario) {
+    return "\"" + scenario.split("\\").join("\\\\").split("\"").join("\\\"") + "\"";
+}
+
+bool is_within(str operator, float value, float bound) {
+    return (operator == "<=" && value <= bound) || (operator == ">=" && value >= bound) || (operator == "==" && value == bound);
+}
+
+// Absolute floors below which a latency difference is noise, not a regression.
+float floor_for(str metric) {
+    if (metric.ends_with("_ms")) {
+        return 0.5;
+    }
+    return 0.0;
+}
+
+str run_cmd(List<str> argv) {
+    str sides_arg = arg(argv, "sides", "");
+    if (sides_arg.size() == 0) {
+        return "usage: load run sides=head:DIR[,base:DIR][,go:GOSERVER] file=scenarios.txt [tier=quick|full] [only=a,b] [rounds=N] out=DIR tmp=DIR";
+    }
+    List<Side> sides = [];
+    for (str side_spec in sides_arg.split(",")) {
+        match (side_spec.index_of(":")) {
+            case Some(int offset): {
+                str side_name = side_spec.substr(0, offset);
+                sides.push(Side(side_name, side_spec.substr(offset + 1, side_spec.size()), side_name == "go"));
+            }
+            case None: {
+            }
+        }
+    }
+    str tier = arg(argv, "tier", "quick");
+    List<str> only = [];
+    if (arg(argv, "only", "").size() > 0) {
+        only = arg(argv, "only", "").split(",");
+    }
+    int rounds = iarg(argv, "rounds", 3);
+    str outdir = arg(argv, "out", "tmp/load");
+    str scratch = arg(argv, "tmp", outdir);
+    str self_bin = arg(argv, "self", os.arguments()[0]);
+    float max_busy = arg(argv, "gate_busy", "0.25").parse_float().or(0.25);
+    int gate_wait = iarg(argv, "gate_wait", 300);
+    str text = LOAD_kit.read_text(arg(argv, "file", "bench/load/scenarios.txt"));
+    List<Scenario> all = parse_scenarios(text);
+    List<Scenario> chosen = [];
+    for (Scenario scenario_three in all) {
+        if (only.size() > 0) {
+            if (only.contains(scenario_three.name)) {
+                chosen.push(scenario_three);
+            }
+        } else if (scenario_three.tiers.contains(tier)) {
+            chosen.push(scenario_three);
+        }
+    }
+    // --soak N: the soak scenario runs N minutes, in 30-second phases.
+    int soak_min = iarg(argv, "soak_min", 0);
+    if (soak_min > 0) {
+        int sk_index = 0;
+        while (sk_index < chosen.size()) {
+            Scenario soak_scenario = chosen[sk_index];
+            sk_index = sk_index + 1;
+            if (soak_scenario.name == "soak") {
+                List<str> kept = [];
+                for (str pass_arg in soak_scenario.pass) {
+                    if (!pass_arg.starts_with("phases=")) {
+                        kept.push(pass_arg);
+                    }
+                }
+                List<str> phs = [];
+                int phase_index = 0;
+                while (phase_index < soak_min * 2) {
+                    phs.push("30x" + arg(soak_scenario.pass, "soak_clients", "64"));
+                    phase_index = phase_index + 1;
+                }
+                kept.push("phases=" + phs.join(","));
+                soak_scenario.pass = kept;
+            }
+        }
+    }
+    if (chosen.size() == 0) {
+        return "load: no scenario matches (tier " + tier + ", only " + only.join(",") + ")";
+    }
+    int ungated = 0;
+    List<Row> rows = [];
+    List<float> none_f = [];
+    str json_scen = "";
+    int t_suite = timer.monotonic_ns();
+    for (Scenario scenario_two in chosen) {
+        // Per side: metric -> one value per round.
+        List<Map<str, List<float>>> per = [];
+        List<bool> runs_side = [];
+        for (Side sd2 in sides) {
+            Map<str, List<float>> empty = {};
+            per.push(empty);
+            bool is_running = !sd2.is_go || (scenario_two.has_go && scenario_two.kind == "http");
+            runs_side.push(is_running);
+        }
+        int t_scen = timer.monotonic_ns();
+        // rounds_cap=N in a scenario line caps its rounds (the soak runs once).
+        int scenario_rounds = rounds;
+        int capped = arg(scenario_two.pass, "rounds_cap", "0").parse_int().or(0);
+        if (capped > 0 && capped < rounds) {
+            scenario_rounds = capped;
+        }
+        int round_two = 0;
+        while (round_two < scenario_rounds) {
+            int cursor = 0;
+            while (cursor < sides.size()) {
+                // Interleave, alternating which side goes first each round.
+                int side_index = cursor;
+                if (round_two % 2 == 1) {
+                    side_index = sides.size() - 1 - cursor;
+                }
+                if (runs_side[side_index]) {
+                    if (!is_host_idle(max_busy, gate_wait)) {
+                        ungated = ungated + 1;
+                        io.eprint("load: host not idle after " + gate_wait.to_str() + "s; running anyway (marked ungated)");
+                    }
+                    Map<str, float> got = run_once(scenario_two, sides[side_index], self_bin, scratch);
+                    for (str key in got.keys()) {
+                        match (per[side_index].get(key)) {
+                            case Some(List<float> samples): {
+                                samples.push(got.get(key).or(0.0));
+                            }
+                            case None: {
+                                List<float> first = [got.get(key).or(0.0)];
+                                per[side_index].set(key, first);
+                            }
+                        }
+                    }
+                }
+                cursor = cursor + 1;
+            }
+            round_two = round_two + 1;
+        }
+        // Medians per side.
+        List<Map<str, float>> med = [];
+        int side_index_two = 0;
+        while (side_index_two < sides.size()) {
+            Map<str, float> medians = {};
+            for (str key2 in per[side_index_two].keys()) {
+                medians.set(key2, median(per[side_index_two].get(key2).or(none_f)));
+            }
+            med.push(medians);
+            side_index_two = side_index_two + 1;
+        }
+        io.eprint("load: " + scenario_two.name + " done in " + LOAD_kit.fixed((timer.monotonic_ns() - t_scen) / 1000000, 1000, 1) + " s");
+        /* Error counters: any nonzero median on the head side fails, and so
+         * does any error in any round. */
+        List<str> error_keys = [];
+        for (str key3 in per[0].keys()) {
+            if (key3.ends_with(".err") || key3.ends_with("lost") || key3 == "stuck" || key3.ends_with(".stuck") || key3.ends_with(".bad")) {
+                error_keys.push(key3);
+            }
+        }
+        error_keys.sort();
+        bool is_error_allowed = arg(scenario_two.pass, "allow_err", "") == "1";
+        for (str error_key in error_keys) {
+            float worst = 0.0;
+            for (float round_value in per[0].get(error_key).or(none_f)) {
+                if (round_value > worst) {
+                    worst = round_value;
+                }
+            }
+            if (worst > 0.0 && !is_error_allowed) {
+                rows.push(row(scenario_two.name, error_key, "==0", sides, med, error_key, "", "FAIL"));
+            }
+        }
+        // Comparisons against the second side (the base).
+        for (str rule_raw in scenario_two.cmp) {
+            /* metric+ (higher is better) or metric- (lower is better), with
+             * an optional @TOL overriding the scenario's tolerance. */
+            str rule = rule_raw;
+            float tol = scenario_two.tol;
+            match (rule_raw.index_of("@")) {
+                case Some(int at_tol): {
+                    rule = rule_raw.substr(0, at_tol);
+                    tol = rule_raw.substr(at_tol + 1, rule_raw.size()).parse_float().or(scenario_two.tol);
+                }
+                case None: {
+                }
+            }
+            str metric = metric_of(rule);
+            bool is_higher = rule.ends_with("+");
+            str verdict = "INFO";
+            str delta = "";
+            if (sides.size() > 1 && !sides[1].is_go && runs_side[1]) {
+                float hist = med[0].get(metric).or(0.0);
+                float batch = med[1].get(metric).or(0.0);
+                if (batch != 0.0) {
+                    delta = LOAD_kit.ffmt((hist - batch) / batch * 100.0, 1) + "%";
+                }
+                verdict = "PASS";
+                if (is_higher && hist < batch * (1.0 - tol)) {
+                    verdict = "FAIL";
+                }
+                if (!is_higher && hist > batch * (1.0 + tol) && hist - batch > floor_for(metric)) {
+                    verdict = "FAIL";
+                }
+            }
+            str sign = "<=";
+            if (is_higher) {
+                sign = ">=";
+            }
+            rows.push(row(scenario_two.name, metric, sign + "base~" + LOAD_kit.ffmt(tol * 100.0, 0) + "%", sides, med, metric, delta, verdict));
+        }
+        // Absolute checks, on the head side.
+        for (str check in scenario_two.checks) {
+            str operator = "";
+            int at2 = -1;
+            List<str> ops = ["<=", ">=", "=="];
+            for (str cand in ops) {
+                match (check.index_of(cand)) {
+                    case Some(int position): {
+                        if (at2 < 0) {
+                            at2 = position;
+                            operator = cand;
+                        }
+                    }
+                    case None: {
+                    }
+                }
+            }
+            if (at2 < 0) {
+                continue;
+            }
+            str metric2 = check.substr(0, at2);
+            float bound = check.substr(at2 + 2, check.size()).parse_float().or(0.0);
+            float value_two = med[0].get(metric2).or(-1.0);
+            bool is_ok = is_within(operator, value_two, bound);
+            if (!med[0].contains(metric2)) {
+                is_ok = false;
+            }
+            str verdict2 = "PASS";
+            if (!is_ok) {
+                verdict2 = "FAIL";
+                /* A bound the base side also broke in some round is a known
+                 * problem of the base, not a regression: KNOWN, not FAIL. */
+                if (sides.size() > 1 && !sides[1].is_go && runs_side[1]) {
+                    for (float base_value in per[1].get(metric2).or(none_f)) {
+                        if (!is_within(operator, base_value, bound)) {
+                            verdict2 = "KNOWN";
+                        }
+                    }
+                }
+            }
+            rows.push(row(scenario_two.name, metric2, operator + check.substr(at2 + 2, check.size()), sides, med, metric2, "", verdict2));
+        }
+        // Targets against the Go reference side (never failing).
+        int go_index = -1;
+        int group_index = 0;
+        while (group_index < sides.size()) {
+            if (sides[group_index].is_go) {
+                go_index = group_index;
+            }
+            group_index = group_index + 1;
+        }
+        for (str target_two in scenario_two.targets) {
+            if (go_index < 0 || !runs_side[go_index]) {
+                continue;
+            }
+            bool is_higher_wanted = target_two.contains(">=");
+            str metric3 = "";
+            if (is_higher_wanted) {
+                metric3 = target_two.split(">=")[0];
+            } else {
+                metric3 = target_two.split("<=")[0];
+            }
+            float head_value = med[0].get(metric3).or(0.0);
+            float go_value = med[go_index].get(metric3).or(0.0);
+            bool is_met = (is_higher_wanted && head_value >= go_value) || (!is_higher_wanted && head_value <= go_value);
+            str verdict3 = "TARGET-MISSED";
+            if (is_met) {
+                verdict3 = "TARGET-MET";
+            }
+            str go_delta = "";
+            if (go_value != 0.0) {
+                go_delta = LOAD_kit.ffmt((head_value - go_value) / go_value * 100.0, 1) + "% vs go";
+            }
+            str relation = "<=go";
+            if (is_higher_wanted) {
+                relation = ">=go";
+            }
+            rows.push(row(scenario_two.name, metric3, relation, sides, med, metric3, go_delta, verdict3));
+        }
+        // JSON: every metric, every round, every side.
+        str json_text = "{\"name\":" + json_str(scenario_two.name) + ",\"kind\":" + json_str(scenario_two.kind) + ",\"seconds\":" + LOAD_kit.fixed((timer.monotonic_ns() - t_scen) / 1000000, 1000, 1) + ",\"sides\":{";
+        side_index_two = 0;
+        while (side_index_two < sides.size()) {
+            if (side_index_two > 0) {
+                json_text = json_text + ",";
+            }
+            json_text = json_text + json_str(sides[side_index_two].name) + ":{";
+            List<str> keys = per[side_index_two].keys();
+            keys.sort();
+            int key_index = 0;
+            for (str key4 in keys) {
+                if (key_index > 0) {
+                    json_text = json_text + ",";
+                }
+                List<str> vals = [];
+                for (float x in per[side_index_two].get(key4).or(none_f)) {
+                    vals.push(LOAD_kit.ffmt(x, 3));
+                }
+                json_text = json_text + json_str(key4) + ":{\"median\":" + LOAD_kit.ffmt(med[side_index_two].get(key4).or(0.0), 3) + ",\"rounds\":[" + vals.join(",") + "]}";
+                key_index = key_index + 1;
+            }
+            json_text = json_text + "}";
+            side_index_two = side_index_two + 1;
+        }
+        json_text = json_text + "}}";
+        if (json_scen.size() > 0) {
+            json_scen = json_scen + ",\n";
+        }
+        json_scen = json_scen + json_text;
+        write_report(rows, json_scen, sides, tier, rounds, ungated, t_suite, outdir, false);
+    }
+    return write_report(rows, json_scen, sides, tier, rounds, ungated, t_suite, outdir, true);
+}
+
+/* The table and results.json from the rows so far. Called after every
+ * scenario too (is_final false), so a run that dies part way, for example
+ * killed by the heavy runner's memory cap, keeps what it measured. */
+str write_report(List<Row> rows, str json_scen, List<Side> sides, str tier, int rounds, int ungated, int t_suite, str outdir, bool is_final) {
+    // The table.
+    List<str> side_names = [];
+    for (Side sd3 in sides) {
+        side_names.push(sd3.name);
+    }
+    str table_two = "| scenario | metric | rule | " + side_names.join(" | ") + " | delta | result |\n|---|---|---|";
+    for (str side_name_two in side_names) {
+        table_two = table_two + "---:|";
+    }
+    table_two = table_two + "---:|---|\n";
+    int fails = 0;
+    int missed = 0;
+    int known = 0;
+    str json_rows = "";
+    for (Row table_row in rows) {
+        table_two = table_two + "| " + table_row.scenario + " | " + table_row.metric + " | " + table_row.rule + " | " + table_row.values.join(" | ") + " | " + table_row.delta + " | " + table_row.verdict + " |\n";
+        if (table_row.verdict == "FAIL") {
+            fails = fails + 1;
+        }
+        if (table_row.verdict == "KNOWN") {
+            known = known + 1;
+        }
+        if (table_row.verdict == "TARGET-MISSED") {
+            missed = missed + 1;
+        }
+        if (json_rows.size() > 0) {
+            json_rows = json_rows + ",\n";
+        }
+        List<str> quoted = [];
+        for (str cell in table_row.values) {
+            quoted.push(json_str(cell));
+        }
+        json_rows = json_rows + "{\"scenario\":" + json_str(table_row.scenario) + ",\"metric\":" + json_str(table_row.metric) + ",\"rule\":" + json_str(table_row.rule) + ",\"values\":[" + quoted.join(",") + "],\"delta\":" + json_str(table_row.delta) + ",\"result\":" + json_str(table_row.verdict) + "}";
+    }
+    str overall = "PASS";
+    if (fails > 0) {
+        overall = "FAIL";
+    }
+    if (!is_final) {
+        overall = overall + " so far";
+    }
+    str summary = overall + ": " + fails.to_str() + " failing row(s), " + missed.to_str() + " target(s) missed, " + known.to_str() + " known (base fails too), " + rounds.to_str() + " round(s) per side, " + ungated.to_str() + " ungated run(s), " + LOAD_kit.fixed((timer.monotonic_ns() - t_suite) / 1000000, 1000, 0) + " s";
+    table_two = table_two + "\n" + summary + "\n";
+    List<str> quoted_sides = [];
+    for (Side sd4 in sides) {
+        quoted_sides.push(json_str(sd4.name) + ":" + json_str(sd4.path));
+    }
+    str json = "{\"tier\":" + json_str(tier) + ",\"rounds\":" + rounds.to_str() + ",\"ungated\":" + ungated.to_str() + ",\"result\":" + json_str(overall) + ",\"sides\":{" + quoted_sides.join(",") + "},\n\"rows\":[\n" + json_rows + "],\n\"scenarios\":[\n" + json_scen + "]}\n";
+    match (io.write(fs.join(outdir, "results.json"), json)) {
+        case Ok(int written): {
+        }
+        case Err(io.Error error_two): {
+            io.eprint("load: cannot write results.json: " + error_two.to_str());
+        }
+    }
+    match (io.write(fs.join(outdir, "results.md"), table_two)) {
+        case Ok(int written_two): {
+        }
+        case Err(io.Error failure): {
+            io.eprint("load: cannot write results.md: " + failure.to_str());
+        }
+    }
+    return table_two;
+}
+
+Row row(str scenario, str metric, str rule, List<Side> sides, List<Map<str, float>> med, str key, str delta, str verdict) {
+    List<str> vals = [];
+    int counter = 0;
+    while (counter < sides.size()) {
+        match (med[counter].get(key)) {
+            case Some(float value): {
+                vals.push(two_places(value));
+            }
+            case None: {
+                vals.push("-");
+            }
+        }
+        counter = counter + 1;
+    }
+    return Row(scenario, metric, rule, vals, delta, verdict);
+}
+
+// --- main -----------------------------------------------------------------------
+
+List<str> argv = os.arguments();
+str verb = "";
+if (argv.size() > 1) {
+    verb = argv[1];
+}
+if (verb == "gen") {
+    print(gen(argv).trim());
+    os.exit(0);
+} else if (verb == "run") {
+    str table_two = run_cmd(argv);
+    print(table_two);
+    if (table_two.contains("\nFAIL:") || table_two.starts_with("load:") || table_two.starts_with("usage:")) {
+        os.exit(1);
+    }
+    os.exit(0);
+} else {
+    io.eprint("usage: load gen key=value... | load run key=value...  (docs/load-testing.md)");
+    os.exit(2);
+}

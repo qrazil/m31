@@ -9,4 +9,6 @@ __pycache__/
 # commit. `deps.lock` itself IS meant to be committed, the same discipline as
 # `Cargo.lock` -- only the checkout it describes is derived, disposable state.
 .m31-deps/
+
+# Throwaway output: load-suite results and builds (docs/load-testing.md).
 tmp/
