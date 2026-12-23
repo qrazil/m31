@@ -38,7 +38,7 @@ int Naive.peek() {
     return -1;
 }
 
-bool Naive.take(int octet) {
+bool Naive.did_take(int octet) {
     skip();
     if (peek() == octet) {
         position = position + 1;
@@ -61,15 +61,15 @@ json.Value Naive.value(int depth) {
     if (first == '[') {
         position = position + 1;
         List<json.Value> items = [];
-        if (take(']')) {
+        if (did_take(']')) {
             return json.Value.Array(items);
         }
         while (!is_failed) {
             items.push(value(depth + 1));
-            if (take(']')) {
+            if (did_take(']')) {
                 return json.Value.Array(items);
             }
-            if (!take(',')) {
+            if (!did_take(',')) {
                 return fail();
             }
         }
@@ -78,7 +78,7 @@ json.Value Naive.value(int depth) {
     if (first == '{') {
         position = position + 1;
         Map<str, json.Value> members = {};
-        if (take('}')) {
+        if (did_take('}')) {
             return json.Value.Object(members);
         }
         while (!is_failed) {
@@ -87,32 +87,32 @@ json.Value Naive.value(int depth) {
                 return fail();
             }
             str key = quoted();
-            if (!take(':')) {
+            if (!did_take(':')) {
                 return fail();
             }
             members.set(key, value(depth + 1));
-            if (take('}')) {
+            if (did_take('}')) {
                 return json.Value.Object(members);
             }
-            if (!take(',')) {
+            if (!did_take(',')) {
                 return fail();
             }
         }
         return fail();
     }
-    if (word("true")) {
+    if (did_word("true")) {
         return json.Value.Bool(true);
     }
-    if (word("false")) {
+    if (did_word("false")) {
         return json.Value.Bool(false);
     }
-    if (word("null")) {
+    if (did_word("null")) {
         return json.Value.Null;
     }
     return number();
 }
 
-bool Naive.word(str expected) {
+bool Naive.did_word(str expected) {
     for (int i in 0 .. expected.size()) {
         if (position + i >= text.size() || text.byte_at(position + i) != expected.byte_at(i)) {
             return false;
@@ -162,7 +162,7 @@ str Naive.quoted() {
             out.push(12);
         } else if (escape == 'u') {
             int code = hex4();
-            if (code >= 0xD800 && code <= 0xDBFF && word("\\u")) {
+            if (code >= 0xD800 && code <= 0xDBFF && did_word("\\u")) {
                 int low = hex4();
                 if (low < 0xDC00 || low > 0xDFFF) {
                     break;
@@ -380,11 +380,11 @@ str Source.next_text() {
     // A valid text with one fragment put in somewhere.
     str text = document(0);
     List<int> chars = text.chars();
-    int at = draws.integer(0, chars.size());
+    int cut = draws.integer(0, chars.size());
     List<int> head = [];
     List<int> tail = [];
     for (int i in 0 .. chars.size()) {
-        if (i < at) {
+        if (i < cut) {
             head.push(chars[i]);
         } else {
             tail.push(chars[i]);
