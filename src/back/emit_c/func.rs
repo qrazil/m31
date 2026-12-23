@@ -199,7 +199,8 @@ pub(super) fn emit_func(
                 }
                 Inst::Call { args, .. }
                 | Inst::CallIface { args, .. }
-                | Inst::Spawn { args, .. } => read.extend(args.iter().copied()),
+                | Inst::Spawn { args, .. }
+                | Inst::Simd { args, .. } => read.extend(args.iter().copied()),
                 Inst::LoadField { obj, .. } => {
                     read.insert(*obj);
                 }
@@ -272,7 +273,7 @@ pub(super) fn emit_func(
             // A struct, so a brace initialiser. `{0}` is the one form both
             // gcc and clang accept without -Wmissing-field-initializers,
             // which -Wextra turns on and run.sh reads as a failure.
-            IrTy::Val(_) => "{0}",
+            IrTy::Simd | IrTy::Val(_) => "{0}",
         };
         let attr = if block_params.contains(&v) || !read.contains(&v) {
             "__attribute__((unused)) "

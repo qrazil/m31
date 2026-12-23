@@ -53,6 +53,7 @@ mod methods;
 mod native;
 mod parser;
 mod refcount;
+mod simd;
 mod text;
 mod types;
 mod width;

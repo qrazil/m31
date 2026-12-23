@@ -1,0 +1,3 @@
+// The fill of load_padded is a lane value too.
+int fill = -1;
+print(simd8x16.load_padded("abc", 0, fill).mask());

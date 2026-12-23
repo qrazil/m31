@@ -1,0 +1,49 @@
+// simd8x16.load and load_padded from a str and a bytes (reference.md §3.11):
+// every offset, every tail length, the pad value, and the UTF-8 octets of a
+// str. A load sees a bytes as it is now.
+str lanes(simd8x16 v) {
+    str out = "";
+    for (int i in 0 .. 16) {
+        out = out + v.lane(i).to_str() + " ";
+    }
+    return out;
+}
+
+// Positions of `want` in `text`, a block at a time, the tail padded.
+List<int> find(str text, int want) {
+    List<int> found = [];
+    int at = 0;
+    while (at < text.size()) {
+        const simd8x16 block = simd8x16.load_padded(text, at, 0);
+        int m = block.equal(simd8x16.splat(want)).mask();
+        while (m != 0) {
+            found.push(at + m.trailing_zeros());
+            m = m & (m - 1);
+        }
+        at = at + 16;
+    }
+    return found;
+}
+
+const str doc = "{\"a\": [1, 2], \"b\": \"\u{e9}x\", \"long\": \"0123456789\"}";
+
+print(doc.size());
+print(lanes(simd8x16.load(doc, 0)));
+print(lanes(simd8x16.load(doc, doc.size() - 16)));
+for (int k in 0 .. 5) {
+    const int at = k * 7;
+    print(simd8x16.load(doc, at).equal(simd8x16.splat('"')).mask());
+}
+for (int tail in 0 .. 17) {
+    print(lanes(simd8x16.load_padded(doc, doc.size() - tail, 32)));
+}
+print(lanes(simd8x16.load_padded("", 0, 255)));
+print(lanes(simd8x16.load_padded("ab", 1, '*')));
+for (int p in find(doc, '"')) {
+    print(p);
+}
+bytes b = [7; 20];
+print(lanes(simd8x16.load(b, 4)));
+b[4] = 9;
+print(lanes(simd8x16.load(b, 4)));
+print(lanes(simd8x16.load_padded(b, 18, 1)));

@@ -318,6 +318,8 @@ impl Lowerer {
             return self.lower_str_method(o, m, args, span);
         } else if self.underlying(o.ty) == Ty::Bytes {
             return self.lower_bytes_method(o, m, args, span);
+        } else if self.underlying(o.ty) == Ty::Simd {
+            return self.lower_simd_method(o, m, args, span);
         } else if matches!(self.underlying(o.ty), Ty::Int | Ty::Float | Ty::Bool) {
             return self.lower_prim_method(o, m, args, span);
         }
@@ -659,6 +661,7 @@ impl Lowerer {
                 Ty::Bool => "rt_print_bool",
                 Ty::Str => "rt_print_str",
                 Ty::Void => return Err(Diag::new(args.pos[0].span(), "cannot print a void value")),
+                Ty::Simd => return Err(self.simd_has_no_text(args.pos[0].span())),
                 // `print(v)` is `v.to_str()`, and `bytes` has none: which
                 // text a run of octets is -- hex, decoded UTF-8, escaped --
                 // is the program's choice, not print's.
@@ -749,6 +752,9 @@ impl Lowerer {
                 if matches!(from, Ty::Int | Ty::Float | Ty::Bool) {
                     let d = self.prim_to_str(from, v.val(), args.pos[0].span())?;
                     return Ok(Val::new(d, Ty::Str, true));
+                }
+                if from == Ty::Simd {
+                    return Err(self.simd_has_no_text(args.pos[0].span()));
                 }
                 if from == Ty::Bytes {
                     return Err(Diag::new(

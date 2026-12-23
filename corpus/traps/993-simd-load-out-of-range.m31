@@ -1,0 +1,5 @@
+// A load needs sixteen octets from `at`.
+bytes b = [0; 20];
+int at = 4;
+print(simd8x16.load(b, at).mask());
+print(simd8x16.load(b, at + 1).mask());

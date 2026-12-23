@@ -426,6 +426,7 @@ impl Lowerer {
                 let mut vals = Vec::new();
                 for (a, p) in slots.iter().zip(params.iter()) {
                     let v = self.lower_slot(a, p, &module)?;
+                    self.refuse_simd_outside_locals(v.ty, a.span(), "a spawn argument")?;
                     self.refuse_unfrozen_spawn_arg(a, p, v.ty)?;
                     if !self.assignable(v.ty, p.ty) {
                         return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));

@@ -483,6 +483,7 @@ pub(super) fn to_slot(expr: &str, t: IrTy) -> String {
     match t {
         IrTy::Ref => format!("(int64_t)(intptr_t){expr}"),
         IrTy::F64 => format!("rt_f2i({expr})"),
+        IrTy::Simd => unreachable!("a simd8x16 is never stored"),
         // A value enum never reaches a slot: the lowering takes its type back
         // to a boxed enum first, and `Module::verify` says so. Spelled out
         // rather than left to the catch-all, which would have written a cast
@@ -497,6 +498,7 @@ pub(super) fn from_slot(expr: &str, t: IrTy) -> String {
     match t {
         IrTy::Ref => format!("(Obj *)(intptr_t){expr}"),
         IrTy::F64 => format!("rt_i2f({expr})"),
+        IrTy::Simd => unreachable!("a simd8x16 is never stored"),
         IrTy::I1 => format!("(bool){expr}"),
         IrTy::I64 => expr.to_string(),
         // A value enum never reaches a slot: the lowering demotes its type

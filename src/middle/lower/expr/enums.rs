@@ -10,7 +10,10 @@ impl Lowerer {
         args: &Args,
         span: Span,
     ) -> Result<Val, Diag> {
-        if matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Void) {
+        if matches!(
+            ty,
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Simd | Ty::Void
+        ) {
             return self.lower_prim_static(ty, variant, args, span);
         }
         let Some(tid) = self.tdef_of(ty) else {

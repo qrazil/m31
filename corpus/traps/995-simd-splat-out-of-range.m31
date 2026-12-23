@@ -1,0 +1,4 @@
+// A computed lane value outside 0..255 traps.
+int v = 255;
+print(simd8x16.splat(v).mask());
+print(simd8x16.splat(v + 1).mask());

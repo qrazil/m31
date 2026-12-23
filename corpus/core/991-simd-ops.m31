@@ -1,0 +1,57 @@
+// Every simd8x16 operation (reference.md §3.11), lane by lane and through
+// mask(): splat, lane, equal, unsigned less_than, the bit operations and the
+// mask's bit order (bit i is lane i). A vector moves through parameters,
+// returns, locals and a loop.
+str lanes(simd8x16 v) {
+    str out = "";
+    for (int i in 0 .. 16) {
+        out = out + v.lane(i).to_str() + " ";
+    }
+    return out;
+}
+
+simd8x16 ramp() {
+    const bytes data = [0, 1, 2, 3, 63, 64, 126, 127, 128, 129, 130, 191, 192, 253, 254, 255];
+    return simd8x16.load(data, 0);
+}
+
+simd8x16 pick(bool first, simd8x16 a, simd8x16 b) {
+    if (first) {
+        return a;
+    }
+    return b;
+}
+
+simd8x16 r = ramp();
+simd8x16 s = simd8x16.splat(128);
+simd8x16 m = simd8x16.splat(15);
+print(lanes(r));
+print(lanes(s));
+print(lanes(r.equal(s)));
+print(lanes(r.less_than(s)));
+print(lanes(s.less_than(r)));
+print(lanes(r.and(m)));
+print(lanes(r.or(m)));
+print(lanes(r.xor(m)));
+print(lanes(r.and_not(m)));
+print(lanes(r.not()));
+print(r.mask());
+print(r.less_than(s).mask());
+print(r.equal(simd8x16.splat(0)).mask());
+print(r.equal(simd8x16.splat(255)).mask());
+print(r.equal(r).mask());
+print(simd8x16.splat(0).mask());
+for (int bit in 0 .. 16) {
+    bytes one = [0; 16];
+    one[bit] = 128;
+    if (simd8x16.load(one, 0).mask() != 1 << bit) {
+        print("wrong bit " + bit.to_str());
+    }
+}
+simd8x16 seen = simd8x16.splat(0);
+for (int i in 0 .. 16) {
+    seen = seen.or(r.equal(simd8x16.splat(r.lane(i))));
+}
+print(seen.mask());
+print(lanes(pick(true, r, s)));
+print(lanes(pick(false, r, s)));

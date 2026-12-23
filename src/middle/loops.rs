@@ -208,6 +208,7 @@ pub fn inst_dsts(i: &Inst) -> Vec<Value> {
         | ICmp { dst, .. }
         | Not { dst, .. }
         | BitCount { dst, .. }
+        | Simd { dst, .. }
         | Alloc { dst, .. }
         | EnumPack { dst, .. }
         | EnumTag { dst, .. }
@@ -245,9 +246,11 @@ pub fn inst_uses_mut(i: &mut Inst, mut g: impl FnMut(&mut Value)) {
         Not { src, .. } | BitCount { src, .. } | EnumClone { src, .. } | ParseInto { src, .. } => {
             g(src)
         }
-        Call { args, .. } | CallIface { args, .. } | Spawn { args, .. } | EnumPack { args, .. } => {
-            args.iter_mut().for_each(g)
-        }
+        Call { args, .. }
+        | CallIface { args, .. }
+        | Spawn { args, .. }
+        | EnumPack { args, .. }
+        | Simd { args, .. } => args.iter_mut().for_each(g),
         EnumTag { obj, .. }
         | EnumPayload { obj, .. }
         | EnumTake { obj, .. }

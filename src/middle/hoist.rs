@@ -129,6 +129,7 @@ pub fn transparent_funcs(m: &Module) -> HashSet<String> {
                     | Inst::ICmp { .. }
                     | Inst::Not { .. }
                     | Inst::BitCount { .. }
+                    | Inst::Simd { .. }
                     | Inst::EnumTag { .. }
                     | Inst::EnumPayload { .. }
                     | Inst::Site { .. } => true,

@@ -55,6 +55,7 @@ fn pure(i: &Inst) -> bool {
         | Inst::ICmp { .. }
         | Inst::Not { .. }
         | Inst::BitCount { .. }
+        | Inst::Simd { .. }
         | Inst::LoadField { .. }
         | Inst::Site { .. } => true,
         Inst::Call {
@@ -196,6 +197,7 @@ fn set_dst(i: &mut Inst, map: &HashMap<Value, Value>) {
         | ICmp { dst, .. }
         | Not { dst, .. }
         | BitCount { dst, .. }
+        | Simd { dst, .. }
         | LoadField { dst, .. } => dst,
         Call { dst: Some(dst), .. } => dst,
         _ => return,

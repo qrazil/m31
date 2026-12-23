@@ -16,6 +16,10 @@ pub enum Ty {
     /// argument: its element is always a byte, stored as one, not as an
     /// int64 slot. See docs/reference.md §3.10.
     Bytes,
+    /// `simd8x16`: sixteen lanes of one octet, a value like `int`. It lives
+    /// only in locals, parameters and return values
+    /// (docs/simd-decision.md).
+    Simd,
     Void,
     /// A named type -- user-defined, generic instance, or type parameter --
     /// indexed into the program's `ty_exprs` arena.
@@ -34,6 +38,7 @@ impl Ty {
             Ty::Bool => "bool",
             Ty::Str => "str",
             Ty::Bytes => "bytes",
+            Ty::Simd => "simd8x16",
             Ty::Void => "void",
             // Named through the type table by the caller where a real name
             // is needed; this fallback only appears in internal messages.

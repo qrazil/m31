@@ -12,6 +12,10 @@ pub enum IrTy {
     F64,
     I1,
     Ref,
+    /// A `simd8x16`: sixteen octets passed and returned by copy. Its C type
+    /// and every operation on it come from the prelude the emitter writes
+    /// (src/back/emit_c/simd.rs).
+    Simd,
     /// A **value enum**: an enum whose every payload is a scalar or another
     /// value enum, so it is a tag and a union passed and returned by copy.
     /// `u32` is its index in `Module::types`.
@@ -32,6 +36,7 @@ impl IrTy {
             IrTy::F64 => "double".to_string(),
             IrTy::I1 => "bool".to_string(),
             IrTy::Ref => "Obj *".to_string(),
+            IrTy::Simd => "m31_simd8x16".to_string(),
             IrTy::Val(i) => format!("T{i}v"),
         }
     }
@@ -110,6 +115,44 @@ impl BitCount {
             BitCount::Ones => "count_ones",
             BitCount::TrailingZeros => "trailing_zeros",
             BitCount::LeadingZeros => "leading_zeros",
+        }
+    }
+}
+
+/// The `simd8x16` operations (docs/simd-decision.md). A load says whether
+/// its source is a `str` or a `bytes`, which the IR type alone does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdOp {
+    Load { bytes: bool },
+    LoadPadded { bytes: bool },
+    Splat,
+    Lane,
+    Equal,
+    LessThan,
+    And,
+    Or,
+    Xor,
+    AndNot,
+    Not,
+    Mask,
+}
+
+impl SimdOp {
+    /// The method's name, and the suffix of its C helper.
+    pub fn name(self) -> &'static str {
+        match self {
+            SimdOp::Load { .. } => "load",
+            SimdOp::LoadPadded { .. } => "load_padded",
+            SimdOp::Splat => "splat",
+            SimdOp::Lane => "lane",
+            SimdOp::Equal => "equal",
+            SimdOp::LessThan => "less_than",
+            SimdOp::And => "and",
+            SimdOp::Or => "or",
+            SimdOp::Xor => "xor",
+            SimdOp::AndNot => "and_not",
+            SimdOp::Not => "not",
+            SimdOp::Mask => "mask",
         }
     }
 }
@@ -450,6 +493,13 @@ pub enum Inst {
         dst: Value,
         op: BitCount,
         src: Value,
+    },
+    /// `v = simd8x16.<op> args`. It reads at most the `str` or `bytes` in
+    /// its first argument, writes nothing, and may trap.
+    Simd {
+        dst: Value,
+        op: SimdOp,
+        args: Vec<Value>,
     },
     /// `v? = call f(args)`
     Call {
@@ -1172,6 +1222,7 @@ fn show_inst(i: &Inst) -> String {
         Inst::EnumClone { dst, src, tid } => format!("{dst} = enum_clone T{tid} {src}"),
         Inst::Not { dst, src } => format!("{dst} = not {src}"),
         Inst::BitCount { dst, op, src } => format!("{dst} = {} {src}", op.name()),
+        Inst::Simd { dst, op, args: a } => format!("{dst} = simd.{} {}", op.name(), args(a)),
         Inst::Call { dst, func, args: a } => match dst {
             Some(d) => format!("{d} = call {func}({})", args(a)),
             None => format!("call {func}({})", args(a)),

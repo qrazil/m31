@@ -1,0 +1,3 @@
+// A simd8x16 is never stored: not in a List, a field, a Map or a payload.
+List<simd8x16> all = [];
+print(all.size());

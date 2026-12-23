@@ -32,6 +32,7 @@ mod native;
 mod privacy;
 mod refcount;
 mod scope;
+mod simd;
 mod stmt;
 mod ty;
 use consts::ConstInfo;
@@ -635,6 +636,7 @@ fn ir_ty(t: Ty) -> IrTy {
         Ty::Float => IrTy::F64,
         Ty::Bool => IrTy::I1,
         Ty::Str | Ty::Bytes => IrTy::Ref,
+        Ty::Simd => IrTy::Simd,
         Ty::User(_) => IrTy::Ref,
         Ty::Void => unreachable!("void is not a value type"),
     }

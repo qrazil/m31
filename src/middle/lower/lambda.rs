@@ -733,6 +733,7 @@ impl Lowerer {
         // The captures become fields, and a value enum holding a reference
         // is never stored in one (docs/value-enums.md §7).
         for (p, _) in caps {
+            self.refuse_simd_outside_locals(p.ty, span, "captured by a lambda")?;
             if self.is_counted_value(p.ty) {
                 return Err(self.box_it(p.ty, span, "be captured by a lambda"));
             }

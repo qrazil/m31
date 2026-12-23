@@ -1,0 +1,5 @@
+// load_padded takes `at` up to the size and no further.
+str s = "abc";
+int at = 3;
+print(simd8x16.load_padded(s, at, 0).mask());
+print(simd8x16.load_padded(s, at + 1, 0).mask());

@@ -251,6 +251,7 @@ fn rename_dsts(i: &mut Inst, vmap: &HashMap<Value, Value>) {
         | ICmp { dst, .. }
         | Not { dst, .. }
         | BitCount { dst, .. }
+        | Simd { dst, .. }
         | Alloc { dst, .. }
         | EnumPack { dst, .. }
         | EnumTag { dst, .. }

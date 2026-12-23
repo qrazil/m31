@@ -155,6 +155,7 @@ impl Parser {
             Tok::KwBool => Ty::Bool,
             Tok::KwStr => Ty::Str,
             Tok::KwBytes => Ty::Bytes,
+            Tok::KwSimd8x16 => Ty::Simd,
             Tok::KwVoid => Ty::Void,
             _ => return None,
         })

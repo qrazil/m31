@@ -188,6 +188,12 @@ fn main() -> ExitCode {
 
 fn real_main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // Hidden, for test harnesses, which compile the compiler's real output
+    // rather than a copy of it (docs/simd-decision.md).
+    if raw == ["--print-simd-prelude"] {
+        print!("{}", emit_c::simd::PRELUDE);
+        return ExitCode::SUCCESS;
+    }
     let args = cli::migrate("m31c", &raw, OLD_SPELLINGS, OLD_FIRST_WORDS);
     match cli::parse(&ROOT, &args) {
         Err(message) => cli::fail(&ROOT, &message),

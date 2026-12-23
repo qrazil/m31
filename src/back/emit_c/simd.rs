@@ -1,0 +1,208 @@
+//! `simd8x16` in C: the prelude of helpers and the calls of them
+//! (docs/simd-decision.md, "Lowerings"). The prelude is written only into a
+//! program that uses the type, and its text never depends on the program.
+
+use std::fmt::Write;
+
+use crate::middle::ir::{IrTy, Module, SimdOp, Value};
+
+/// The helpers. A `str` or `bytes` reaches a load as its data and size, so
+/// the text needs no runtime header and compiles on its own. `rt_trap` is
+/// declared exactly as runtime/rt.h declares it.
+///
+/// Two lowerings: `M31_SIMD_WORDS`, two 64-bit words, and
+/// `M31_SIMD_REFERENCE`, one lane at a time, the semantics written as loops
+/// for harnesses to compare against. SSE2 and NEON targets are named but use
+/// the words code until their intrinsics are written.
+pub const PRELUDE: &str = r##"/* ---- simd8x16 (docs/simd-decision.md) --------------------------------- */
+#include <stdint.h>
+#include <string.h>
+
+__attribute__((cold)) _Noreturn void rt_trap(const char *msg);
+
+#if defined(M31_SIMD_REFERENCE)
+#define M31_SIMD_LANES 1
+#elif defined(M31_SIMD_SCALAR)
+#define M31_SIMD_WORDS 1
+#elif defined(__x86_64__) && defined(__SSE2__)
+#define M31_SIMD_SSE2 1
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#define M31_SIMD_NEON 1
+#else
+#define M31_SIMD_WORDS 1
+#endif
+
+#define M31_SIMD static inline __attribute__((unused))
+
+typedef struct { uint64_t w[2]; } m31_simd8x16;
+
+M31_SIMD m31_simd8x16 m31_simd8x16_from(const uint8_t *p) {
+    m31_simd8x16 r;
+    memcpy(&r, p, 16);
+    return r;
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_load(const uint8_t *data, int64_t size, int64_t at) {
+    if (size < 16 || at < 0 || at > size - 16) rt_trap("simd load out of range");
+    return m31_simd8x16_from(data + at);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_load_padded(const uint8_t *data, int64_t size, int64_t at,
+                                              int64_t fill) {
+    if (at < 0 || at > size) rt_trap("simd load out of range");
+    if (fill < 0 || fill > 255) rt_trap("simd lane value out of range 0..255");
+    if (size - at >= 16) return m31_simd8x16_from(data + at);
+    uint8_t tail[16];
+    memset(tail, (int)fill, 16);
+    memcpy(tail, data + at, (size_t)(size - at));
+    return m31_simd8x16_from(tail);
+}
+
+M31_SIMD int64_t m31_simd8x16_lane(m31_simd8x16 v, int64_t index) {
+    if (index < 0 || index > 15) rt_trap("simd lane index out of range 0..15");
+    return ((const unsigned char *)&v)[index];
+}
+
+#if defined(M31_SIMD_LANES)
+
+M31_SIMD m31_simd8x16 m31_simd8x16_splat(int64_t value) {
+    if (value < 0 || value > 255) rt_trap("simd lane value out of range 0..255");
+    uint8_t r[16];
+    for (int i = 0; i < 16; i++) r[i] = (uint8_t)value;
+    return m31_simd8x16_from(r);
+}
+
+#define M31_SIMD_BINARY(name, expr)                                          \
+    M31_SIMD m31_simd8x16 m31_simd8x16_##name(m31_simd8x16 va, m31_simd8x16 vb) { \
+        uint8_t r[16];                                                       \
+        for (int i = 0; i < 16; i++) {                                       \
+            unsigned a = ((const unsigned char *)&va)[i];                    \
+            unsigned b = ((const unsigned char *)&vb)[i];                    \
+            r[i] = (uint8_t)(expr);                                          \
+        }                                                                    \
+        return m31_simd8x16_from(r);                                         \
+    }
+
+M31_SIMD_BINARY(equal, a == b ? 255u : 0u)
+M31_SIMD_BINARY(less_than, a < b ? 255u : 0u)
+M31_SIMD_BINARY(and, a & b)
+M31_SIMD_BINARY(or, a | b)
+M31_SIMD_BINARY(xor, a ^ b)
+M31_SIMD_BINARY(and_not, a & ~b)
+
+M31_SIMD m31_simd8x16 m31_simd8x16_not(m31_simd8x16 v) {
+    uint8_t r[16];
+    for (int i = 0; i < 16; i++) r[i] = (uint8_t)~((const unsigned char *)&v)[i];
+    return m31_simd8x16_from(r);
+}
+
+M31_SIMD int64_t m31_simd8x16_mask(m31_simd8x16 v) {
+    int64_t r = 0;
+    for (int i = 0; i < 16; i++) r |= (int64_t)(((const unsigned char *)&v)[i] >> 7) << i;
+    return r;
+}
+
+#else /* two 64-bit words */
+
+#define M31_SIMD_HIGH UINT64_C(0x8080808080808080)
+#define M31_SIMD_LOW7 UINT64_C(0x7f7f7f7f7f7f7f7f)
+
+M31_SIMD m31_simd8x16 m31_simd8x16_splat(int64_t value) {
+    if (value < 0 || value > 255) rt_trap("simd lane value out of range 0..255");
+    uint64_t w = (uint64_t)value * UINT64_C(0x0101010101010101);
+    m31_simd8x16 r = {{w, w}};
+    return r;
+}
+
+/* 0x80 in a lane becomes 0xff; no carry crosses a lane. */
+M31_SIMD uint64_t m31_simd8x16_widen(uint64_t high) {
+    return (high >> 7) * 0xff;
+}
+
+/* A lane of x is zero exactly when its top bit survives. */
+M31_SIMD uint64_t m31_simd8x16_equal_word(uint64_t a, uint64_t b) {
+    uint64_t x = a ^ b;
+    return m31_simd8x16_widen(~(((x & M31_SIMD_LOW7) + M31_SIMD_LOW7) | x) & M31_SIMD_HIGH);
+}
+
+/* Unsigned a < b per lane: the top bits decide when they differ; else the low
+ * seven, through a subtraction that cannot borrow across lanes. */
+M31_SIMD uint64_t m31_simd8x16_less_word(uint64_t a, uint64_t b) {
+    uint64_t differ = a ^ b;
+    uint64_t low = ~((a | M31_SIMD_HIGH) - (b & M31_SIMD_LOW7));
+    return m31_simd8x16_widen(((differ & b) | (~differ & low)) & M31_SIMD_HIGH);
+}
+
+#define M31_SIMD_BINARY(name, expr)                                          \
+    M31_SIMD m31_simd8x16 m31_simd8x16_##name(m31_simd8x16 va, m31_simd8x16 vb) { \
+        m31_simd8x16 r;                                                      \
+        for (int i = 0; i < 2; i++) {                                        \
+            uint64_t a = va.w[i];                                            \
+            uint64_t b = vb.w[i];                                            \
+            r.w[i] = (expr);                                                 \
+        }                                                                    \
+        return r;                                                            \
+    }
+
+M31_SIMD_BINARY(equal, m31_simd8x16_equal_word(a, b))
+M31_SIMD_BINARY(less_than, m31_simd8x16_less_word(a, b))
+M31_SIMD_BINARY(and, a & b)
+M31_SIMD_BINARY(or, a | b)
+M31_SIMD_BINARY(xor, a ^ b)
+M31_SIMD_BINARY(and_not, a & ~b)
+
+M31_SIMD m31_simd8x16 m31_simd8x16_not(m31_simd8x16 v) {
+    m31_simd8x16 r = {{~v.w[0], ~v.w[1]}};
+    return r;
+}
+
+M31_SIMD int64_t m31_simd8x16_mask(m31_simd8x16 v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    int64_t r = 0;
+    for (int i = 0; i < 16; i++) r |= (int64_t)(((const unsigned char *)&v)[i] >> 7) << i;
+    return r;
+#else
+    uint64_t lo = (((v.w[0] & M31_SIMD_HIGH) >> 7) * UINT64_C(0x0102040810204080)) >> 56;
+    uint64_t hi = (((v.w[1] & M31_SIMD_HIGH) >> 7) * UINT64_C(0x0102040810204080)) >> 56;
+    return (int64_t)(lo | (hi << 8));
+#endif
+}
+
+#endif
+/* ---- end simd8x16 ----------------------------------------------------- */
+
+"##;
+
+/// Whether any function holds a vector, which every operation produces or
+/// takes, so a program using the type cannot miss it.
+pub(super) fn emit_prelude_if_used(o: &mut String, m: &Module) {
+    let used = m
+        .funcs
+        .iter()
+        .any(|f| f.ret == Some(IrTy::Simd) || f.types.contains(&IrTy::Simd));
+    if used {
+        o.push_str(PRELUDE);
+    }
+}
+
+pub(super) fn emit_inst(o: &mut String, dst: Value, op: SimdOp, args: &[Value]) {
+    let mut c: Vec<String> = args.iter().map(Value::to_string).collect();
+    if let SimdOp::Load { bytes } | SimdOp::LoadPadded { bytes } = op {
+        let ty = if bytes { "Bytes" } else { "Str" };
+        let obj = format!("(const {ty} *){}", c[0]);
+        c.splice(
+            0..1,
+            [
+                format!("(const uint8_t *)(({obj})->data)"),
+                format!("({obj})->len"),
+            ],
+        );
+    }
+    writeln!(
+        o,
+        "    {dst} = m31_simd8x16_{}({});",
+        op.name(),
+        c.join(", ")
+    )
+    .unwrap();
+}

@@ -95,6 +95,7 @@ pub(super) fn emit_inst(
             )
             .unwrap(),
         },
+        Inst::Simd { dst, op, args } => super::simd::emit_inst(o, *dst, *op, args),
         Inst::Call { dst, func, args } => {
             // Blocking FFI (docs/concurrency-decision.md, "Blocking FFI",
             // Phase 3): a genuine `prim` call -- the ONLY way emitted code

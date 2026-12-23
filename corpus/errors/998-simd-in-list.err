@@ -1,0 +1,4 @@
+corpus/errors/998-simd-in-list.m31:2:1: a `simd8x16` cannot be a type argument or an element; it lives only in locals, parameters and return values. Keep its `mask()` or its lanes instead
+  |
+2 | List<simd8x16> all = [];
+  | ^

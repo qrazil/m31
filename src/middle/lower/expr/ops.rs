@@ -212,6 +212,17 @@ impl Lowerer {
         let a = self.hold(l, a, user_op || self.may_run_code(r, true));
         let b = self.lower_expr(r)?;
         let b = self.hold(r, b, user_op);
+        if [a.ty, b.ty].iter().any(|t| self.underlying(*t) == Ty::Simd) {
+            return Err(Diag::new(
+                span,
+                format!(
+                    "`{}` does not apply to `simd8x16`, which has no operators; use \
+                     its methods: `equal`, `less_than`, `and`, `or`, `xor`, \
+                     `and_not`, `not`, then `mask()` or `lane(i)`",
+                    op.spelling()
+                ),
+            ));
+        }
 
         // str has built-in `+` and `==`; they are the two everyone reaches
         // for, and making them methods on a builtin would need no less code.

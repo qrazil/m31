@@ -5,6 +5,16 @@ change landed on master.
 
 ## Unreleased (local branch feat/neo-reader-libs)
 
+### Added (simd)
+
+- **`simd8x16`** (reference.md §3.11, preview): sixteen lanes of one octet,
+  made by `load`, `load_padded` or `splat`, with `equal`, `less_than`, the
+  bit operations, `lane()` and `mask()`. It lives only in locals, parameters
+  and return values; storing one, applying an operator to one or printing one
+  is a compile error. The helpers are emitted only into programs that use the
+  type. Every target uses the portable two-word lowering for now; the SSE2
+  and NEON intrinsics are not written yet.
+
 ### Changed (feat/json-fast JM: perf/c-parity and 0.15.0 merged in)
 
 - **perf/c-parity (on master 0.15.0) is merged into feat/json-fast.** The

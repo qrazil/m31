@@ -1,0 +1,5 @@
+// A lane index is 0 to 15.
+simd8x16 v = simd8x16.splat(1);
+int i = 15;
+print(v.lane(i));
+print(v.lane(i + 1));

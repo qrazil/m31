@@ -24,6 +24,7 @@ pub enum Tok {
     KwBool,
     KwStr,
     KwBytes,
+    KwSimd8x16,
     KwVoid,
 
     // other keywords
@@ -128,6 +129,7 @@ impl Tok {
             Tok::KwBool => "bool",
             Tok::KwStr => "str",
             Tok::KwBytes => "bytes",
+            Tok::KwSimd8x16 => "simd8x16",
             Tok::KwVoid => "void",
             Tok::KwReturn => "return",
             Tok::KwIf => "if",
@@ -804,6 +806,7 @@ impl<'a> Lexer<'a> {
             "bool" => Tok::KwBool,
             "str" => Tok::KwStr,
             "bytes" => Tok::KwBytes,
+            "simd8x16" => Tok::KwSimd8x16,
             "void" => Tok::KwVoid,
             "return" => Tok::KwReturn,
             "if" => Tok::KwIf,
