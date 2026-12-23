@@ -24,8 +24,11 @@ pub(super) fn check_unique_c_names(m: &Module) {
 
 pub(super) fn emit_prototypes(o: &mut String, m: &Module) {
     // Prototypes first, so definition order does not constrain call order.
+    // A function with no dispatcher exists only as its clones (simd.rs).
     for f in &m.funcs {
-        writeln!(o, "{}", prototype(f)).unwrap();
+        if !super::simd::is_cloned(f) || super::simd::has_dispatcher(f) {
+            writeln!(o, "{}", prototype(f)).unwrap();
+        }
     }
     o.push('\n');
 }
@@ -106,19 +109,32 @@ pub(super) fn emit_spawn_trampolines(o: &mut String, m: &Module) {
 pub(super) fn emit_functions(o: &mut String, m: &Module, sites: &heapwatch::Sites) {
     let leaves = crate::middle::probe::probe_leaves(m);
     for f in &m.funcs {
-        emit_func(
-            o,
-            f,
-            &m.types,
-            &Ffi {
-                prim_targets: &m.prim_targets,
-                natives: &m.natives,
-            },
-            sites,
-            !leaves.contains(&f.name),
-        );
-        o.push('\n');
+        if !super::simd::is_cloned(f) {
+            emit_one(o, m, f, sites, &leaves);
+            o.push('\n');
+        }
     }
+    super::simd::emit_clones(o, m, sites, &leaves);
+}
+
+pub(super) fn emit_one(
+    o: &mut String,
+    m: &Module,
+    f: &crate::middle::ir::Func,
+    sites: &heapwatch::Sites,
+    leaves: &std::collections::BTreeSet<String>,
+) {
+    emit_func(
+        o,
+        f,
+        &m.types,
+        &Ffi {
+            prim_targets: &m.prim_targets,
+            natives: &m.natives,
+        },
+        sites,
+        !leaves.contains(&f.name),
+    );
 }
 
 pub(super) fn emit_func(
@@ -273,7 +289,7 @@ pub(super) fn emit_func(
             // A struct, so a brace initialiser. `{0}` is the one form both
             // gcc and clang accept without -Wmissing-field-initializers,
             // which -Wextra turns on and run.sh reads as a failure.
-            IrTy::Simd | IrTy::Val(_) => "{0}",
+            IrTy::Simd | IrTy::Simd32 | IrTy::Val(_) => "{0}",
         };
         let attr = if block_params.contains(&v) || !read.contains(&v) {
             "__attribute__((unused)) "

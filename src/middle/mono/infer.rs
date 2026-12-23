@@ -53,8 +53,8 @@ impl Mono {
                 }
             }
         }
-        if out.contains(&Ty::Simd) {
-            return Err(super::types::simd_outside_locals("a type argument", span));
+        if let Some(&v) = out.iter().find(|t| t.is_simd()) {
+            return Err(super::types::simd_outside_locals(v, "a type argument", span));
         }
         Ok(out)
     }

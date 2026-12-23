@@ -172,6 +172,7 @@ fn c_size(t: IrTy, types: &[TypeDef], depth: u32) -> u64 {
     match t {
         IrTy::I64 | IrTy::F64 | IrTy::Ref => 8,
         IrTy::Simd => 16,
+        IrTy::Simd32 => 32,
         IrTy::I1 => 1,
         IrTy::Val(i) => {
             // Value enums cannot contain themselves; the depth cap only

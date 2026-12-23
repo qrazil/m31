@@ -12,7 +12,7 @@ impl Lowerer {
     ) -> Result<Val, Diag> {
         if matches!(
             ty,
-            Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Simd | Ty::Void
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Simd | Ty::Simd32 | Ty::Void
         ) {
             return self.lower_prim_static(ty, variant, args, span);
         }

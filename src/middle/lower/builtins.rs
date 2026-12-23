@@ -1825,8 +1825,8 @@ impl Lowerer {
         args: &Args,
         span: Span,
     ) -> Result<Val, Diag> {
-        if ty == Ty::Simd {
-            return self.lower_simd_static(name, args, span);
+        if ty.is_simd() {
+            return self.lower_simd_static(ty, name, args, span);
         }
         if ty == Ty::Str && name == "from_chars" {
             if args.pos.len() != 1 || !args.named.is_empty() {

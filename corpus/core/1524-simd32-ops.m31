@@ -1,0 +1,73 @@
+// simd8x32 (reference.md §3.11) against simd8x16: a 32-lane op is the 16-lane
+// op on each half, at every offset and tail length. Vectors cross calls, so
+// both clones of a function are exercised (M31_SIMD=off runs the baseline).
+
+// The mismatches between a wide vector and its two halves.
+int differ(simd8x32 wide, simd8x16 low, simd8x16 high) {
+    int bad = 0;
+    for (int i in 0 .. 16) {
+        if (wide.lane(i) != low.lane(i)) {
+            bad = bad + 1;
+        }
+        if (wide.lane(i + 16) != high.lane(i)) {
+            bad = bad + 1;
+        }
+    }
+    if (wide.mask() != (low.mask() | high.mask() << 16)) {
+        bad = bad + 1;
+    }
+    return bad;
+}
+
+// A wide vector in and out of a signature: no dispatcher, clone to clone.
+simd8x32 quotes(simd8x32 block) {
+    return block.equal(simd8x32.splat('"'));
+}
+
+int check(str text, int at) {
+    const simd8x32 a = simd8x32.load(text, at);
+    const simd8x32 b = simd8x32.load(text, at + 3);
+    const simd8x16 al = simd8x16.load(text, at);
+    const simd8x16 ah = simd8x16.load(text, at + 16);
+    const simd8x16 bl = simd8x16.load(text, at + 3);
+    const simd8x16 bh = simd8x16.load(text, at + 19);
+    int bad = differ(a, al, ah);
+    bad = bad + differ(a.equal(b), al.equal(bl), ah.equal(bh));
+    bad = bad + differ(a.less_than(b), al.less_than(bl), ah.less_than(bh));
+    bad = bad + differ(a.and(b), al.and(bl), ah.and(bh));
+    bad = bad + differ(a.or(b), al.or(bl), ah.or(bh));
+    bad = bad + differ(a.xor(b), al.xor(bl), ah.xor(bh));
+    bad = bad + differ(a.and_not(b), al.and_not(bl), ah.and_not(bh));
+    bad = bad + differ(a.not(), al.not(), ah.not());
+    bad = bad + differ(quotes(a), al.equal(simd8x16.splat('"')), ah.equal(simd8x16.splat('"')));
+    const simd8x16 table = simd8x16.load(text, at);
+    const simd8x32 index = b.and(simd8x32.splat(31));
+    bad = bad + differ(index.lookup(table), bl.and(simd8x16.splat(31)).lookup(table), bh.and(simd8x16.splat(31)).lookup(table));
+    bad = bad + differ(b.lookup(table), bl.lookup(table), bh.lookup(table));
+    return bad;
+}
+
+str first_lanes(simd8x32 v) {
+    str out = "";
+    for (int i in 0 .. 32) {
+        out = out + v.lane(i).to_str() + " ";
+    }
+    return out;
+}
+
+const str doc = "{\"a\": [1, 2], \"b\": \"\u{e9}x\", \"long\": \"0123456789\", \"more\": [true, false, null]}";
+
+int bad = 0;
+for (int at in 0 .. doc.size() - 34) {
+    bad = bad + check(doc, at);
+}
+print(bad);
+print(quotes(simd8x32.load(doc, 0)).mask());
+for (int tail in 0 .. 34) {
+    print(first_lanes(simd8x32.load_padded(doc, doc.size() - tail, '*')));
+}
+print(first_lanes(simd8x32.splat(2).lookup(simd8x16.load(doc, 0))));
+print(first_lanes(simd8x32.splat(16).lookup(simd8x16.load(doc, 0))));
+bytes b = [200; 32];
+print(simd8x32.load(b, 0).mask());
+print(simd8x32.load(b, 0).less_than(simd8x32.splat(201)).mask());

@@ -191,7 +191,7 @@ fn real_main() -> ExitCode {
     // Hidden, for test harnesses, which compile the compiler's real output
     // rather than a copy of it (docs/simd-decision.md).
     if raw == ["--print-simd-prelude"] {
-        print!("{}", emit_c::simd::PRELUDE);
+        print!("{}{}", emit_c::simd::PRELUDE, emit_c::simd::PRELUDE32);
         return ExitCode::SUCCESS;
     }
     let args = cli::migrate("m31c", &raw, OLD_SPELLINGS, OLD_FIRST_WORDS);

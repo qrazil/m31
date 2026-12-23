@@ -212,7 +212,7 @@ impl Lowerer {
         let a = self.hold(l, a, user_op || self.may_run_code(r, true));
         let b = self.lower_expr(r)?;
         let b = self.hold(r, b, user_op);
-        if [a.ty, b.ty].iter().any(|t| self.underlying(*t) == Ty::Simd) {
+        if [a.ty, b.ty].iter().any(|t| self.underlying(*t).is_simd()) {
             return Err(Diag::new(
                 span,
                 format!(

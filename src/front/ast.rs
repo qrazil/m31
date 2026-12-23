@@ -20,6 +20,9 @@ pub enum Ty {
     /// only in locals, parameters and return values
     /// (docs/simd-decision.md).
     Simd,
+    /// `simd8x32`: the same with thirty-two lanes (two halves, or one AVX2
+    /// register in the clone of a function).
+    Simd32,
     Void,
     /// A named type -- user-defined, generic instance, or type parameter --
     /// indexed into the program's `ty_exprs` arena.
@@ -31,6 +34,13 @@ pub enum Ty {
 }
 
 impl Ty {
+    /// Is this one of the two vector types? The storage rules are the same.
+    pub fn is_simd(self) -> bool {
+        matches!(self, Ty::Simd | Ty::Simd32)
+    }
+}
+
+impl Ty {
     pub fn name(self) -> &'static str {
         match self {
             Ty::Int => "int",
@@ -39,6 +49,7 @@ impl Ty {
             Ty::Str => "str",
             Ty::Bytes => "bytes",
             Ty::Simd => "simd8x16",
+            Ty::Simd32 => "simd8x32",
             Ty::Void => "void",
             // Named through the type table by the caller where a real name
             // is needed; this fallback only appears in internal messages.

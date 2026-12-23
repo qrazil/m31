@@ -12,6 +12,7 @@ impl Lowerer {
     /// `.splat(value)`.
     pub(super) fn lower_simd_static(
         &mut self,
+        ty: Ty,
         name: &str,
         args: &Args,
         span: Span,
@@ -24,8 +25,9 @@ impl Lowerer {
                 return Err(Diag::new(
                     span,
                     format!(
-                        "`simd8x16` has no static method `{name}`; a vector is made \
-                         by `load`, `load_padded` or `splat`"
+                        "`{}` has no static method `{name}`; a vector is made \
+                         by `load`, `load_padded` or `splat`",
+                        vector_name(ty)
                     ),
                 ))
             }
@@ -33,7 +35,7 @@ impl Lowerer {
         self.simd_arity(name, arity, args, span)?;
         if name == "splat" {
             let v = self.simd_lane_value(&args.pos[0])?;
-            return Ok(self.simd_push(SimdOp::Splat, vec![v], Ty::Simd));
+            return Ok(self.simd_push(SimdOp::Splat, vec![v], ty, ty));
         }
         let data = self.lower_expr(&args.pos[0])?;
         let bytes = match self.underlying(data.ty) {
@@ -61,7 +63,7 @@ impl Lowerer {
             vals.push(self.simd_lane_value(&args.pos[2])?);
             SimdOp::LoadPadded { bytes }
         };
-        Ok(self.simd_push(op, vals, Ty::Simd))
+        Ok(self.simd_push(op, vals, ty, ty))
     }
 
     /// The methods on a `simd8x16` value.
@@ -72,29 +74,35 @@ impl Lowerer {
         args: &Args,
         span: Span,
     ) -> Result<Val, Diag> {
+        let ty = self.underlying(o.ty);
         let (op, arity, ret) = match m {
             "lane" => (SimdOp::Lane, 1, Ty::Int),
             "mask" => (SimdOp::Mask, 0, Ty::Int),
-            "not" => (SimdOp::Not, 0, Ty::Simd),
-            "equal" => (SimdOp::Equal, 1, Ty::Simd),
-            "less_than" => (SimdOp::LessThan, 1, Ty::Simd),
-            "and" => (SimdOp::And, 1, Ty::Simd),
-            "or" => (SimdOp::Or, 1, Ty::Simd),
-            "xor" => (SimdOp::Xor, 1, Ty::Simd),
-            "and_not" => (SimdOp::AndNot, 1, Ty::Simd),
-            _ => return Err(Diag::new(span, format!("`simd8x16` has no method `{m}`"))),
+            "not" => (SimdOp::Not, 0, ty),
+            "equal" => (SimdOp::Equal, 1, ty),
+            "less_than" => (SimdOp::LessThan, 1, ty),
+            "and" => (SimdOp::And, 1, ty),
+            "or" => (SimdOp::Or, 1, ty),
+            "xor" => (SimdOp::Xor, 1, ty),
+            "and_not" => (SimdOp::AndNot, 1, ty),
+            "lookup" => (SimdOp::Lookup, 1, ty),
+            _ => {
+                let name = vector_name(ty);
+                return Err(Diag::new(span, format!("`{name}` has no method `{m}`")));
+            }
         };
         self.simd_arity(m, arity, args, span)?;
         let mut vals = vec![o.val()];
         if arity == 1 {
-            let want = if op == SimdOp::Lane {
-                Ty::Int
-            } else {
-                Ty::Simd
+            // A lookup table is always sixteen octets, whatever indexes it.
+            let want = match op {
+                SimdOp::Lane => Ty::Int,
+                SimdOp::Lookup => Ty::Simd,
+                _ => ty,
             };
             vals.push(self.arg_of(&args.pos[0], want)?);
         }
-        Ok(self.simd_push(op, vals, ret))
+        Ok(self.simd_push(op, vals, ty, ret))
     }
 
     /// Refuse a vector where it would have to be stored. The positions that
@@ -106,14 +114,16 @@ impl Lowerer {
         span: Span,
         what: &str,
     ) -> Result<(), Diag> {
-        if self.underlying(ty) != Ty::Simd {
+        let ty = self.underlying(ty);
+        if !ty.is_simd() {
             return Ok(());
         }
         Err(Diag::new(
             span,
             format!(
-                "a `simd8x16` cannot be {what}; it lives only in locals, parameters and \
-                 return values. Keep its `mask()` or its lanes instead"
+                "a `{}` cannot be {what}; it lives only in locals, parameters and \
+                 return values. Keep its `mask()` or its lanes instead",
+                vector_name(ty)
             ),
         ))
     }
@@ -121,7 +131,7 @@ impl Lowerer {
     pub(super) fn simd_has_no_text(&self, span: Span) -> Diag {
         Diag::new(
             span,
-            "a `simd8x16` has no text form; print `lane(i)` or `mask()`",
+            "a vector has no text form; print `lane(i)` or `mask()`",
         )
     }
 
@@ -145,13 +155,33 @@ impl Lowerer {
         self.arg_of(e, Ty::Int)
     }
 
-    fn simd_push(&mut self, op: SimdOp, args: Vec<crate::middle::ir::Value>, ty: Ty) -> Val {
-        let dst = self.new_val(if ty == Ty::Simd {
-            IrTy::Simd
-        } else {
-            IrTy::I64
+    fn simd_push(
+        &mut self,
+        op: SimdOp,
+        args: Vec<crate::middle::ir::Value>,
+        vector: Ty,
+        ty: Ty,
+    ) -> Val {
+        let dst = self.new_val(match ty {
+            Ty::Simd => IrTy::Simd,
+            Ty::Simd32 => IrTy::Simd32,
+            _ => IrTy::I64,
         });
-        self.push(Inst::Simd { dst, op, args });
+        let wide = vector == Ty::Simd32;
+        self.push(Inst::Simd {
+            dst,
+            op,
+            args,
+            wide,
+        });
         Val::new(dst, ty, false)
+    }
+}
+
+fn vector_name(ty: Ty) -> &'static str {
+    if ty == Ty::Simd32 {
+        "simd8x32"
+    } else {
+        "simd8x16"
     }
 }

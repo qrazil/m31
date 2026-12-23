@@ -28,11 +28,13 @@
  * just those.
  *
  * The answer is computed once per process and kept in one word of the
- * runtime, written by `__k_cache_store`: a module may not have mutable state
- * of its own (docs/module-state-decision.md), and `cpuid` traps to the
- * hypervisor on a virtual machine, so asking on every call is not an option.
+ * runtime, shared with lib/__cpu.m31, which owns it and `cpuid`: a module may
+ * not have mutable state of its own (docs/module-state-decision.md), and
+ * `cpuid` traps to the hypervisor on a virtual machine, so asking on every
+ * call is not an option.
  * Two threads that both find the word empty both compute and store the same
  * value, which is harmless. */
+import __cpu;
 import io;
 import os;
 
@@ -45,7 +47,7 @@ pub const int SHA512 = 16;
 pub const int SHA1 = 32;
 /// GF(2^255 - 19) multiply, add and subtract on ten-limb elements.
 pub const int FIELD = 64;
-// Bit 7 of the stored word says "computed": 0 is "not yet".
+// Bit 7 of the stored word says "computed"; bits 8 and up are __cpu's.
 const int COMPUTED = 128;
 const int PLATFORM_X86_64 = 1;
 const int PLATFORM_AARCH64_LINUX = 2;
@@ -61,35 +63,26 @@ const int HWCAP_PMULL = 16;
 const int HWCAP_SHA1 = 32;
 const int HWCAP_SHA2 = 64;
 
-prim "c" nonblocking int __k_platform();
-prim "c" nonblocking void __k_cpuid(
-    int leaf,
-    int subleaf,
-    out bytes registers[0 .. 16]);
-prim "c" nonblocking int __k_cache_load();
-prim "c" nonblocking void __k_cache_store(
-    int value);
-
 /** The kernels this process may call, as a set of the bits above. Computed
  * on the first call, then one word read. */
 pub int features() {
-    int cached = __k_cache_load();
+    int cached = __cpu.cached();
     /* -1 is what any `int` kernel answers on a target that has none (macOS
      * by default, docs/ffi-decision.md): no kernels, and nothing to store. */
     if (cached < 0) {
         return 0;
     }
-    if (cached != 0) {
+    if ((cached & COMPUTED) != 0) {
         return cached & (COMPUTED - 1);
     }
     int found = restrict(detect(), os.env("M31_CRYPTO_ACCEL"));
-    __k_cache_store(found | COMPUTED);
+    __cpu.remember(found | COMPUTED);
     return found;
 }
 
 // What the hardware offers, before the environment is consulted.
 int detect() {
-    int platform = __k_platform();
+    int platform = __cpu.platform();
     if (platform == PLATFORM_X86_64) {
         return x86_features();
     }
@@ -102,18 +95,12 @@ int detect() {
     return 0;
 }
 
-// One 32-bit register of a cpuid answer (eax, ebx, ecx, edx are 0 to 3).
-int register_of(bytes registers, int index) {
-    int position = 4 * index;
-    return registers[position] | (registers[position + 1] << 8) | (registers[position + 2] << 16) | (registers[position + 3] << 24);
-}
-
 int x86_features() {
     bytes registers = [0; 16];
-    __k_cpuid(0, 0, registers);
-    int max_leaf = register_of(registers, 0);
-    __k_cpuid(1, 0, registers);
-    int ecx = register_of(registers, 2);
+    __cpu.cpuid(0, 0, registers);
+    int max_leaf = __cpu.register_of(registers, 0);
+    __cpu.cpuid(1, 0, registers);
+    int ecx = __cpu.register_of(registers, 2);
     bool has_pclmul = (ecx >> 1 & 1) == 1;
     bool has_ssse3 = (ecx >> 9 & 1) == 1;
     bool has_sse41 = (ecx >> 19 & 1) == 1;
@@ -123,8 +110,8 @@ int x86_features() {
         found = found | AES;
     }
     if (max_leaf >= 7 && has_ssse3 && has_sse41) {
-        __k_cpuid(7, 0, registers);
-        if ((register_of(registers, 1) >> 29 & 1) == 1) {
+        __cpu.cpuid(7, 0, registers);
+        if ((__cpu.register_of(registers, 1) >> 29 & 1) == 1) {
             found = found | SHA256 | SHA1;
         }
     }

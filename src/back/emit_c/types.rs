@@ -52,10 +52,7 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
     // Function prototypes before the drop functions, which call a type's
     // destructor, and before the TypeInfos, whose vtables name methods.
     if !m.types.is_empty() {
-        for f in &m.funcs {
-            writeln!(o, "{}", prototype(f)).unwrap();
-        }
-        o.push('\n');
+        super::func::emit_prototypes(o, m);
     }
 
     // A drop function only exists for types that hold references or declare
@@ -483,7 +480,7 @@ pub(super) fn to_slot(expr: &str, t: IrTy) -> String {
     match t {
         IrTy::Ref => format!("(int64_t)(intptr_t){expr}"),
         IrTy::F64 => format!("rt_f2i({expr})"),
-        IrTy::Simd => unreachable!("a simd8x16 is never stored"),
+        IrTy::Simd | IrTy::Simd32 => unreachable!("a vector is never stored"),
         // A value enum never reaches a slot: the lowering takes its type back
         // to a boxed enum first, and `Module::verify` says so. Spelled out
         // rather than left to the catch-all, which would have written a cast
@@ -498,7 +495,7 @@ pub(super) fn from_slot(expr: &str, t: IrTy) -> String {
     match t {
         IrTy::Ref => format!("(Obj *)(intptr_t){expr}"),
         IrTy::F64 => format!("rt_i2f({expr})"),
-        IrTy::Simd => unreachable!("a simd8x16 is never stored"),
+        IrTy::Simd | IrTy::Simd32 => unreachable!("a vector is never stored"),
         IrTy::I1 => format!("(bool){expr}"),
         IrTy::I64 => expr.to_string(),
         // A value enum never reaches a slot: the lowering demotes its type

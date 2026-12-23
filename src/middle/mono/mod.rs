@@ -289,6 +289,7 @@ impl Mono {
             Ty::Str => "str".into(),
             Ty::Bytes => "bytes".into(),
             Ty::Simd => "simd8x16".into(),
+            Ty::Simd32 => "simd8x32".into(),
             Ty::Void => "void".into(),
             Ty::User(i) => self.out_exprs[i as usize].name.clone(),
         }

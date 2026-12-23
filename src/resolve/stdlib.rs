@@ -228,6 +228,13 @@ pub const FLOATFMT: &str = "__floatfmt";
 /// manipulation the language can write, so the runtime does not.
 pub const TEXT: &str = "__text";
 
+/// What the processor offers, asked once per process: the feature level the
+/// clones of a function that holds a `simd8x32` are chosen by
+/// (docs/simd-decision.md, "Dispatch"), and the CPUID that lib/crypto/accel
+/// shares. The loader adds it to any program that mentions `simd8x32`, and
+/// only embedded source can spell its name to import it.
+pub const CPU: &str = "__cpu";
+
 /// The source of any embedded module, importable or not -- for the loader,
 /// which also brings in `FLOATFMT` and `TEXT`, and for quoting a line of it
 /// in a diagnostic.
@@ -237,6 +244,9 @@ pub fn embedded(name: &str) -> Option<&'static str> {
     }
     if name == TEXT {
         return Some(include_str!("../../lib/__text.m31"));
+    }
+    if name == CPU {
+        return Some(include_str!("../../lib/__cpu.m31"));
     }
     source(name)
 }
