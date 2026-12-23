@@ -58,8 +58,8 @@ pre-change commit with `target/release/m31c`, and `S/base/jsondrv` from
 TMPDIR set (TOOLS.md). `--variant scalar` builds bench.m31 on the scalar
 vector lowering (`-DM31_SIMD_SCALAR`), `--m31-env K=V` sets an environment
 variable for the m31 processes; both are recorded in the results meta.
-`bench.m31 --doc` is a stub that exits 2 with `json.Doc not available` until
-json.Doc exists.
+`--bench` also reports `doc_parse_traverse` (`json.parse_doc` and the same
+checksum through a cursor); `bench.m31 --doc` runs that path alone.
 
 `--m31-root ROOT` benchmarks another m31 tree (its `target/release/m31c` and
 `runtime/`). A timed run refuses to start, and waits between reps, unless the

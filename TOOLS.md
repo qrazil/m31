@@ -59,14 +59,14 @@ A verb whose script does not exist yet prints `not yet` and exits 2.
 | `bench/parity/callbench.sh [-n N] [-c core] <dir> [label=m31c ...]` | per-call microbenchmarks (`bench/parity/mathcall/`, `bench/parity/textcall/`): builds `<dir>/main.m31` with each compiler (the stdlib is embedded in m31c, so a saved binary is a saved stdlib) and `main.c` when there is one, runs them alternately pinned, prints min ns per function, ratios and whether the checksums agree; heavy 2G |
 | `tests/math/test_ulp.sh` | math ulp bounds against `tests/math/bounds.txt` (never loosen); also builds with `M31C_MATH_SPEC=1` (m31 bodies instead of the float built-ins) and requires the same bits |
 | `tests/math/tables.py [--check]` | prints, or checks against lib/math.m31, the exp and log tables (mpmath); test_ulp.sh runs `--check` |
-| `tests/json/suite.sh [--simd=scalar] [--doc] [--pin]` | JSONTestSuite conformance; `--doc` exits 2 with `json.Doc not available` until `json.parse_doc` exists |
-| `tests/json/diff.py` | byte differential between two `jsondrv` builds and the CPython value oracle; `--doc` drives the new driver through json.Doc (exit 2 while unavailable) |
-| `tests/json/jsondrv.m31` | the differential driver; `--doc` is a stub until json.Doc lands |
+| `tests/json/suite.sh [--simd=scalar] [--doc] [--pin]` | JSONTestSuite conformance; `--doc` runs the cases through `json.parse_doc` |
+| `tests/json/diff.py` | byte differential between two `jsondrv` builds and the CPython value oracle; `--doc` drives the new driver through json.Doc |
+| `tests/json/jsondrv.m31` | the differential driver; `--doc` reads through json.Doc and its cursor |
 | `tests/json/gen.py` | seeded JSON document generator for diff.py |
 | `bench/json/run.py` | JSON throughput against simdjson/yyjson/RapidJSON/serde_json/sonic-rs; idle-gated |
 | `bench/json/table.py RESULTS...` | markdown tables; several files give one `m31-<variant>` column each |
 | `bench/json/table.py --bars RESULTS [--baseline B]` | PASS/FAIL per definition-of-done bar and file; exit 1 on any FAIL |
-| `bench/json/bench.m31` | the m31 benchmark driver (`--bench`, `--emit`, `--split`, `--booklist`, `--doc` stub) |
+| `bench/json/bench.m31` | the m31 benchmark driver (`--bench`, `--emit`, `--split`, `--booklist`, `--doc`) |
 | `bench/json/refs/build.sh REFS` | fetch and build the reference drivers |
 
 ## Examples

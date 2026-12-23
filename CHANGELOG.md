@@ -5,6 +5,12 @@ change landed on master.
 
 ## Unreleased (local branch feat/neo-reader-libs)
 
+### Added (json, preview)
+
+- **`json.parse_doc(text)`** (reference.md §10.2): a `json.Doc`, read through a
+  `json.Cursor` that makes a string, a list or a map only when asked. It
+  accepts and refuses exactly what `json.parse` does.
+
 ### Changed (json in m31)
 
 - `json.parse` is rewritten: a 64-byte structural index on `simd8x16`, then a

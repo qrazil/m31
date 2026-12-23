@@ -4,15 +4,16 @@
  *     bench --emit FILE            stringify(parse(FILE)) to stdout
  *     bench --split FILE ITERS     the parse cost split into stages
  *     bench --booklist FILE ITERS  the G6 book-list stages, in microseconds
- *     bench --doc FILE ITERS       the json.Doc path (open + traversal); until
- *                                  lib/encoding/json.m31 has parse_doc it
- *                                  prints `json.Doc not available`, exits 2
+ *     bench --doc FILE ITERS       the json.Doc path alone: the checksum and
+ *                                  doc_parse_traverse
  *
  * --bench prints `CHECK nodes ints floatbits strbytes` (the traversal
  * checksum every reference driver prints too) and one
  * `RESULT op median_ns min_ns` line per op: utf8 (bytes.utf8 alone),
  * parse_str (json.parse of a str), parse (from bytes: utf8 + parse),
- * traverse (the checksum walk), parse_traverse, stringify.
+ * traverse (the checksum walk), parse_traverse, stringify, and
+ * doc_parse_traverse (from bytes: utf8 + json.parse_doc + the same checksum
+ * through a cursor).
  *
  * --split replays the work json.parse does as separate stages over spans
  * found by an untimed pre-pass, so each is measured alone:
@@ -142,17 +143,101 @@ Checksum walk(json.Value root) {
     return sum;
 }
 
+str summary(Checksum sum) {
+    return sum.nodes.to_str() + " " + sum.ints.to_str() + " " + sum.floatbits.to_str() + " " + sum.strbytes.to_str();
+}
+
+json.Doc opened(str text) {
+    match (json.parse_doc(text)) {
+        case Ok(json.Doc document): {
+            return document;
+        }
+        case Err(json.Error error): {
+            trap("parse_doc failed: " + error.to_str());
+        }
+    }
+}
+
+// `walk` through a `json.Cursor`, decoding every value and key.
+Checksum walk_doc(json.Doc document) {
+    Checksum sum = Checksum();
+    List<json.Cursor> stack = [document.root()];
+    while (stack.size() > 0) {
+        json.Cursor node = stack.pop();
+        sum.nodes = sum.nodes + 1;
+        match (node.kind()) {
+            case Null: {
+            }
+            case Bool: {
+            }
+            case Int: {
+                sum.ints = sum.ints.wrapping_add(node.integer().or(0));
+            }
+            case Float: {
+                sum.floatbits = sum.floatbits.wrapping_add(node.number().or(0.0).to_bits());
+            }
+            case Str: {
+                sum.strbytes = sum.strbytes + node.text().or("").size();
+            }
+            case Array: {
+                push_children(stack, node);
+            }
+            case Object: {
+                for (str key in node.keys()) {
+                    sum.strbytes = sum.strbytes + key.size();
+                }
+                push_children(stack, node);
+            }
+        }
+    }
+    return sum;
+}
+
+void push_children(List<json.Cursor> stack, json.Cursor node) {
+    for (int index in 0 .. node.size()) {
+        match (node.at(index)) {
+            case Some(json.Cursor child): {
+                stack.push(child);
+            }
+            case None: {
+                trap("no child at " + index.to_str());
+            }
+        }
+    }
+}
+
+// --- --doc ---------------------------------------------------------------------
+void bench_doc(str path, int iters) {
+    bytes data = load(path);
+    Checksum check = walk_doc(opened(decode(data)));
+    print("CHECK " + summary(check));
+    List<int> samples = [];
+    int sink = 0;
+    for (int i in 0 .. iters) {
+        int start = timer.monotonic_ns();
+        Checksum sum = walk_doc(opened(decode(data)));
+        samples.push(timer.monotonic_ns() - start);
+        sink = sink + sum.nodes;
+    }
+    result("doc_parse_traverse", samples);
+    print("SINK " + sink.to_str());
+}
+
 // --- --bench -------------------------------------------------------------------
 void bench(str path, int iters) {
     bytes data = load(path);
     Checksum check = walk(parsed(decode(data)));
-    print("CHECK " + check.nodes.to_str() + " " + check.ints.to_str() + " " + check.floatbits.to_str() + " " + check.strbytes.to_str());
+    print("CHECK " + summary(check));
+    if (summary(walk_doc(opened(decode(data)))) != summary(check)) {
+        trap("json.Doc checksum differs from json.Value's");
+    }
     List<int> utf8 = [];
     List<int> parse_str = [];
     List<int> parse = [];
     List<int> traverse = [];
     List<int> parse_traverse = [];
     List<int> stringify = [];
+    List<int> doc_parse_traverse = [];
     int sink = 0;
     for (int i in 0 .. iters) {
         int time0 = timer.monotonic_ns();
@@ -171,6 +256,10 @@ void bench(str path, int iters) {
         traverse.push(time3 - time2);
         parse_traverse.push(time3 - time0);
         stringify.push(time4 - time3);
+        int time5 = timer.monotonic_ns();
+        Checksum lazy = walk_doc(opened(decode(data)));
+        doc_parse_traverse.push(timer.monotonic_ns() - time5);
+        sink = sink + lazy.nodes;
     }
     result("utf8", utf8);
     result("parse_str", parse_str);
@@ -178,6 +267,7 @@ void bench(str path, int iters) {
     result("traverse", traverse);
     result("parse_traverse", parse_traverse);
     result("stringify", stringify);
+    result("doc_parse_traverse", doc_parse_traverse);
     print("SINK " + sink.to_str());
 }
 
@@ -625,8 +715,7 @@ if (mode == "--bench") {
 } else if (mode == "--booklist") {
     booklist(file_path, iterations);
 } else if (mode == "--doc") {
-    io.eprint("json.Doc not available");
-    os.exit(2);
+    bench_doc(file_path, iterations);
 } else {
     trap("unknown mode " + mode);
 }

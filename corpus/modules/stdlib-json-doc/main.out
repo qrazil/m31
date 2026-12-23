@@ -1,0 +1,31 @@
+{"a":[1,2.5,true,false,null,"x\ny",{},[]],"b":{"c":-0.0}}
+"top"
+42
+stringify error: nan and infinity are not JSON serializable
+{"j":3,"k":4}
+{"long key one":[3],"long key two":2}
+error: invalid JSON
+error: invalid JSON
+error: invalid JSON
+error: invalid JSON
+error: invalid JSON
+error: invalid JSON
+error: invalid JSON
+error: invalid JSON
+true
+true
+true
+true
+true
+root: object size 7 text - integer -1 number -1 boolean false null false keys [n,t,i,f,s,l,o]
+n: null size 0 text - integer -1 number -1 boolean false null true keys []
+t: bool size 0 text - integer -1 number -1 boolean true null false keys []
+i: int size 0 text - integer 8 number 8 boolean false null false keys []
+f: float size 0 text - integer -1 number 2.5 boolean false null false keys []
+s: str size 0 text hé integer -1 number -1 boolean false null false keys []
+l: array size 3 text - integer -1 number -1 boolean false null false keys []
+o: object size 1 text - integer -1 number -1 boolean false null false keys [	k]
+l.1.0: int size 0 text - integer 2 number 2 boolean false null false keys []
+o.tab-k: int size 0 text - integer 1 number 1 boolean false null false keys []
+true true true
+true true

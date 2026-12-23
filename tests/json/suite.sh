@@ -11,8 +11,8 @@
 #                                     scalar vector lowering (-DM31_SIMD_SCALAR)
 #   bash tests/json/suite.sh --doc    the same cases through json.Doc
 #                                     (tests/json/jsondrv.m31 --doc); exits 2
-#                                     with 'json.Doc not available' until
-#                                     lib/encoding/json.m31 has parse_doc
+#                                     with 'json.Doc not available' when
+#                                     lib/encoding/json.m31 has no parse_doc
 #
 # Every y_ case must be accepted and every n_ case rejected. An i_ case
 # (implementation-defined) may go either way, but its verdict must match the

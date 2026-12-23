@@ -21,9 +21,10 @@ import os;
  * has a payload. The size is in bytes, so a payload may hold any byte,
  * newlines included. The exit status is 0 unless the command line is wrong.
  *
- * `--doc` reads each file through json.Doc instead of json.Value. Until
- * lib/encoding/json.m31 has `parse_doc` it prints `json.Doc not available`
- * and exits 2, which tests/json/diff.py and suite.sh pass on as a skip. */
+ * `--doc` reads each file through json.Doc instead of json.Value: the text
+ * written is `doc.root().to_value()`. The same value is also read back
+ * through the cursor's accessors, and a difference between the two is the
+ * kind `mismatch`, which no json.Value run gives. */
 
 void emit(io.File out, int indent, str kind, str payload, str path) {
     bytes body = payload.to_bytes();
@@ -58,7 +59,154 @@ str kind_of(json.Error error) {
     }
 }
 
-void run(io.File out, str path, List<int> indents) {
+// A container `traversed` has made but not filled yet.
+type Visit {
+    json.Cursor cursor;
+    List<json.Value> items = [];
+    Map<str, json.Value> members = {};
+}
+
+json.Cursor present(Option<json.Cursor> found) {
+    match (found) {
+        case Some(json.Cursor cursor): {
+            return cursor;
+        }
+        case None: {
+            trap("jsondrv: a member or item is missing");
+        }
+    }
+}
+
+// A number per kind, to compare two of them.
+int rank(json.Kind kind) {
+    match (kind) {
+        case Null: {
+            return 0;
+        }
+        case Bool: {
+            return 1;
+        }
+        case Int: {
+            return 2;
+        }
+        case Float: {
+            return 3;
+        }
+        case Str: {
+            return 4;
+        }
+        case Array: {
+            return 5;
+        }
+        case Object: {
+            return 6;
+        }
+    }
+}
+
+// The `Value` of one cursor by its getters; a container comes back empty.
+json.Value shell(json.Cursor cursor, List<Visit> pending) {
+    match (cursor.kind()) {
+        case Null: {
+            if (!cursor.is_null()) {
+                trap("jsondrv: kind and is_null disagree");
+            }
+            return json.Value.Null;
+        }
+        case Bool: {
+            return json.Value.Bool(cursor.boolean().or(false));
+        }
+        case Int: {
+            return json.Value.Int(cursor.integer().or(0));
+        }
+        case Float: {
+            return json.Value.Float(cursor.number().or(0.0));
+        }
+        case Str: {
+            return json.Value.Str(cursor.text().or(""));
+        }
+        case Array: {
+            Visit visit = Visit(cursor);
+            pending.push(visit);
+            return json.Value.Array(visit.items);
+        }
+        case Object: {
+            Visit visit = Visit(cursor);
+            pending.push(visit);
+            return json.Value.Object(visit.members);
+        }
+    }
+}
+
+// The whole document read through `size`, `keys`, `at`, `get` and the getters.
+json.Value traversed(json.Cursor root) {
+    List<Visit> pending = [];
+    json.Value top = shell(root, pending);
+    while (pending.size() > 0) {
+        Visit visit = pending.pop();
+        List<str> keys = visit.cursor.keys();
+        for (int index in 0 .. visit.cursor.size()) {
+            json.Cursor child = present(visit.cursor.at(index));
+            if (keys.size() == 0) {
+                visit.items.push(shell(child, pending));
+            } else {
+                if (rank(present(visit.cursor.get(keys[index])).kind()) != rank(child.kind())) {
+                    trap("jsondrv: get and at disagree");
+                }
+                visit.members.set(keys[index], shell(child, pending));
+            }
+        }
+    }
+    return top;
+}
+
+void write_all(io.File out, str path, List<int> indents, json.Value value) {
+    for (int indent in indents) {
+        match (json.stringify(value, indent: indent)) {
+            case Ok(str written): {
+                emit(out, indent, "ok", written, path);
+            }
+            case Err(json.Error error): {
+                emit(out, indent, kind_of(error), "", path);
+            }
+        }
+    }
+}
+
+void refuse(io.File out, str path, List<int> indents, str kind) {
+    for (int indent in indents) {
+        emit(out, indent, kind, "", path);
+    }
+}
+
+str compact(json.Value value) {
+    match (json.stringify(value)) {
+        case Ok(str written): {
+            return written;
+        }
+        case Err(json.Error error): {
+            return kind_of(error);
+        }
+    }
+}
+
+void run_doc(io.File out, str path, List<int> indents, str text) {
+    match (json.parse_doc(text)) {
+        case Ok(json.Doc doc): {
+            json.Value value = doc.root().to_value();
+            if (compact(value) != compact(traversed(doc.root()))) {
+                refuse(out, path, indents, "mismatch");
+                return;
+            }
+            write_all(out, path, indents, value);
+        }
+        case Err(json.Error error): {
+            refuse(out, path, indents, kind_of(error));
+        }
+    }
+}
+
+void run(io.File out, str path, List<int> indents, bool is_doc) {
     str text = "";
     match (io.read_bytes(path)) {
         case Ok(bytes data): {
@@ -81,23 +229,16 @@ void run(io.File out, str path, List<int> indents) {
             return;
         }
     }
+    if (is_doc) {
+        run_doc(out, path, indents, text);
+        return;
+    }
     match (json.parse(text)) {
         case Ok(json.Value value): {
-            for (int indent in indents) {
-                match (json.stringify(value, indent: indent)) {
-                    case Ok(str written): {
-                        emit(out, indent, "ok", written, path);
-                    }
-                    case Err(json.Error error): {
-                        emit(out, indent, kind_of(error), "", path);
-                    }
-                }
-            }
+            write_all(out, path, indents, value);
         }
         case Err(json.Error error): {
-            for (int indent in indents) {
-                emit(out, indent, kind_of(error), "", path);
-            }
+            refuse(out, path, indents, kind_of(error));
         }
     }
 }
@@ -112,13 +253,13 @@ List<str> argv = os.arguments();
 List<int> indents = [];
 List<str> paths = [];
 int next = 1;
+bool is_doc = false;
 while (next < argv.size()) {
     str arg = argv[next];
     if (arg == "--doc") {
-        io.eprint("json.Doc not available");
-        os.exit(2);
-    }
-    if (arg == "--indent" || arg == "--list") {
+        is_doc = true;
+        next = next + 1;
+    } else if (arg == "--indent" || arg == "--list") {
         if (next + 1 >= argv.size()) {
             usage(arg + " needs a value");
         }
@@ -157,5 +298,5 @@ if (indents.size() == 0) {
 }
 io.File out = io.stdout();
 for (str path in paths) {
-    run(out, path, indents);
+    run(out, path, indents, is_doc);
 }

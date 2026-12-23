@@ -2969,3 +2969,46 @@ ships in `lib/`. To any other program they do not exist: `prim` is refused
 and a `__` name is a reserved-name error. See `docs/stdlib-seam.md`. That
 includes `prim "c"`, the library's checked call of an assembly or C-ABI
 function through spans of a `bytes` or `Array<int>` (`docs/ffi-decision.md`).
+
+### 10.2 `json.Doc` (preview)
+
+`import encoding.json;` gives two ways to read a document. `json.parse(text)`
+builds the whole `json.Value` tree. `json.parse_doc(text)` checks the text and
+indexes it, and builds a string, a list or a map only when it is asked for
+one, which is cheaper for a reader that wants part of a document.
+
+```c
+match (json.parse_doc("{\"user\": {\"name\": \"ann\", \"tags\": [1, 2]}}")) {
+    case Ok(json.Doc doc): {
+        match (doc.root().get("user")) {
+            case Some(json.Cursor user): {
+                print(user.keys().join(","));      // name,tags
+            }
+            case None: {
+            }
+        }
+    }
+    case Err(json.Error error): {
+        print(error.to_str());
+    }
+}
+```
+
+`parse_doc` returns `Result<json.Doc, json.Error>` and fails on exactly the
+texts `parse` fails on: everything is checked when the document is opened, so
+no accessor can fail later. `doc.root()` is a `json.Cursor` on the top value.
+Neither type can be constructed or changed by a program.
+
+| on a `json.Cursor` `c` | |
+|---|---|
+| `c.kind()` | a `json.Kind`: `Null`, `Bool`, `Int`, `Float`, `Str`, `Array`, `Object` |
+| `c.get(key)` | `Option<json.Cursor>`: the member of an object; `None` for a missing key or a non-object. A repeated key gives its last value. The keys are searched one by one |
+| `c.at(index)` | `Option<json.Cursor>`: the item of an array, or the value of the object member `keys()[index]`; `None` out of range. The same cost for every index |
+| `c.size()` | items or distinct members; 0 for any other value |
+| `c.keys()` | `List<str>`: an object's keys, each once, in the order they first appear; empty for any other value |
+| `c.text()`, `c.integer()`, `c.number()`, `c.boolean()` | as the `Value` getters: `None` for any other kind, and `number` widens an `Int` |
+| `c.is_null()` | whether this is `null` |
+| `c.to_value()` | the `json.Value` that `parse` would have built here |
+
+To walk every member of an object, take `keys()` once and then `at(index)`;
+calling `get` for each key is quadratic in the size of the object.

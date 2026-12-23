@@ -42,7 +42,8 @@ BOOKLIST_STRINGIFY_US = 200
 OP_TITLES = [("parse_str", "parse from str (m31 only: json.parse of a str)"),
              ("parse", "parse from bytes (m31: bytes.utf8 + json.parse)"),
              ("parse_traverse", "parse from bytes + checksum traversal"),
-             ("stringify", "stringify from the DOM")]
+             ("stringify", "stringify from the DOM"),
+             ("doc_parse_traverse", "json.Doc: parse from bytes + checksum traversal (m31 only)")]
 STAGES = ["utf8", "parse_total", "byte_loop", "string_build", "number_parse", "value_alloc", "map_insert",
           "stages_sum", "floor"]
 
@@ -96,6 +97,13 @@ def render(doc):
                     row.append("%.3f" % (mine[op]["mbps_median"] / theirs["mbps_median"])
                                if theirs and op in mine else "-")
                 w("| %s | %s | %s |" % (f, op, " | ".join(row)))
+            if "doc_parse_traverse" in mine:
+                row = []
+                for r in refs:
+                    theirs = res[f]["libs"][r].get("parse_traverse")
+                    row.append("%.3f" % (mine["doc_parse_traverse"]["mbps_median"] / theirs["mbps_median"])
+                               if theirs else "-")
+                w("| %s | doc_parse_traverse | %s |" % (f, " | ".join(row)))
         w("")
     if mine_cols:
         w("Checksums (nodes ints floatbits strbytes) per file, identical across drivers:")

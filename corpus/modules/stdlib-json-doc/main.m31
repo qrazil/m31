@@ -1,0 +1,139 @@
+import encoding.json;
+
+/* `json.parse_doc` and its cursor: what each accessor answers, a repeated or
+ * escaped key, and that it accepts and builds exactly what `json.parse`
+ * does. */
+str compact(json.Value value) {
+    match (json.stringify(value)) {
+        case Ok(str written): {
+            return written;
+        }
+        case Err(json.Error failure): {
+            return "stringify error: " + failure.to_str();
+        }
+    }
+}
+
+str by_parse(str text) {
+    match (json.parse(text)) {
+        case Ok(json.Value value): {
+            return compact(value);
+        }
+        case Err(json.Error failure): {
+            return "error: " + failure.to_str();
+        }
+    }
+}
+
+str by_doc(str text) {
+    match (json.parse_doc(text)) {
+        case Ok(json.Doc doc): {
+            return compact(doc.root().to_value());
+        }
+        case Err(json.Error failure): {
+            return "error: " + failure.to_str();
+        }
+    }
+}
+
+void both(str text) {
+    str expected = by_parse(text);
+    str found = by_doc(text);
+    if (found == expected) {
+        print(expected);
+    } else {
+        print("DIFFER: " + expected + " / " + found);
+    }
+}
+
+json.Cursor present(Option<json.Cursor> found) {
+    match (found) {
+        case Some(json.Cursor cursor): {
+            return cursor;
+        }
+        case None: {
+            trap("missing");
+        }
+    }
+}
+
+str name_of(json.Kind kind) {
+    match (kind) {
+        case Null: {
+            return "null";
+        }
+        case Bool: {
+            return "bool";
+        }
+        case Int: {
+            return "int";
+        }
+        case Float: {
+            return "float";
+        }
+        case Str: {
+            return "str";
+        }
+        case Array: {
+            return "array";
+        }
+        case Object: {
+            return "object";
+        }
+    }
+}
+
+void describe(str label, json.Cursor cursor) {
+    str line = label + ": " + name_of(cursor.kind()) + " size " + cursor.size().to_str();
+    line = line + " text " + cursor.text().or("-") + " integer " + cursor.integer().or(-1).to_str();
+    line = line + " number " + cursor.number().or(-1.0).to_str() + " boolean " + cursor.boolean().or(false).to_str();
+    line = line + " null " + cursor.is_null().to_str() + " keys [" + cursor.keys().join(",") + "]";
+    print(line);
+}
+
+// An object of `size` members, then its first key again.
+str wide(int size) {
+    List<str> members = [];
+    for (int i in 0 .. size) {
+        members.push("\"member_number_" + (1000 + i).to_str() + "\":" + i.to_str());
+    }
+    members.push("\"member_number_1000\":true");
+    return "{" + members.join(",") + "}";
+}
+
+both("{\"a\": [1, 2.5, true, false, null, \"x\\ny\", {}, []], \"b\": {\"c\": -0.0}}");
+both("\"top\"");
+both(" 42 ");
+both("[-9223372036854775808,123456789012345678,1e400]");
+both("{\"k\":1,\"k\":2,\"j\":3,\"\\u006b\":4}");
+both("{\"long key one\":1,\"long key two\":2,\"long key one\":[3]}");
+both("[9223372036854775808]");
+both("{\"a\":1,}");
+both("[\"\\ud800\"]");
+both("{\"a\" 1}");
+both("\"open");
+both("");
+both("[1] [2]");
+both("[".repeat(10001) + "1" + "]".repeat(10001));
+print((by_doc("[".repeat(10000) + "1" + "]".repeat(10000)) == by_parse("[".repeat(10000) + "1" + "]".repeat(10000))).to_str());
+List<int> widths = [31, 32, 33, 200];
+for (int size in widths) {
+    print((by_doc(wide(size)) == by_parse(wide(size))).to_str());
+}
+match (json.parse_doc("{\"n\":null,\"t\":true,\"i\":7,\"f\":2.5,\"s\":\"h\\u00e9\",\"l\":[1,[2,3],4],\"o\":{\"\\tk\":1},\"i\":8}")) {
+    case Ok(json.Doc doc): {
+        json.Cursor root = doc.root();
+        describe("root", root);
+        for (int index in 0 .. root.size()) {
+            describe(root.keys()[index], present(root.at(index)));
+        }
+        json.Cursor list = present(root.get("l"));
+        describe("l.1.0", present(present(list.at(1)).at(0)));
+        describe("o.tab-k", present(present(root.get("o")).get("\tk")));
+        print(root.get("absent").is_none().to_str() + " " + root.at(-1).is_none().to_str() + " " + root.at(8).is_none().to_str());
+        print(list.get("l").is_none().to_str() + " " + present(root.get("s")).at(0).is_none().to_str());
+    }
+    case Err(json.Error failure): {
+        print("error: " + failure.to_str());
+    }
+}

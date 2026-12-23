@@ -36,6 +36,10 @@
  * recurses -- each walks an explicit stack, as Oro's codec does -- so depth
  * costs heap, never C stack. `stringify` has the same bound, which is also
  * what stops it on a `Value` that contains itself.
+ *
+ * `parse_doc` is the other way in, for a reader that wants a few fields of a
+ * document: it accepts and refuses exactly what `parse` does, then builds a
+ * string, a list or a map only when a `Cursor` is asked for one.
  * */
 // --- what differs from Oro's json -------------------------------------------
 /*
@@ -386,7 +390,7 @@ type Writer {
  *         -> Ok(Object({"a": Array([Int(1), Float(2.5), Bool(true), Null])})) */
 pub Result<Value, Error> parse(str text) {
     Parser parser = Parser(text);
-    if (!index_structure(text, parser.positions, parser.backslashes)) {
+    if (!did_index_structure(text, parser.positions, parser.backslashes)) {
         return Result<Value, Error>.Err(Error.Syntax);
     }
     return value(parser);
@@ -479,10 +483,10 @@ void check_copy_depth(int level) {
  * each backslash that starts an escape in a string.
  *
  * False if a string holds a control character or is never closed. */
-bool index_structure(str text, List<int> positions, List<int> backslashes) {
+bool did_index_structure(str text, List<int> positions, List<int> backslashes) {
     int size = text.size();
-    // Carried from block to block: is the first byte escaped (1), inside a
-    // string (-1), and a continuation of a run (1).
+    /* Carried from block to block: is the first byte escaped (1), inside a
+     * string (-1), and a continuation of a run (1). */
     int escaped_carry = 0;
     int string_carry = 0;
     int run_carry = 0;
@@ -600,25 +604,25 @@ Result<Value, Error> value(Parser parser) {
     // Whether the next thing to read is an object key rather than a value.
     bool is_key_expected = false;
     while (true) {
-        int at = positions[parser.next];
+        int start = positions[parser.next];
         if (is_key_expected) {
             is_key_expected = false;
-            if (at >= text_length || text.byte_at(at) != '"') {
+            if (start >= text_length || text.byte_at(start) != '"') {
                 return fail();
             }
             str key = string(parser)?;
-            at = positions[parser.next];
-            if (at >= text_length || text.byte_at(at) != ':') {
+            start = positions[parser.next];
+            if (start >= text_length || text.byte_at(start) != ':') {
                 return fail();
             }
             parser.next = parser.next + 1;
             stack[stack.size() - 1].key = key;
-            at = positions[parser.next];
+            start = positions[parser.next];
         }
-        if (at >= text_length) {
+        if (start >= text_length) {
             return fail();
         }
-        int first_byte = text.byte_at(at);
+        int first_byte = text.byte_at(start);
         Value item = Value.Null;
         if (first_byte == '{' || first_byte == '[') {
             parser.next = parser.next + 1;
@@ -649,12 +653,12 @@ Result<Value, Error> value(Parser parser) {
         } else {
             parser.next = parser.next + 1;
             if (first_byte == '-' || is_digit(first_byte)) {
-                item = number(parser, at)?;
-            } else if (has_word(text, at, "true")) {
+                item = number(parser, start)?;
+            } else if (has_word(text, start, "true")) {
                 item = Value.Bool(true);
-            } else if (has_word(text, at, "false")) {
+            } else if (has_word(text, start, "false")) {
                 item = Value.Bool(false);
-            } else if (!has_word(text, at, "null")) {
+            } else if (!has_word(text, start, "null")) {
                 return fail();
             }
         }
@@ -703,17 +707,26 @@ Result<str, Error> string(Parser parser) {
     int open = parser.positions[parser.next];
     int closing = parser.positions[parser.next + 1];
     parser.next = parser.next + 2;
-    List<int> backslashes = parser.backslashes;
     /* No escape before the closing quote -- nearly every key and value: the
      * run is the whole string, one substr. */
-    if (parser.next_backslash >= backslashes.size() || backslashes[parser.next_backslash] > closing) {
+    if (!has_escapes(parser, closing)) {
         return Result<str, Error>.Ok(parser.text.substr(open + 1, closing));
+    }
+    parser.position = open + 1;
+    return escaped_string(parser, open + 1);
+}
+
+/* Whether the string ending at `closing` holds an escape, passing over its
+ * entries in `backslashes`. */
+bool has_escapes(Parser parser, int closing) {
+    List<int> backslashes = parser.backslashes;
+    if (parser.next_backslash >= backslashes.size() || backslashes[parser.next_backslash] > closing) {
+        return false;
     }
     while (parser.next_backslash < backslashes.size() && backslashes[parser.next_backslash] < closing) {
         parser.next_backslash = parser.next_backslash + 1;
     }
-    parser.position = open + 1;
-    return escaped_string(parser, open + 1);
+    return true;
 }
 
 /* A string literal with an escape in it, its first run starting at `first`: runs and decoded escapes collected and joined once at the end. */
@@ -849,8 +862,11 @@ Result<int, Error> hex4(Parser parser) {
  *
  * It is read once, into a mantissa and a power of ten. Up to 19 digits fit 64
  * unsigned bits, which covers nearly every literal; a longer one, and the rare
- * float those parts cannot settle, goes back to the text. */
-Result<Value, Error> number(Parser parser, int start) {
+ * float those parts cannot settle, goes back to the text.
+ *
+ * The answer is whether the literal is a float; `parser.mantissa` is left
+ * holding the int, or the float's bits. */
+Result<bool, Error> read_number(Parser parser, int start) {
     str text = parser.text;
     int text_length = text.size();
     bool is_negative = text.byte_at(start) == '-';
@@ -861,10 +877,10 @@ Result<Value, Error> number(Parser parser, int start) {
     parser.mantissa = 0;
     int first = parser.position;
     if (first >= text_length || !is_digit(text.byte_at(first))) {
-        return fail();
+        return Result<bool, Error>.Err(Error.Syntax);
     }
     if (text.byte_at(first) == '0') {
-        // A leading zero stands alone: `ends_value` refuses a digit after it.
+        // A leading zero stands alone: `can_end_value` refuses a digit after it.
         parser.position = first + 1;
     } else {
         read_digits(parser);
@@ -879,7 +895,7 @@ Result<Value, Error> number(Parser parser, int start) {
         read_digits(parser);
         fraction_digits = parser.position - from;
         if (fraction_digits == 0) {
-            return fail();
+            return Result<bool, Error>.Err(Error.Syntax);
         }
     }
     int exponent = 0;
@@ -900,31 +916,32 @@ Result<Value, Error> number(Parser parser, int start) {
             parser.position = parser.position + 1;
         }
         if (parser.position == from) {
-            return fail();
+            return Result<bool, Error>.Err(Error.Syntax);
         }
         if (is_small) {
             exponent = -exponent;
         }
     }
     int end = parser.position;
-    if (!ends_value(text, end)) {
-        return fail();
+    if (!can_end_value(text, end)) {
+        return Result<bool, Error>.Err(Error.Syntax);
     }
     int total = digit_total + fraction_digits;
     if (!is_float) {
         // 18 digits are below 2^63 whatever they are.
         if (total <= 18) {
             if (is_negative) {
-                return Result<Value, Error>.Ok(Value.Int(-parser.mantissa));
+                parser.mantissa = -parser.mantissa;
             }
-            return Result<Value, Error>.Ok(Value.Int(parser.mantissa));
+            return Result<bool, Error>.Ok(false);
         }
         match (text.substr(start, end).parse_int()) {
             case Some(int whole): {
-                return Result<Value, Error>.Ok(Value.Int(whole));
+                parser.mantissa = whole;
+                return Result<bool, Error>.Ok(false);
             }
             case None: {
-                return fail();
+                return Result<bool, Error>.Err(Error.Syntax);
             }
         }
     }
@@ -934,23 +951,35 @@ Result<Value, Error> number(Parser parser, int start) {
             if (is_negative) {
                 bits = bits | INT_MIN;
             }
-            return Result<Value, Error>.Ok(Value.Float(float.from_bits(bits)));
+            parser.mantissa = bits;
+            return Result<bool, Error>.Ok(true);
         }
     }
     match (text.substr(start, end).parse_float()) {
         case Some(float real): {
-            return Result<Value, Error>.Ok(Value.Float(real));
+            parser.mantissa = real.to_bits();
         }
         case None: {
             /* The literal is valid, so the only way it fails to parse is
              * being too large for a double: an infinity, as in CPython. */
             float zero = 0.0;
+            float infinity = 1.0 / zero;
             if (is_negative) {
-                return Result<Value, Error>.Ok(Value.Float(-1.0 / zero));
+                infinity = -1.0 / zero;
             }
-            return Result<Value, Error>.Ok(Value.Float(1.0 / zero));
+            parser.mantissa = infinity.to_bits();
         }
     }
+    return Result<bool, Error>.Ok(true);
+}
+
+// The `Value` of the number literal starting at `start`.
+Result<Value, Error> number(Parser parser, int start) {
+    bool is_float = read_number(parser, start)?;
+    if (is_float) {
+        return Result<Value, Error>.Ok(Value.Float(float.from_bits(parser.mantissa)));
+    }
+    return Result<Value, Error>.Ok(Value.Int(parser.mantissa));
 }
 
 /* Step over a run of digits, collecting them into `parser.mantissa`: eight at
@@ -980,9 +1009,9 @@ void read_digits(Parser parser) {
 /* Whether all eight bytes of `word` are `0` to `9`: each high nibble is 3, and
  * stays 3 with 6 added (which carries `:` and above into the next). */
 bool is_eight_digits(int word) {
-    const int HIGH = ~0x0F0F_0F0F_0F0F_0F0F;
-    int carried = word.wrapping_add(0x0606_0606_0606_0606) & HIGH;
-    return (word & HIGH | carried >> 4 & 0x0F0F_0F0F_0F0F_0F0F) == 0x3333_3333_3333_3333;
+    const int high_nibbles = ~0x0F0F_0F0F_0F0F_0F0F;
+    int carried = word.wrapping_add(0x0606_0606_0606_0606) & high_nibbles;
+    return (word & high_nibbles | carried >> 4 & 0x0F0F_0F0F_0F0F_0F0F) == 0x3333_3333_3333_3333;
 }
 
 /* The number eight digit bytes spell, the first byte the most significant
@@ -998,7 +1027,7 @@ int eight_digits(int word) {
 
 /* Whether a number or a word may stop at `end`: at the end of the text, white
  * space, or a byte with an entry of its own. */
-bool ends_value(str text, int end) {
+bool can_end_value(str text, int end) {
     if (end >= text.size()) {
         return true;
     }
@@ -1006,27 +1035,526 @@ bool ends_value(str text, int end) {
     return octet == ',' || octet == '}' || octet == ']' || octet == ' ' || octet == '\n' || octet == '\t' || octet == '\r' || octet == ':' || octet == '{' || octet == '[' || octet == '"';
 }
 
-/* Whether the value at `at` is exactly `expected`.
+/* Whether the value at `start` is exactly `expected`.
  *
  * Compared byte by byte rather than with substr: in a document like `tru😀`
  * the end falls inside a character, where substr traps. A mismatch there is a
  * syntax error, not a bug. */
-bool has_word(str text, int at, str expected) {
-    int end = at + expected.size();
+bool has_word(str text, int start, str expected) {
+    int end = start + expected.size();
     if (end > text.size()) {
         return false;
     }
     for (int i in 0 .. expected.size()) {
-        if (text.byte_at(at + i) != expected.byte_at(i)) {
+        if (text.byte_at(start + i) != expected.byte_at(i)) {
             return false;
         }
     }
-    return ends_value(text, end);
+    return can_end_value(text, end);
 }
 
 // Every way `parse` fails is the same error (`Error.Syntax`).
 Result<Value, Error> fail() {
     return Result<Value, Error>.Err(Error.Syntax);
+}
+
+// --- on demand ---------------------------------------------------------------
+/** A document `parse_doc` has accepted. It is read through `root()`; nothing
+ * in it changes, and a string, a list or a map is made only when a `Cursor`
+ * is asked for one. */
+pub type Doc {
+    str text;
+    /* One entry per value and per object key, the root first. `data` is an
+     * int, a float's bits, a bool as 0 or 1, the opening quote of a string,
+     * or where a container's entries start in `children`; `counts` is a
+     * string's closing quote, or a container's size. */
+    List<int> kinds = [];
+    List<int> data = [];
+    List<int> counts = [];
+    /* A container's nodes, in document order: an array's items, or an
+     * object's key and value by turns, each key once. */
+    List<int> children = [];
+}
+
+/// The document's one top-level value.
+pub Cursor Doc.root() {
+    return Cursor(this, 0);
+}
+
+/** One value inside a `Doc`. A getter answers `None` for every other kind of
+ * value, as `Value`'s does.
+ *
+ *     doc.root().get("user")  -> Some(cursor on that member) */
+pub type Cursor {
+    Doc doc;
+    int node;
+}
+
+/// What kind of value this is.
+pub Kind Cursor.kind() {
+    int found = doc.kinds[node];
+    if (found == NODE_BOOL) {
+        return Kind.Bool;
+    }
+    if (found == NODE_INT) {
+        return Kind.Int;
+    }
+    if (found == NODE_FLOAT) {
+        return Kind.Float;
+    }
+    if (found == NODE_STR || found == NODE_ESCAPED) {
+        return Kind.Str;
+    }
+    if (found == NODE_ARRAY) {
+        return Kind.Array;
+    }
+    if (found == NODE_OBJECT) {
+        return Kind.Object;
+    }
+    return Kind.Null;
+}
+
+/** The member `key` of an object, or `None` when this is not an object or has
+ * no such key. A repeated key gives its last value. The keys are searched one
+ * by one. */
+pub Option<Cursor> Cursor.get(str key) {
+    if (doc.kinds[node] == NODE_OBJECT) {
+        int first = doc.data[node];
+        for (int member in 0 .. doc.counts[node]) {
+            if (is_key(doc, doc.children[first + 2 * member], key)) {
+                return Option<Cursor>.Some(Cursor(doc, doc.children[first + 2 * member + 1]));
+            }
+        }
+    }
+    return Option<Cursor>.None;
+}
+
+/** Item `index` of an array, or the value of member `index` of an object, in
+ * the order of `keys()`. `None` out of range and for any other value. It
+ * costs the same for every index. */
+pub Option<Cursor> Cursor.at(int index) {
+    if (index < 0 || index >= size()) {
+        return Option<Cursor>.None;
+    }
+    int entry = doc.data[node] + index;
+    if (doc.kinds[node] == NODE_OBJECT) {
+        entry = doc.data[node] + 2 * index + 1;
+    }
+    return Option<Cursor>.Some(Cursor(doc, doc.children[entry]));
+}
+
+/// How many items or members a container has; 0 for any other value.
+pub int Cursor.size() {
+    if (doc.kinds[node] == NODE_ARRAY || doc.kinds[node] == NODE_OBJECT) {
+        return doc.counts[node];
+    }
+    return 0;
+}
+
+/** An object's keys, each once, in the order they first appear; empty for any
+ * other value. */
+pub List<str> Cursor.keys() {
+    List<str> names = [];
+    if (doc.kinds[node] == NODE_OBJECT) {
+        int first = doc.data[node];
+        for (int member in 0 .. doc.counts[node]) {
+            names.push(string_at(doc, doc.children[first + 2 * member]));
+        }
+    }
+    return names;
+}
+
+/// The string, or `None` when this is not a string.
+pub Option<str> Cursor.text() {
+    if (doc.kinds[node] == NODE_STR || doc.kinds[node] == NODE_ESCAPED) {
+        return Option<str>.Some(string_at(doc, node));
+    }
+    return Option<str>.None;
+}
+
+/// The integer, or `None` when this is not an `Int`.
+pub Option<int> Cursor.integer() {
+    if (doc.kinds[node] == NODE_INT) {
+        return Option<int>.Some(doc.data[node]);
+    }
+    return Option<int>.None;
+}
+
+/// The number as a float -- an `Int` widened -- or `None`.
+pub Option<float> Cursor.number() {
+    if (doc.kinds[node] == NODE_FLOAT) {
+        return Option<float>.Some(float.from_bits(doc.data[node]));
+    }
+    if (doc.kinds[node] == NODE_INT) {
+        return Option<float>.Some(float(doc.data[node]));
+    }
+    return Option<float>.None;
+}
+
+/// The boolean, or `None` when this is not `true` or `false`.
+pub Option<bool> Cursor.boolean() {
+    if (doc.kinds[node] == NODE_BOOL) {
+        return Option<bool>.Some(doc.data[node] == 1);
+    }
+    return Option<bool>.None;
+}
+
+/// Whether this is `null`.
+pub bool Cursor.is_null() {
+    return doc.kinds[node] == NODE_NULL;
+}
+
+/** This value and everything under it as a `Value`: what `parse` would have
+ * built for it. Iterative, so depth costs heap and not stack. */
+pub Value Cursor.to_value() {
+    List<BuildJob> pending = [];
+    Value top = build_shell(doc, node, pending);
+    while (pending.size() > 0) {
+        BuildJob job = pending.pop();
+        int first = doc.data[job.node];
+        for (int entry in 0 .. doc.counts[job.node]) {
+            if (doc.kinds[job.node] == NODE_OBJECT) {
+                str key = string_at(doc, doc.children[first + 2 * entry]);
+                job.members.set(key, build_shell(doc, doc.children[first + 2 * entry + 1], pending));
+            } else {
+                job.items.push(build_shell(doc, doc.children[first + entry], pending));
+            }
+        }
+    }
+    return top;
+}
+
+/// What a `Cursor` is on.
+pub enum Kind {
+    Null;
+    Bool;
+    Int;
+    Float;
+    Str;
+    Array;
+    Object;
+}
+
+// A node's entry in `kinds`. A string with an escape has its own.
+const int NODE_NULL = 0;
+const int NODE_BOOL = 1;
+const int NODE_INT = 2;
+const int NODE_FLOAT = 3;
+const int NODE_STR = 4;
+const int NODE_ESCAPED = 5;
+const int NODE_ARRAY = 6;
+const int NODE_OBJECT = 7;
+/* The most members whose keys are compared pairwise for a repeat; a larger
+ * object, or one with an escape in a key, goes through a map. */
+const int PAIRWISE_KEYS = 32;
+
+/** `text` checked and indexed, to be read through `Doc.root`. It fails on
+ * exactly the texts `parse` fails on.
+ *
+ *     json.parse_doc("{\"a\": [1, 2]}")  -> Ok(a Doc) */
+pub Result<Doc, Error> parse_doc(str text) {
+    Parser parser = Parser(text);
+    Doc doc = Doc(text);
+    if (!did_index_structure(text, parser.positions, parser.backslashes) || !did_fill(parser, doc)) {
+        return Result<Doc, Error>.Err(Error.Syntax);
+    }
+    return Result<Doc, Error>.Ok(doc);
+}
+
+// A container `to_value` has made but not filled yet.
+type BuildJob {
+    int node;
+    List<Value> items = [];
+    Map<str, Value> members = {};
+}
+
+/* The `Value` of one node. A container comes back empty, and the job of
+ * filling it is pushed on `pending`. */
+Value build_shell(Doc doc, int node, List<BuildJob> pending) {
+    int found = doc.kinds[node];
+    if (found == NODE_STR || found == NODE_ESCAPED) {
+        return Value.Str(string_at(doc, node));
+    }
+    if (found == NODE_INT) {
+        return Value.Int(doc.data[node]);
+    }
+    if (found == NODE_FLOAT) {
+        return Value.Float(float.from_bits(doc.data[node]));
+    }
+    if (found == NODE_BOOL) {
+        return Value.Bool(doc.data[node] == 1);
+    }
+    if (found == NODE_ARRAY) {
+        BuildJob job = BuildJob(node);
+        pending.push(job);
+        return Value.Array(job.items);
+    }
+    if (found == NODE_OBJECT) {
+        BuildJob job = BuildJob(node);
+        pending.push(job);
+        return Value.Object(job.members);
+    }
+    return Value.Null;
+}
+
+// The string a string node spells. `parse_doc` has checked its escapes.
+str string_at(Doc doc, int node) {
+    int open = doc.data[node];
+    if (doc.kinds[node] == NODE_STR) {
+        return doc.text.substr(open + 1, doc.counts[node]);
+    }
+    Parser parser = Parser(doc.text);
+    parser.position = open + 1;
+    match (escaped_string(parser, open + 1)) {
+        case Ok(str decoded): {
+            return decoded;
+        }
+        case Err(Error failure): {
+            trap("json.Doc: a checked string is " + failure.to_str());
+        }
+    }
+}
+
+// Whether the key at `node` spells `key`, without making a string if it can.
+bool is_key(Doc doc, int node, str key) {
+    if (doc.kinds[node] == NODE_ESCAPED) {
+        return string_at(doc, node) == key;
+    }
+    int from = doc.data[node] + 1;
+    return doc.counts[node] - from == key.size() && is_same_bytes(doc.text, from, key, 0, key.size());
+}
+
+// Whether `length` bytes of `left` and of `right` are the same.
+bool is_same_bytes(str left, int left_from, str right, int right_from, int length) {
+    int offset = 0;
+    while (offset + 8 <= length) {
+        if (left.word_at(left_from + offset) != right.word_at(right_from + offset)) {
+            return false;
+        }
+        offset = offset + 8;
+    }
+    while (offset < length) {
+        if (left.byte_at(left_from + offset) != right.byte_at(right_from + offset)) {
+            return false;
+        }
+        offset = offset + 1;
+    }
+    return true;
+}
+
+// Add a node and give its number.
+int add_node(Doc doc, int kind, int datum, int count) {
+    doc.kinds.push(kind);
+    doc.data.push(datum);
+    doc.counts.push(count);
+    return doc.kinds.size() - 1;
+}
+
+/* `value`'s walk over the index, noting each value instead of building it.
+ * False wherever `value` fails. `open` holds the containers not yet closed,
+ * `marks` where each one's nodes begin in `pending`. */
+bool did_fill(Parser parser, Doc doc) {
+    str text = parser.text;
+    int text_length = text.size();
+    List<int> positions = parser.positions;
+    List<int> open = [];
+    List<int> marks = [];
+    List<int> pending = [];
+    bool is_key_expected = false;
+    while (true) {
+        int start = positions[parser.next];
+        if (is_key_expected) {
+            is_key_expected = false;
+            if (start >= text_length || text.byte_at(start) != '"') {
+                return false;
+            }
+            int key = note_string(parser, doc);
+            start = positions[parser.next];
+            if (key < 0 || start >= text_length || text.byte_at(start) != ':') {
+                return false;
+            }
+            pending.push(key);
+            parser.next = parser.next + 1;
+            start = positions[parser.next];
+        }
+        if (start >= text_length) {
+            return false;
+        }
+        int first_byte = text.byte_at(start);
+        int node = 0;
+        if (first_byte == '{' || first_byte == '[') {
+            parser.next = parser.next + 1;
+            int after = positions[parser.next];
+            int closer = ']';
+            int kind = NODE_ARRAY;
+            if (first_byte == '{') {
+                closer = '}';
+                kind = NODE_OBJECT;
+            }
+            node = add_node(doc, kind, 0, 0);
+            if (after < text_length && text.byte_at(after) == closer) {
+                parser.next = parser.next + 1;
+            } else {
+                if (open.size() >= max_depth()) {
+                    return false;
+                }
+                open.push(node);
+                marks.push(pending.size());
+                is_key_expected = first_byte == '{';
+                continue;
+            }
+        } else if (first_byte == '"') {
+            node = note_string(parser, doc);
+            if (node < 0) {
+                return false;
+            }
+        } else {
+            parser.next = parser.next + 1;
+            if (first_byte == '-' || is_digit(first_byte)) {
+                match (read_number(parser, start)) {
+                    case Ok(bool is_float): {
+                        int kind = NODE_INT;
+                        if (is_float) {
+                            kind = NODE_FLOAT;
+                        }
+                        node = add_node(doc, kind, parser.mantissa, 0);
+                    }
+                    case Err(Error failure): {
+                        return false;
+                    }
+                }
+            } else if (has_word(text, start, "true")) {
+                node = add_node(doc, NODE_BOOL, 1, 0);
+            } else if (has_word(text, start, "false")) {
+                node = add_node(doc, NODE_BOOL, 0, 0);
+            } else if (has_word(text, start, "null")) {
+                node = add_node(doc, NODE_NULL, 0, 0);
+            } else {
+                return false;
+            }
+        }
+        bool is_closing = true;
+        while (is_closing) {
+            if (open.size() == 0) {
+                return positions[parser.next] >= text_length;
+            }
+            int container = open[open.size() - 1];
+            bool is_object = doc.kinds[container] == NODE_OBJECT;
+            pending.push(node);
+            int next_at = positions[parser.next];
+            if (next_at >= text_length) {
+                return false;
+            }
+            parser.next = parser.next + 1;
+            int delimiter = text.byte_at(next_at);
+            if (delimiter == ',') {
+                is_key_expected = is_object;
+                is_closing = false;
+            } else if (is_object && delimiter == '}' || !is_object && delimiter == ']') {
+                open.pop();
+                close_container(doc, container, pending, marks.pop());
+                node = container;
+            } else {
+                return false;
+            }
+        }
+    }
+}
+
+/* The node of the string whose opening quote is the next entry, or -1 when an
+ * escape in it is bad. */
+int note_string(Parser parser, Doc doc) {
+    int open = parser.positions[parser.next];
+    int closing = parser.positions[parser.next + 1];
+    parser.next = parser.next + 2;
+    if (!has_escapes(parser, closing)) {
+        return add_node(doc, NODE_STR, open, closing);
+    }
+    parser.position = open + 1;
+    match (escaped_string(parser, open + 1)) {
+        case Ok(str decoded): {
+            return add_node(doc, NODE_ESCAPED, open, closing);
+        }
+        case Err(Error failure): {
+            return -1;
+        }
+    }
+}
+
+/* Move the nodes of `container`, everything in `pending` from `mark` on, to
+ * the end of `children`. */
+void close_container(Doc doc, int container, List<int> pending, int mark) {
+    List<int> children = doc.children;
+    int first = children.size();
+    doc.data[container] = first;
+    if (doc.kinds[container] == NODE_OBJECT) {
+        add_members(doc, pending, mark);
+        doc.counts[container] = (children.size() - first) / 2;
+    } else {
+        for (int entry in mark .. pending.size()) {
+            children.push(pending[entry]);
+        }
+        doc.counts[container] = children.size() - first;
+    }
+    while (pending.size() > mark) {
+        pending.pop();
+    }
+}
+
+/* An object's keys and values onto `children`: a repeated key stays where it
+ * first was and takes the later value, which is what a `Map` does. */
+void add_members(Doc doc, List<int> pending, int mark) {
+    List<int> children = doc.children;
+    int first = children.size();
+    bool is_pairwise = (pending.size() - mark) / 2 <= PAIRWISE_KEYS;
+    int entry = mark;
+    while (is_pairwise && entry < pending.size()) {
+        is_pairwise = doc.kinds[pending[entry]] == NODE_STR;
+        entry = entry + 2;
+    }
+    Map<str, int> slots = {};
+    entry = mark;
+    while (entry < pending.size()) {
+        int key = pending[entry];
+        int slot = -1;
+        if (is_pairwise) {
+            slot = find_key(doc, first, key);
+        } else {
+            str name = string_at(doc, key);
+            match (slots.get(name)) {
+                case Some(int found): {
+                    slot = found;
+                }
+                case None: {
+                    slots.set(name, children.size());
+                }
+            }
+        }
+        if (slot < 0) {
+            children.push(key);
+            children.push(pending[entry + 1]);
+        } else {
+            children[slot + 1] = pending[entry + 1];
+        }
+        entry = entry + 2;
+    }
+}
+
+/* Where in `children`, from `first` on, a key spells what the unescaped key
+ * `key` does, or -1. */
+int find_key(Doc doc, int first, int key) {
+    int from = doc.data[key] + 1;
+    int length = doc.counts[key] - from;
+    int slot = first;
+    while (slot < doc.children.size()) {
+        int other = doc.children[slot];
+        int other_from = doc.data[other] + 1;
+        if (doc.counts[other] - other_from == length && is_same_bytes(doc.text, from, doc.text, other_from, length)) {
+            return slot;
+        }
+        slot = slot + 2;
+    }
+    return -1;
 }
 
 // --- encoding ----------------------------------------------------------------
