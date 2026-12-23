@@ -91,8 +91,17 @@ pid=$!
 pids+=("$pid")
 ledger="$dir/age.$pid.ledger"
 suspects="$dir/age.$pid.suspects"
-if ! wait_for 60 grep -qs 'SUSPECT Session t_age.m31:32 ' "$suspects"; then
-    bad "no suspect line for the leaking site in 60 s"
+# The site is reported again each time its oldest survivor doubles in age, so
+# the third line means four times over the limit. The report below works the
+# limit out afresh from the site's own lifetimes, and on a loaded machine a
+# few slow rounds just before the kill can double it: one line is no margin.
+three_suspects() {
+    local n
+    n=$(grep -cs 'SUSPECT Session t_age.m31:32 ' "$suspects")
+    [ "${n:-0}" -ge 3 ]
+}
+if ! wait_for 60 three_suspects; then
+    bad "no three suspect lines for the leaking site in 60 s"
     cat "$suspects" 2>/dev/null | head -5
 fi
 # Found by pid while it runs.

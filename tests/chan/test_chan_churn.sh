@@ -74,7 +74,11 @@ if ! clang $SAN "$WORK/probe.c" -o "$WORK/probe" 2>/dev/null; then
 fi
 clang -O1 $SAN -DRC_DEBUG -I runtime -pthread -o "$WORK/s" "$WORK/c.c" \
     runtime/rt.c runtime/scheduler.c "$RT_REACTOR_C" "$RT_CTX_ASM" || exit 1
-out=$(ASAN_OPTIONS=detect_leaks=1 "$WORK/s" 2>&1) || {
+# LeakSanitizer is not there on macOS, where asking for it aborts the
+# program; __rc_live below still counts what is left.
+leaks=1
+[ "$(uname -s)" = Darwin ] && leaks=0
+out=$(ASAN_OPTIONS=detect_leaks=$leaks "$WORK/s" 2>&1) || {
     echo "FAILED: the sanitized build"
     echo "$out" | head -40
     exit 1

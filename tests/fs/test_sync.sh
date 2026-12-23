@@ -10,8 +10,9 @@
 #
 #   bash tests/fs/test_sync.sh
 #
-# Skipped, and said so, when neither tracer is present or the machine is not
-# x86-64 Linux (the gdb form reads x86-64 registers).
+# The trace is skipped, and said so, when neither tracer is present or the
+# machine is not x86-64 Linux (the gdb form reads x86-64 registers). The raw
+# system call backend is Linux only, so elsewhere only libc runs.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . ./runtime/arch.sh
@@ -61,8 +62,11 @@ GDB
     esac
 }
 
+backends=("")
+[ "$(uname -s)" = Linux ] && backends+=(-DRT_SYS_RAW)
+
 fail=0
-for backend in "" -DRT_SYS_RAW; do
+for backend in "${backends[@]}"; do
     name=${backend:-libc}
     cc -O2 $backend -I runtime -pthread -o "$WORK/t" "$WORK/t.c" \
         runtime/rt.c runtime/scheduler.c "$RT_REACTOR_C" "$RT_CTX_ASM" || exit 1
