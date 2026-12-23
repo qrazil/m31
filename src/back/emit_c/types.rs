@@ -335,7 +335,11 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
         // per variant, so each arm is one call.
         if t.holds_ref() {
             for (name, op) in [("inc", "rc_inc"), ("dec", "rc_dec")] {
-                writeln!(o, "static inline void rcv_{name}_T{i}(T{i}v v) {{").unwrap();
+                writeln!(
+                    o,
+                    "static inline __attribute__((unused)) void rcv_{name}_T{i}(T{i}v v) {{"
+                )
+                .unwrap();
                 writeln!(o, "    switch (v.tag) {{").unwrap();
                 for (tag, var) in t.variants.iter().enumerate() {
                     if let Some(k) = var.payload.iter().position(|p| *p == IrTy::Ref) {

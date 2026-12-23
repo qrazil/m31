@@ -1498,7 +1498,8 @@ assigned, a change through it that the compiler can see is an error, and
 one it cannot see traps. A function that must change its argument cannot
 take it `const`; it returns a new value instead.
 
-  - An `int`, `float`, `bool`, `str` or value enum is immutable or a copy
+  - An `int`, `float`, `bool`, `str`, or an enum whose payloads are all of
+    those, is immutable or a copy
     already, so `const` on one of those takes any argument and only forbids
     assigning the name.
   - A default must pass the same check where it is declared, so only a

@@ -1,6 +1,7 @@
 # Parity decision: enums with a reference payload as values (`Option<str>`, `Result<str, E>`)
 
-Status: **proposed here, owned elsewhere, not implemented in this run.**
+Status: **implemented by JF3 on feat/json-fast, with a different IR
+shape** (see "What JF3 built" at the end).
 Owner: **the JSON plan's JF3** ("Enums with one reference payload as
 two-word values", `/home/nox/homelab/apps/neo_reader/.north-star/json/plan_simd.json`,
 branch `feat/json-fast`), per the ownership split recorded in
@@ -105,3 +106,28 @@ and `docs/ir-v0.md` §2 a sentence on the split.
 
 Until then resopt_opt_str is an **exception, pending JF3**, in
 `docs/c-parity.md`.
+
+## What JF3 built
+
+`docs/value-enums.md` §7 has the rule. Against the proposal above:
+
+- **Scope (1)** is wider: any enum whose variants each carry at most one
+  reference, beside scalars, so `enum Token { End; Word(str); Items(List<int>); }`
+  qualifies too. It is narrower in one way: the enum must not be stored in a
+  field, another enum's payload or a container, so `Option<str>` inside a
+  `Result<Option<str>, E>` stays boxed (the outer `Result` is a value).
+- **Layout (2)** is as proposed: tag plus union, 16 bytes when the other
+  payloads fit in a word.
+- **IR shape (3)** differs. The value is not split into a tag and a `ref`;
+  a `val(T)` that holds a reference is the second managed shape, and
+  `RcInc`/`RcDec` on it become a switch on the tag in C
+  (`rcv_inc_T<n>`/`rcv_dec_T<n>`, docs/ir-v0.md §2). No sentinel, no null
+  test in `rc_inc`/`rc_dec`.
+- **Niche (4)** is not done.
+- **Exclusions (5)** are kept and extended: `spawn`, an interface, a
+  `const` local or block and a lambda capture all demote the type back to a
+  box (`Lowerer::box_it`).
+- **Gates (6)**: `Module::verify` panics if such a value reaches a field, a
+  payload, a runtime call, `EnumTake` or `EnumClone`. The corpus (807
+  cases, refcount invariant) passed with the tier on; the sanitizer run is
+  left to the plan's test phase.

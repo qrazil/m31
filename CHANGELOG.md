@@ -29,11 +29,7 @@ change landed on master.
   is re-baselined from six padded runs of perf/c-parity's tip 8c57bab
   (docs/c-parity.md, "Regression guard").
 
-### Changed (feat/json-fast JF3, work in progress: enums with one reference payload are values)
-
-- **Off by default:** the tier below is unfinished and runs only with
-  `M31C_REF_VALUE_ENUMS` set in m31c's environment; without it every enum
-  that carries a reference is lowered as before.
+### Changed (feat/json-fast JF3: enums with one reference payload are values)
 
 - **An enum that carries at most one reference per variant, and is never
   stored inside anything, is a value** (docs/value-enums.md §7,
@@ -45,7 +41,19 @@ change landed on master.
   the type boxed, decided from the declarations; a `const` local or block,
   a lambda capture, `spawn` or moving a payload out demotes it and lowers
   again. `Module::verify` panics if one reaches a field, a payload, a
-  runtime call, `EnumTake` or `EnumClone`. corpus/core/990 (parked in tests/wip/jf3/ until JF3 lands).
+  runtime call, `EnumTake` or `EnumClone`. corpus/core/990 covers every
+  way such a value is made, copied, matched and dropped, and every demotion;
+  tests/wip/jf3/ is gone. On by default; `M31C_REF_VALUE_ENUMS=0` in m31c's
+  environment turns the tier off for before/after numbers from one
+  compiler. The emitted `rcv_*` helpers are marked unused, so a program
+  that never counts one compiles without a warning.
+  Measured on one m31c, tier off then on: heap allocations per parse fall
+  from 60733 to 39293 on twitter, 557631 to 446489 on canada, 165311 to
+  124309 on citm_catalog, 12106 to 7548 on catalog and 13065 to 8025 on
+  booklist. JSON parse throughput is 1.09 to 1.15 times the old one (mean
+  of 3 rounds), stringify 1.00 to 1.09, traverse 1.00 to 1.01; the parity
+  programs (trees, valenum, zlib, sha1, sha256, scan) are within 0.99 to
+  1.00.
 
 ### Changed (feat/json-fast JF2: loop fields in registers, const-aware hoisting, bounds checks)
 

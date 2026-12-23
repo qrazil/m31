@@ -881,10 +881,11 @@ fn value_enums(p: &Program, forced: &BTreeSet<String>) -> HashMap<String, u32> {
         }
     }
     //
-    // JF3 is work in progress and unverified: this tier is off unless
-    // `M31C_REF_VALUE_ENUMS` is set in the compiler's environment, so the
-    // default build lowers every reference-carrying enum as before.
-    let ref_tier = std::env::var_os("M31C_REF_VALUE_ENUMS").is_some();
+    // `M31C_REF_VALUE_ENUMS=0` in the compiler's environment turns this tier
+    // off, so every reference-carrying enum is lowered on the heap as before
+    // JF3. It is a measurement switch for before/after numbers from one
+    // m31c, not a language option: the output is the same either way.
+    let ref_tier = std::env::var_os("M31C_REF_VALUE_ENUMS").is_none_or(|v| v != "0");
     let mut refs = vec![false; p.types.len()];
     for (i, t) in p.types.iter().enumerate() {
         if !ref_tier || ok[i] || !t.is_enum || forced.contains(&t.name) || stored.contains(&i) {

@@ -315,9 +315,10 @@ refcount on the pointer.** `Result<str, Error>`, `Result<Value, Error>` and
 of them from every `string()`, `value()`, `number()` and `get()`, and each
 was an `rt_alloc` and a `free`.
 
-Status: work in progress. Until JF3 is verified this tier runs only with
-`M31C_REF_VALUE_ENUMS` set in m31c's environment (`lower::value_enums`);
-a default build lowers these enums on the heap as before.
+This tier is on by default. `M31C_REF_VALUE_ENUMS=0` in m31c's environment
+turns it off (`lower::value_enums`), so one compiler can give a before and
+an after; it is a measurement switch, not a language option, and the output
+of a program is the same either way.
 
 ### The rule
 
@@ -366,7 +367,8 @@ again (`Lowerer::box_it`), as `spawn` already did:
 | a lambda capturing it | the captures are fields |
 
 So `const`, the thread boundary and every diagnostic around them behave
-exactly as before. `corpus/core/990` exercises each case (parked in `tests/wip/jf3/` until JF3 lands).
+exactly as before. `corpus/core/990` exercises each case, and its output is
+the same with the tier off.
 
 ### Size
 

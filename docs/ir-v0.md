@@ -61,6 +61,20 @@ nothing a program can observe changes, and the four cases that are excluded
 are in `docs/value-enums.md`. It is an optimisation: the surface language does
 not know it happened.
 
+Since JF3 there is a second managed shape, and it is an addition rather than
+a reversal: a `val(T)` whose variants carry at most one `ref` each, and which
+is never stored in a field, a payload or a slot (`docs/value-enums.md` §7).
+The lowering emits `rc_inc`/`rc_dec` on such a value exactly where it would
+emit them on a `ref`, and the C backend turns each into `rcv_inc_T<n>` /
+`rcv_dec_T<n>`, a switch on the tag that retains or releases the one pointer
+the live variant holds. So the pass is still mechanical: it asks one
+question per value (`Lowerer::ir_managed`), and every ownership rule is the
+one a `ref` follows. `docs/decisions/parity-ref-payload-enums.md` proposed
+splitting the value into a tag and a `ref` instead; that would have kept one
+managed shape but put a sentinel in every payload-free variant and two IR
+values everywhere one is passed. The switch was the smaller change, and the
+copy count (one retain per copy, as for a box) is the same.
+
 ### 2.1 What `int` promises, and what the IR may do with it
 
 The IR is free to represent `int` as `i32`, `i64` or `i128` — narrowing where

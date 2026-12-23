@@ -171,15 +171,66 @@ Held keep(int n) {
     return Held.Some2([n]);
 }
 
-const Held h = keep(4);
-match (h) {
-    case Some2(List<int> xs): {
-        print(xs[0]);
-    }
-    case Empty: {
-        print("empty");
+int held_first(Held held) {
+    match (held) {
+        case Some2(List<int> xs): {
+            return xs[0];
+        }
+        case Empty: {
+            return -1;
+        }
     }
 }
+
+void frozen() {
+    const Held h = keep(4);
+    print(held_first(h));
+}
+
+frozen();
+
+// A `const` block names a local to freeze for a region: boxed again too.
+enum Bag {
+    NoBag;
+    Full(List<int>);
+}
+
+void freeze_bag() {
+    Bag b = Bag.Full([1, 2, 3]);
+    const b {
+        match (b) {
+            case Full(List<int> xs): {
+                print(xs.size());
+            }
+            case NoBag: {
+                print("no bag");
+            }
+        }
+    }
+}
+
+freeze_bag();
+
+// `spawn` checks uniqueness on an object: boxed again.
+enum Job {
+    Idle;
+    Work(List<int>);
+}
+
+void run_job(Chan<int> out, Job j) {
+    match (j) {
+        case Work(List<int> xs): {
+            send(out, xs.size());
+        }
+        case Idle: {
+            send(out, 0);
+        }
+    }
+}
+
+Chan<int> done = Chan<int>(1);
+spawn run_job(done, Job.Work([5, 6]));
+print(recv(done));
 
 // A lambda's captures are fields: boxed again.
 enum Name {
