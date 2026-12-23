@@ -133,15 +133,34 @@ void append_text(bytes out, str text) {
 /* The digits of `value`, with a `.` before the last `places` of them when
  * there are any. */
 void append_fraction(bytes out, int value, int places) {
+    int count = digit_count(value);
     if (places == 0) {
-        append_digits(out, value, digit_count(value));
+        append_digits(out, value, count);
         return;
     }
-    int unit = pow10_int(places);
-    int whole = value / unit;
-    append_digits(out, whole, digit_count(whole));
-    out.push('.');
-    append_digits(out, value - whole * unit, places);
+    // A zero before the point when the value has no whole part.
+    if (count <= places) {
+        count = places + 1;
+    }
+    // One pass, backwards: the fraction, the point, then the whole part.
+    int start = out.size();
+    out.extend(ZEROS);
+    out.truncate(start + count + 1);
+    int rest = value;
+    int slot = start + count;
+    for (int place in 0 .. places) {
+        int next = rest / 10;
+        out[slot] = '0' + (rest - next * 10);
+        rest = next;
+        slot = slot - 1;
+    }
+    out[slot] = '.';
+    while (rest > 0) {
+        slot = slot - 1;
+        int next = rest / 10;
+        out[slot] = '0' + (rest - next * 10);
+        rest = next;
+    }
 }
 
 /* The non-negative `value` in exactly `count` digits, zeros first. */
