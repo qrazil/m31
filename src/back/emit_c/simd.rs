@@ -10,10 +10,10 @@ use crate::middle::ir::{IrTy, Module, SimdOp, Value};
 /// the text needs no runtime header and compiles on its own. `rt_trap` is
 /// declared exactly as runtime/rt.h declares it.
 ///
-/// Two lowerings: `M31_SIMD_WORDS`, two 64-bit words, and
-/// `M31_SIMD_REFERENCE`, one lane at a time, the semantics written as loops
-/// for harnesses to compare against. SSE2 and NEON targets are named but use
-/// the words code until their intrinsics are written.
+/// Four lowerings: SSE2 on x86-64, NEON on aarch64, two 64-bit words
+/// elsewhere and under `M31_SIMD_SCALAR`, and `M31_SIMD_REFERENCE`, one lane
+/// at a time, the semantics written as loops. `tests/simd/equiv.sh` compares
+/// each of the others with it.
 pub const PRELUDE: &str = r##"/* ---- simd8x16 (docs/simd-decision.md) --------------------------------- */
 #include <stdint.h>
 #include <string.h>
@@ -34,6 +34,21 @@ __attribute__((cold)) _Noreturn void rt_trap(const char *msg);
 
 #define M31_SIMD static inline __attribute__((unused))
 
+#if defined(M31_SIMD_SSE2)
+#include <emmintrin.h>
+typedef __m128i m31_simd8x16;
+
+M31_SIMD m31_simd8x16 m31_simd8x16_from(const uint8_t *p) {
+    return _mm_loadu_si128((const __m128i *)(const void *)p);
+}
+#elif defined(M31_SIMD_NEON)
+#include <arm_neon.h>
+typedef uint8x16_t m31_simd8x16;
+
+M31_SIMD m31_simd8x16 m31_simd8x16_from(const uint8_t *p) {
+    return vld1q_u8(p);
+}
+#else
 typedef struct { uint64_t w[2]; } m31_simd8x16;
 
 M31_SIMD m31_simd8x16 m31_simd8x16_from(const uint8_t *p) {
@@ -41,6 +56,7 @@ M31_SIMD m31_simd8x16 m31_simd8x16_from(const uint8_t *p) {
     memcpy(&r, p, 16);
     return r;
 }
+#endif
 
 M31_SIMD m31_simd8x16 m31_simd8x16_load(const uint8_t *data, int64_t size, int64_t at) {
     if (size < 16 || at < 0 || at > size - 16) rt_trap("simd load out of range");
@@ -100,6 +116,91 @@ M31_SIMD int64_t m31_simd8x16_mask(m31_simd8x16 v) {
     int64_t r = 0;
     for (int i = 0; i < 16; i++) r |= (int64_t)(((const unsigned char *)&v)[i] >> 7) << i;
     return r;
+}
+
+#elif defined(M31_SIMD_SSE2)
+
+M31_SIMD m31_simd8x16 m31_simd8x16_splat(int64_t value) {
+    if (value < 0 || value > 255) rt_trap("simd lane value out of range 0..255");
+    return _mm_set1_epi8((char)value);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_equal(m31_simd8x16 a, m31_simd8x16 b) {
+    return _mm_cmpeq_epi8(a, b);
+}
+
+/* SSE2 compares signed only: flipping both top bits keeps the unsigned order. */
+M31_SIMD m31_simd8x16 m31_simd8x16_less_than(m31_simd8x16 a, m31_simd8x16 b) {
+    __m128i top = _mm_set1_epi8((char)0x80);
+    return _mm_cmplt_epi8(_mm_xor_si128(a, top), _mm_xor_si128(b, top));
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_and(m31_simd8x16 a, m31_simd8x16 b) {
+    return _mm_and_si128(a, b);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_or(m31_simd8x16 a, m31_simd8x16 b) {
+    return _mm_or_si128(a, b);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_xor(m31_simd8x16 a, m31_simd8x16 b) {
+    return _mm_xor_si128(a, b);
+}
+
+/* The intrinsic negates its first operand. */
+M31_SIMD m31_simd8x16 m31_simd8x16_and_not(m31_simd8x16 a, m31_simd8x16 b) {
+    return _mm_andnot_si128(b, a);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_not(m31_simd8x16 v) {
+    return _mm_xor_si128(v, _mm_set1_epi8((char)0xff));
+}
+
+M31_SIMD int64_t m31_simd8x16_mask(m31_simd8x16 v) {
+    return (int64_t)_mm_movemask_epi8(v);
+}
+
+#elif defined(M31_SIMD_NEON)
+
+M31_SIMD m31_simd8x16 m31_simd8x16_splat(int64_t value) {
+    if (value < 0 || value > 255) rt_trap("simd lane value out of range 0..255");
+    return vdupq_n_u8((uint8_t)value);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_equal(m31_simd8x16 a, m31_simd8x16 b) {
+    return vceqq_u8(a, b);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_less_than(m31_simd8x16 a, m31_simd8x16 b) {
+    return vcltq_u8(a, b);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_and(m31_simd8x16 a, m31_simd8x16 b) {
+    return vandq_u8(a, b);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_or(m31_simd8x16 a, m31_simd8x16 b) {
+    return vorrq_u8(a, b);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_xor(m31_simd8x16 a, m31_simd8x16 b) {
+    return veorq_u8(a, b);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_and_not(m31_simd8x16 a, m31_simd8x16 b) {
+    return vbicq_u8(a, b);
+}
+
+M31_SIMD m31_simd8x16 m31_simd8x16_not(m31_simd8x16 v) {
+    return vmvnq_u8(v);
+}
+
+/* Each lane whose top bit is set keeps its weight; each half sums to a byte. */
+M31_SIMD int64_t m31_simd8x16_mask(m31_simd8x16 v) {
+    static const uint8_t weight[16] = {1, 2, 4, 8, 16, 32, 64, 128,
+                                       1, 2, 4, 8, 16, 32, 64, 128};
+    uint8x16_t bits = vandq_u8(vcltzq_s8(vreinterpretq_s8_u8(v)), vld1q_u8(weight));
+    return (int64_t)vaddv_u8(vget_low_u8(bits)) | (int64_t)vaddv_u8(vget_high_u8(bits)) << 8;
 }
 
 #else /* two 64-bit words */

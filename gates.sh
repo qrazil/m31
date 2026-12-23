@@ -223,6 +223,12 @@ run "crypto kernels vs OpenSSL" bash -c '
     M31_CRYPTO_ACCEL=off bash tests/cryptodiff/test.sh || exit 1
     M31_CRYPTO_ACCEL=-aes,-chacha bash tests/cryptodiff/test.sh || exit 1'
 
+# The `simd8x16` lowerings (docs/simd-decision.md): SSE2, NEON and the 64-bit
+# words, each against the lane-at-a-time reference on random vectors, natively
+# and under qemu-user. An architecture whose tools are missing is skipped, and
+# said so.
+run "simd equivalence" bash tests/simd/equiv.sh
+
 # Phase 1 of docs/concurrency-decision.md: the x86-64 context switch, the
 # slab stack allocator, the compiler-emitted probe (both sides: the runtime
 # half here, and the exact text src/back/emit_c/mod.rs emits), and the per-thread

@@ -12,8 +12,9 @@ change landed on master.
   bit operations, `lane()` and `mask()`. It lives only in locals, parameters
   and return values; storing one, applying an operator to one or printing one
   is a compile error. The helpers are emitted only into programs that use the
-  type. Every target uses the portable two-word lowering for now; the SSE2
-  and NEON intrinsics are not written yet.
+  type. x86-64 lowers to SSE2 and aarch64 to NEON, everything else to two
+  64-bit words; `tests/simd/equiv.sh` (gate "simd equivalence") compares
+  each with a lane-at-a-time reference.
 
 ### Changed (feat/json-fast JM: perf/c-parity and 0.15.0 merged in)
 

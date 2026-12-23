@@ -22,7 +22,7 @@ same outputs.
 | `json-suite` | `tests/json/suite.sh` | `--simd=scalar`, `--doc`, `--pin` |
 | `json-diff` | `tests/json/diff.py` | `--build OUT ... [--simd=scalar]`, `--old/--new [--doc]`, `--oracle python` |
 | `json-bench` | `bench/json/run.py --scratch $M31_JSON_SCRATCH` | `--check`, `--verify`, `--variant simd\|scalar`, `--m31-env K=V` |
-| `simd-equiv` | `tests/simd/equiv.sh` | exits 2 until the harness exists |
+| `simd-equiv` | `tests/simd/equiv.sh [--arch A]` | every simd lowering against the reference; `CASES=n` (default 1e6); missing qemu/clang/lld is skipped |
 | `ab` | `bench/ab/ab.sh OUT A_ROOT B_ROOT RUNS [PROGRAM...]` | program-wide A/B; each side built as its root's build.sh builds (placement flags from its runtime/arch.sh); `XCFLAGS` adds to both; outputs compared; prints B/A medians and the scan probe's ns/byte |
 | `g6` | `$M31_NEO_READER/tests/perf/rounds.py` | book-list rounds against Rust |
 | `nr-build` | `scripts/nr-build.sh` | neo_reader at `--rev` linked against each `NAME=TREE` runtime; one emit, binaries in `target/nr-build/nr-NAME` |
