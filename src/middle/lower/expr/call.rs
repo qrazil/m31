@@ -1031,10 +1031,13 @@ impl Lowerer {
             // strip the reserved `__`, prefix `rt_`. No table of special
             // cases, and a runtime function nobody wrote is a link error
             // naming the exact symbol. See docs/stdlib-seam.md.
-            format!(
-                "rt_{}",
-                crate::front::ast::bare(name).trim_start_matches('_')
-            )
+            match crate::front::ast::bare(name) {
+                // Text a `bytes` takes without a `str` in between is written
+                // by the language itself (lib/__floatfmt.m31).
+                "__float_append" => format!("{}#append", crate::resolve::stdlib::FLOATFMT),
+                "__int_append" => format!("{}#append_int", crate::resolve::stdlib::FLOATFMT),
+                other => format!("rt_{}", other.trim_start_matches('_')),
+            }
         } else {
             match name {
                 "concat" => "rt_concat".to_string(),

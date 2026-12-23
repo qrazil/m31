@@ -647,6 +647,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_bytes_truncate",
         "rt_bytes_drop_front",
         "rt_bytes_extend",
+        "rt_bytes_extend_str",
         "rt_bytes_eq",
         "rt_bytes_find",
         "rt_bytes_starts_with",

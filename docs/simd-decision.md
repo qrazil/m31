@@ -78,6 +78,14 @@ The names are whole words. None of them is in the abbreviation table of
 `src/tools/lint.rs`, and `and`, `or`, `not` and `xor` are method names, not
 keywords (§1.4).
 
+### `bytes.extend_str(text, from, to)` (J10)
+
+A general builtin added so `json.stringify` can be written in m31 without a
+copy per run of text: the only other ways from a `str` into a `bytes` were
+`to_bytes()`, which allocates, and one `push` per octet. It is not JSON's:
+any text builder wants it. No no-validate `bytes` to `str` conversion was
+added; `utf8()` skips ASCII eight octets at a time instead.
+
 ## Semantics
 
 This is the definition. Each lowering is tested against it, lane by lane, and

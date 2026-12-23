@@ -5,6 +5,20 @@ change landed on master.
 
 ## Unreleased (local branch feat/neo-reader-libs)
 
+### Changed (json in m31)
+
+- `json.stringify` is written wholly in the language: the escape scan uses
+  `simd8x16`, the output is one `bytes`, and `rt_json_join` and
+  `rt_json_record` are gone from the runtime. Output is unchanged. An old
+  runtime does not link with the new `lib/`, or the reverse.
+- Float and int text can be written straight into a `bytes`
+  (lib/__floatfmt.m31), which `print`, `to_str` and `str()` of a float use too.
+
+### Added (bytes)
+
+- **`b.extend_str(text, from, to)`** (reference.md §3.10): append a range of a
+  `str`'s octets.
+
 ### Added (simd)
 
 - **`simd8x16`** (reference.md §3.11, preview): sixteen lanes of one octet,

@@ -498,7 +498,7 @@ impl Lowerer {
         if self.underlying(t) == Ty::Bytes {
             return matches!(
                 m,
-                "push" | "pop" | "clear" | "truncate" | "drop_front" | "extend"
+                "push" | "pop" | "clear" | "truncate" | "drop_front" | "extend" | "extend_str"
             );
         }
         if self.seq_elem(t).is_some() {

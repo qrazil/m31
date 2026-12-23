@@ -1115,6 +1115,7 @@ and an immutable `str` cannot have:
 | `b.truncate(n)` | keep the first `n` bytes, keeping the buffer; already that short, nothing happens; **traps** below 0 |
 | `b.drop_front(n)` | remove the first `n` bytes, moving the rest down; **traps** below 0 or above `size()` |
 | `b.extend(other)` | append another `bytes` in place; `b.extend(b)` doubles `b` |
+| `b.extend_str(text, from, to)` | append the octets `from .. to` of a `str`, with no `bytes` made of it first; **traps** unless `0 <= from <= to <= text.size()` |
 | `b.substr(from, to)` | a new `bytes`, half-open; **traps** if out of bounds |
 | `b.contains(sub)` | run-of-bytes search; an empty needle is found |
 | `b.index_of(sub)` | `Option<int>` |
@@ -1127,7 +1128,7 @@ and an immutable `str` cannot have:
 | `b.utf8()` | `Option<str>` — the text, if `b` is valid UTF-8 |
 | `xs.join(sep)` | on a collection of `bytes`, the inverse of `split` |
 
-`push`, `pop`, `clear`, `truncate`, `drop_front`, `extend` and index
+`push`, `pop`, `clear`, `truncate`, `drop_front`, `extend`, `extend_str` and index
 assignment change `b`; every
 other method returns a new object and leaves `b` alone. `contains` and
 `index_of` take a `bytes` because that is what they take on `str` — they

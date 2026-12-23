@@ -35,21 +35,37 @@ type Decimal {
  * `2.5e+03`: `3`, `2500`, `0.1`, `1e+17`, `1.5e-05`, `5e-324`, `-0`, `inf`,
  * `nan`. */
 pub str format(float x) {
+    bytes out = [];
+    append(x, out);
+    match (out.utf8()) {
+        case Some(str text): {
+            return text;
+        }
+        case None: {
+            trap("__floatfmt.format: not text");
+        }
+    }
+}
+
+/* `format(x)` written onto the end of `out`, with no `str` made on the way. */
+pub void append(float x, bytes out) {
     int bits = x.to_bits();
-    str sign = "";
+    // Every NaN prints the same, whatever its sign or payload.
+    if ((bits & ~(1 << 63)) > inf_bits()) {
+        append_text(out, "nan");
+        return;
+    }
     if (bits < 0) {
-        sign = "-";
+        out.push('-');
         bits = bits & ~(1 << 63);
     }
-    // Every NaN prints the same, whatever its sign or payload.
-    if (bits > inf_bits()) {
-        return "nan";
-    }
     if (bits == inf_bits()) {
-        return sign + "inf";
+        append_text(out, "inf");
+        return;
     }
     if (bits == 0) {
-        return sign + "0";
+        out.push('0');
+        return;
     }
     Decimal decimal = shortest(bits);
     int digit_length = digit_count(decimal.digits);
@@ -61,35 +77,92 @@ pub str format(float x) {
      * 2^53 up is whole, and below that a shortest form ending before the
      * point names a whole number exactly -- so `int` states it exactly. */
     if (point >= digit_length && float.from_bits(bits) < 100000000000000000.0) {
-        return int(x).to_str();
+        append_int(int(float.from_bits(bits)), out);
+        return;
     }
-    str digit_text = decimal.digits.to_str();
     if (point < -4 || point >= digit_length) {
-        str mant = digit_text.substr(0, 1);
-        if (digit_length > 1) {
-            mant = mant + "." + digit_text.substr(1, digit_length);
-        }
-        str esign = "+";
-        int mag = point;
+        append_fraction(out, decimal.digits, digit_length - 1);
+        out.push('e');
+        int magnitude = point;
         if (point < 0) {
-            esign = "-";
-            mag = -point;
+            out.push('-');
+            magnitude = -point;
+        } else {
+            out.push('+');
         }
         // At least two exponent digits, as C writes them.
-        str pad = "";
-        if (mag < 10) {
-            pad = "0";
+        if (magnitude < 10) {
+            out.push('0');
         }
-        return sign + mant + "e" + esign + pad + mag.to_str();
+        append_int(magnitude, out);
+        return;
     }
     if (point >= 0) {
-        if (digit_length > point + 1) {
-            return sign + digit_text.substr(0, point + 1) + "." + digit_text.substr(point + 1, digit_length);
-        }
-        return sign + digit_text;
+        append_fraction(out, decimal.digits, digit_length - 1 - point);
+        return;
     }
-    return sign + "0." + "0".repeat(-point - 1) + digit_text;
+    out.push('0');
+    out.push('.');
+    for (int zero in 0 .. -point - 1) {
+        out.push('0');
+    }
+    append_digits(out, decimal.digits, digit_length);
 }
+
+const int INT_MIN = -0x7FFF_FFFF_FFFF_FFFF - 1;
+
+/* `value.to_str()` written onto the end of `out`. */
+pub void append_int(int value, bytes out) {
+    int rest = value;
+    if (value < 0) {
+        // The one value with no positive twin.
+        if (value == INT_MIN) {
+            append_text(out, "-9223372036854775808");
+            return;
+        }
+        out.push('-');
+        rest = -value;
+    }
+    append_digits(out, rest, digit_count(rest));
+}
+
+void append_text(bytes out, str text) {
+    out.extend_str(text, 0, text.size());
+}
+
+/* The digits of `value`, with a `.` before the last `places` of them when
+ * there are any. */
+void append_fraction(bytes out, int value, int places) {
+    if (places == 0) {
+        append_digits(out, value, digit_count(value));
+        return;
+    }
+    int unit = pow10_int(places);
+    int whole = value / unit;
+    append_digits(out, whole, digit_count(whole));
+    out.push('.');
+    append_digits(out, value - whole * unit, places);
+}
+
+/* The non-negative `value` in exactly `count` digits, zeros first. */
+void append_digits(bytes out, int value, int count) {
+    int start = out.size();
+    out.extend(ZEROS);
+    out.truncate(start + count);
+    int rest = value;
+    int slot = start + count - 1;
+    while (rest > 0) {
+        int next = rest / 10;
+        out[slot] = '0' + (rest - next * 10);
+        rest = next;
+        slot = slot - 1;
+    }
+}
+
+const bytes ZEROS = [
+    '0', '0', '0', '0', '0', '0', '0', '0', '0', '0',
+    '0', '0', '0', '0', '0', '0', '0', '0', '0', '0'
+];
 
 /** `x.to_fixed(places)`: `x` with exactly `places` digits after the point,
  * correctly rounded -- the digits of the exact value of the double, rounded

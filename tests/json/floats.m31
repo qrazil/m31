@@ -1,0 +1,32 @@
+import encoding.json;
+import io;
+import os;
+
+/* The driver of tests/json/floats.py: for every line of the file named on the
+ * command line, the double with those bits (a signed 64-bit integer), written
+ * by `json.stringify`. */
+List<str> paths = os.arguments();
+match (io.read(paths[1])) {
+    case Ok(str text): {
+        for (str line in text.split("\n")) {
+            match (line.parse_int()) {
+                case Some(int bits): {
+                    match (json.stringify(json.Value.Float(float.from_bits(bits)))) {
+                        case Ok(str out): {
+                            print(out);
+                        }
+                        case Err(json.Error error): {
+                            print(error.to_str());
+                        }
+                    }
+                }
+                case None: {
+                }
+            }
+        }
+    }
+    case Err(io.Error error): {
+        io.eprint("floats: " + error.to_str());
+        os.exit(2);
+    }
+}

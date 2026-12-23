@@ -361,6 +361,7 @@ impl Lowerer {
             "size" | "pop" | "clear" | "trim" | "to_upper" | "to_lower" | "hex" | "utf8" => &[],
             "push" | "repeat" | "truncate" | "drop_front" => &[Ty::Int],
             "substr" => &[Ty::Int, Ty::Int],
+            "extend_str" => &[Ty::Str, Ty::Int, Ty::Int],
             "extend" | "contains" | "index_of" | "starts_with" | "ends_with" | "split" => {
                 &[Ty::Bytes]
             }
@@ -392,7 +393,7 @@ impl Lowerer {
                     span,
                     format!(
                         "`bytes` has no method `{other}`; it has size, push, pop, \
-                         clear, truncate, drop_front, extend, substr, contains, \
+                         clear, truncate, drop_front, extend, extend_str, substr, contains, \
                          index_of, starts_with, ends_with, split, trim, to_upper, \
                          to_lower, repeat, hex and utf8"
                     ),
@@ -427,6 +428,7 @@ impl Lowerer {
             "truncate" => self.rt_void("rt_bytes_truncate", av),
             "drop_front" => self.rt_void("rt_bytes_drop_front", av),
             "extend" => self.rt_void("rt_bytes_extend", av),
+            "extend_str" => self.rt_void("rt_bytes_extend_str", av),
             "substr" => self.rt_value("rt_bytes_substr", av, Ty::Bytes),
             "trim" => self.rt_value("rt_bytes_trim", av, Ty::Bytes),
             "repeat" => self.rt_value("rt_bytes_repeat", av, Ty::Bytes),

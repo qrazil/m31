@@ -973,8 +973,6 @@ Obj    *rt_str_case(Obj *o, bool upper);
 Obj    *rt_str_repeat(Obj *o, int64_t n);
 Obj    *rt_str_split(Obj *o, Obj *sep);
 Obj    *rt_str_join(Obj *parts, Obj *sep);
-Obj    *rt_json_join(Obj *pieces, Obj *quoted);  /* lib/encoding/json.m31 */
-Obj    *rt_json_record(Obj *members, Obj *shape);  /* lib/encoding/json.m31 */
 
 /* ---- bytes -------------------------------------------------------------
  *
@@ -1086,6 +1084,7 @@ void    rt_bytes_clear(Obj *o);
 void    rt_bytes_truncate(Obj *o, int64_t n);    /* keep the first `n` */
 void    rt_bytes_drop_front(Obj *o, int64_t n);  /* remove the first `n` */
 void    rt_bytes_extend(Obj *o, Obj *more);
+void    rt_bytes_extend_str(Obj *o, Obj *text, int64_t from, int64_t to);
 bool    rt_bytes_eq(Obj *a, Obj *b);
 Obj    *rt_bytes_clone(Obj *o);
 Obj    *rt_bytes_substr(Obj *o, int64_t from, int64_t to);

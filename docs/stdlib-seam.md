@@ -141,6 +141,12 @@ program cannot tell `prim` exists except by reading `lib/`.
 `__`-prefixed names are reserved outright — a program may not declare one
 either. C reserves them for the same reason and it costs nobody anything.
 
+Added 2026-12-22: two `prim` names are not C. `__float_append` and
+`__int_append` (encoding/json.m31) are lowered to `append` and `append_int`
+in lib/__floatfmt.m31, so a number is written onto a `bytes` without a `str`
+made on the way, by the one formatter every float goes through. Being m31,
+they may grow the buffer.
+
 ### Assembly and C-ABI functions: `prim "c"`
 
 Added 2026-10-21 (`docs/ffi-decision.md`). A `prim` followed by a string, the

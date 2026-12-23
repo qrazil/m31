@@ -1,0 +1,57 @@
+import encoding.json;
+
+/* Every escape, at every offset around the 16-byte blocks the scan reads,
+ * integers at both ends, floats in each written form, and `extend_str`. */
+void show(json.Value value) {
+    match (json.stringify(value)) {
+        case Ok(str text): {
+            print(text);
+        }
+        case Err(json.Error error): {
+            print(error.to_str());
+        }
+    }
+}
+
+List<int> controls = [];
+for (int code in 0 .. 32) {
+    controls.push(code);
+}
+show(json.Value.Str(str.from_chars(controls)));
+show(json.Value.Str("\"\\ / é 日本"));
+for (int length in 14 .. 19) {
+    str plain = "x".repeat(length);
+    show(json.Value.Str(plain + "\n"));
+    show(json.Value.Str("\"" + plain));
+    show(json.Value.Str(plain));
+}
+List<int> wholes = [0, 1, -1, 10, -1234567890, 0x7FFF_FFFF_FFFF_FFFF, -0x7FFF_FFFF_FFFF_FFFF - 1];
+for (int whole in wholes) {
+    show(json.Value.Int(whole));
+}
+List<float> reals = [0.0, -0.0, 1.0, -2500.0, 0.1, -65.61361699999998, 0.0001, 0.000015, 10000000000000000.0, 100000000000000000.0, 2500000000000000131261900638011050621761171452770397887289635288779506144972270489465928437701119660109261109582209695442356308088401076439111980461966767457120968002316439509344575584486970225148422383087426999862702797597419102200186631856950356236448146972050142107095289173680490967163648501350400.0, 5.0e-324, 1.5];
+for (float real in reals) {
+    show(json.Value.Float(real));
+    print(real);
+}
+str doc = "[{\"b\":1,\"a\":\"q\"},{\"a\":2,\"b\":[]},{\"a\":3,\"c\":{}},{\"b\":4,\"a\":null},{\"a\":5,\"b\":6}]";
+match (json.parse(doc)) {
+    case Ok(json.Value value): {
+        show(value);
+        match (json.stringify(value, indent: 2)) {
+            case Ok(str text): {
+                print(text);
+            }
+            case Err(json.Error error): {
+                print(error.to_str());
+            }
+        }
+    }
+    case Err(json.Error error): {
+        print(error.to_str());
+    }
+}
+bytes buffer = [];
+buffer.extend_str("hello", 1, 4);
+buffer.extend_str("", 0, 0);
+print(buffer.hex());
