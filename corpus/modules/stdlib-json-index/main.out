@@ -1,0 +1,13 @@
+["a\\","b\\\"c","\\\\"]  0
+{"k\"":[true,false,null],"{[:,]}":"}"}  0
+[123456789012345678,-9223372036854775808,0.5,-0.0,1000.0,12345678.87654321]  0
+error: invalid JSON  0
+error: invalid JSON  0
+error: invalid JSON  0
+error: invalid JSON  0
+error: invalid JSON  0
+error: invalid JSON  0
+error: invalid JSON  0
+error: invalid JSON  0
+error: invalid JSON  0
+0

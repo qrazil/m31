@@ -504,34 +504,14 @@ bool is_unsigned_less(int left, int right) {
     return left ^ 1 << 63 < right ^ 1 << 63;
 }
 
-/* The high 64 bits of the 128-bit product of `left` and `right`, both unsigned.
- * The low 64 bits are `a.wrapping_mul(b)`.
- *
- * Schoolbook multiplication on 32-bit halves. Each partial product fits in 64
- * unsigned bits, so `wrapping_mul` gives it exactly; the middle column sums
- * three values below 2^32 and cannot overflow; and the high word is below
- * 2^64 as a whole, so its wrapping additions never actually wrap. */
-int umulhi(int left, int right) {
-    int left_low = left & mask32();
-    int left_high = lsr(left, 32);
-    int right_low = right & mask32();
-    int right_high = lsr(right, 32);
-    int p00 = left_low.wrapping_mul(right_low);
-    int p01 = left_low.wrapping_mul(right_high);
-    int p10 = left_high.wrapping_mul(right_low);
-    int p11 = left_high.wrapping_mul(right_high);
-    int mid = lsr(p00, 32) + (p01 & mask32()) + (p10 & mask32());
-    return p11.wrapping_add(lsr(p01, 32)).wrapping_add(lsr(p10, 32)).wrapping_add(lsr(mid, 32));
-}
-
 /* The top 64 bits of the 192-bit product g * cp, where g = ghi * 2^64 + glo,
  * rounded to odd: the lowest bit is set if anything below it was not zero.
  * That one sticky bit is what lets Schubfach compare the scaled value with
  * the interval ends exactly, never mistaking a near miss for equality. */
 int round_to_odd(int ghi, int glo, int multiplier) {
-    int x_hi = umulhi(glo, multiplier);
+    int x_hi = glo.unsigned_mul_high(multiplier);
     int y_lo = ghi.wrapping_mul(multiplier);
-    int y_hi = umulhi(ghi, multiplier);
+    int y_hi = ghi.unsigned_mul_high(multiplier);
     int sum_low = y_lo.wrapping_add(x_hi);
     int sum_high = y_hi;
     if (is_unsigned_less(sum_low, x_hi)) {
@@ -723,6 +703,14 @@ Decimal printf_digits(int binary_exponent, Decimal decimal) {
  * The bits of the positive float nearest `digits * 10^e10`, where `digits`
  * is the `significant_digits` significant digits of `text` from `first` to `last` (skipping a
  * `.`), with no zero at either end. */
+/** The bits of the positive float nearest `mantissa * 10^exponent`, for an
+ * unsigned `mantissa` of at most 19 digits -- or a negative number when only
+ * the text can settle it (`eisel_lemire`). `json.parse` scans a number once
+ * and hands the parts here. */
+pub int from_decimal(int mantissa, int exponent) {
+    return eisel_lemire(mantissa, exponent);
+}
+
 int decimal_bits(str text, int first, int last, int significant_digits, int e10) {
     // The first 19 digits always fit in 64 unsigned bits.
     int decimal_mantissa = 0;
@@ -780,14 +768,14 @@ int eisel_lemire(int decimal_mantissa, int decimal_exponent) {
     if (decimal_exponent < 0 && decimal_exponent >= -27) {
         tlo = tlo.wrapping_add(1);
     }
-    int product_high = umulhi(normalized, thi);
+    int product_high = normalized.unsigned_mul_high(thi);
     int product_low = normalized.wrapping_mul(thi);
     bool is_unsure = false;
     /* Only when the bits below the 55 that matter are all ones could the
      * rest of the product carry into them, and only then is the second
      * half of the table entry needed. */
     if ((product_high & 511) == 511) {
-        int lo2 = umulhi(normalized, tlo);
+        int lo2 = normalized.unsigned_mul_high(tlo);
         product_low = product_low.wrapping_add(lo2);
         if (is_unsigned_less(product_low, lo2)) {
             product_high = product_high.wrapping_add(1);

@@ -1,0 +1,3 @@
+// `str.word_at` past the end traps, as `byte_at` does.
+str text = "123456789";
+print(text.word_at(2));

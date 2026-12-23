@@ -1036,6 +1036,10 @@ impl Lowerer {
                 // by the language itself (lib/__floatfmt.m31).
                 "__float_append" => format!("{}#append", crate::resolve::stdlib::FLOATFMT),
                 "__int_append" => format!("{}#append_int", crate::resolve::stdlib::FLOATFMT),
+                // And a scanned decimal becomes a float there too.
+                "__float_from_decimal" => {
+                    format!("{}#from_decimal", crate::resolve::stdlib::FLOATFMT)
+                }
                 other => format!("rt_{}", other.trim_start_matches('_')),
             }
         } else {

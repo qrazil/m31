@@ -1,0 +1,60 @@
+import encoding.json;
+
+/* `json.parse` finds a document's structure 64 bytes at a time: every case
+ * here puts something across a 16- or 64-byte boundary -- a run of
+ * backslashes, a quote, a structural, a number, a word -- or ends the text at
+ * one. Each document is padded by every count from 0 to 130, and one line says
+ * whether all 131 came out alike. */
+str shown(str text) {
+    match (json.parse(text)) {
+        case Ok(json.Value value): {
+            match (json.stringify(value)) {
+                case Ok(str written): {
+                    return written;
+                }
+                case Err(json.Error failure): {
+                    return "stringify error: " + failure.to_str();
+                }
+            }
+        }
+        case Err(json.Error failure): {
+            return "error: " + failure.to_str();
+        }
+    }
+}
+
+void slide(str text) {
+    str expected = shown(text);
+    int differing = 0;
+    for (int pad in 0 .. 131) {
+        if (shown(" ".repeat(pad) + text) != expected || shown(text + " ".repeat(pad)) != expected) {
+            differing = differing + 1;
+        }
+    }
+    print(expected + "  " + differing.to_str());
+}
+
+slide("[\"a\\\\\",\"b\\\\\\\"c\",\"\\\\\\\\\"]");
+slide("{\"k\\\"\":[true,false,null],\"{[:,]}\":\"}\"}");
+slide("[123456789012345678,-9223372036854775808,0.5,-0.0,1e3,12345678.87654321]");
+slide("[9223372036854775808]");
+slide("[\"open]");
+slide("[\"tab\there\"]");
+slide("[1x]");
+slide("[tru]");
+slide("[1 2]");
+slide("\\\"a\"");
+slide("[] []");
+slide("{\"a\" 1}");
+
+// A backslash run of every length, ending at every offset around a boundary.
+int wrong = 0;
+for (int lead in 50 .. 80) {
+    for (int run in 1 .. 40) {
+        str body = "a".repeat(lead) + "\\\\".repeat(run) + "\\\"";
+        if (shown("[\"" + body + "\"]") != "[\"" + body + "\"]") {
+            wrong = wrong + 1;
+        }
+    }
+}
+print(wrong);

@@ -39,7 +39,7 @@ impl Lowerer {
         let want: &[Ty] = match m {
             "size" | "trim" | "to_upper" | "to_lower" | "parse_int" | "parse_float"
             | "to_bytes" | "chars" => &[],
-            "byte_at" => &[Ty::Int],
+            "byte_at" | "word_at" => &[Ty::Int],
             "substr" => &[Ty::Int, Ty::Int],
             "repeat" => &[Ty::Int],
             "contains" | "starts_with" | "ends_with" | "index_of" | "split" => &[Ty::Str],
@@ -90,6 +90,15 @@ impl Lowerer {
                 self.push(Inst::Call {
                     dst: Some(d),
                     func: "rt_str_byte_at".to_string(),
+                    args: vec![o.val(), av[0]],
+                });
+                Ok(Val::new(d, Ty::Int, false))
+            }
+            "word_at" => {
+                let d = self.new_val(IrTy::I64);
+                self.push(Inst::Call {
+                    dst: Some(d),
+                    func: "rt_str_word_at".to_string(),
                     args: vec![o.val(), av[0]],
                 });
                 Ok(Val::new(d, Ty::Int, false))
@@ -264,7 +273,7 @@ impl Lowerer {
                 format!(
                     "`str` has no method `{other}`; it has size, substr, contains, \
                      index_of, starts_with, ends_with, split, trim, to_upper, \
-                     to_lower, repeat, byte_at, chars and to_bytes"
+                     to_lower, repeat, byte_at, word_at, chars and to_bytes"
                 ),
             )),
         }
@@ -1591,6 +1600,7 @@ impl Lowerer {
             "wrapping_add" => Some(ArithOp::WrapAdd),
             "wrapping_sub" => Some(ArithOp::WrapSub),
             "wrapping_mul" => Some(ArithOp::WrapMul),
+            "unsigned_mul_high" => Some(ArithOp::UMulHigh),
             _ => None,
         };
         if let (Ty::Int, Some(wop)) = (prim, wrap) {

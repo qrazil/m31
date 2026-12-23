@@ -398,6 +398,38 @@ def generate(seed, count):
 STRING_RE = re.compile(rb'"(?:[^"\\]|\\.)*"', re.S)
 
 
+def boundary_docs(seed, count):
+    """Documents for the parser's 16- and 64-byte blocks: runs of backslashes,
+    quotes and structurals moved to every offset, in strings of length 0..130.
+    Some are left unterminated or with an odd run, so verdicts differ too."""
+    rng = random.Random(seed)
+    for index in range(count):
+        length = index % 131
+        parts = []
+        size = 0
+        while size < length:
+            part = rng.choice(["a" * rng.randint(1, 20), "\\\\" * rng.randint(1, 9), '\\"',
+                               "\\\\" * rng.randint(0, 4) + '\\"', "{", "}", "[", "]", ":", ",", " "])
+            parts.append(part)
+            size += len(part)
+        body = "".join(parts)
+        lead = " " * rng.randrange(70)
+        shape = rng.randrange(8)
+        if shape == 0:  # broken: one byte missing
+            text = lead + '["' + body + '"]'
+            cut = rng.randrange(len(text))
+            text = text[:cut] + text[cut + 1:]
+        elif shape == 1:  # a lone backslash before the closing quote
+            text = lead + '["' + body + '\\"]'
+        elif shape < 4:
+            text = lead + '{"' + body + '":"' + body[::-1].replace('"\\', '\\"') + '"}'
+        elif shape == 4:
+            text = lead + "[" + str(rng.randint(-10**18, 10**18)) + ',"' + body + '",12.5e3,true]'
+        else:
+            text = lead + '["' + body + '",null]'
+        yield "boundary-%05d.json" % index, set(), text.encode("utf-8")
+
+
 def escape_offsets(data, seen):
     for match in STRING_RE.finditer(data):
         start = match.start()
@@ -411,7 +443,17 @@ def main():
     parser.add_argument("--n", type=int, default=5000)
     parser.add_argument("--out", help="directory to write the documents into")
     parser.add_argument("--stats", action="store_true", help="print coverage counts")
+    parser.add_argument("--boundary", action="store_true",
+                        help="documents that straddle the parser's block boundaries")
     args = parser.parse_args()
+    if args.boundary:
+        if not args.out:
+            parser.error("--boundary needs --out DIR")
+        os.makedirs(args.out, exist_ok=True)
+        for name, _, data in boundary_docs(args.seed, args.n):
+            with open(os.path.join(args.out, name), "wb") as handle:
+                handle.write(data)
+        return 0
     if not args.out and not args.stats:
         parser.error("give --out DIR, --stats or both")
     if args.n < len(edge_docs()):

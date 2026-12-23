@@ -89,6 +89,8 @@ pub const SAFE_CALLS: &[&str] = &[
     "rt_str_byte_at_ptr",
     // What src/middle/prove.rs leaves of a `byte_at` it proved in range.
     "rt_str_byte_at_raw",
+    // Eight bytes of a `str` at once: a bounds check and a load.
+    "rt_str_word_at",
     // The frozen check ahead of a field store (`p.at = p.at + 1` in a
     // scanner's loop): it reads one flag word and traps, nothing else.
     "rt_check_mutable",

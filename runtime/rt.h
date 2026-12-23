@@ -1055,6 +1055,18 @@ RT_ACCESSOR int64_t rt_str_byte_at(Obj *o, int64_t i) {
     return (unsigned char)s->data[i];
 }
 
+/* `s.word_at(i)`: bytes i .. i+7 as a little-endian int. */
+RT_ACCESSOR int64_t rt_str_word_at(Obj *o, int64_t i) {
+    const Str *s = (const Str *)o;
+    uint64_t word;
+    if (i < 0 || (int64_t)s->len < 8 || i > (int64_t)s->len - 8) rt_trap("byte index out of range");
+    __builtin_memcpy(&word, s->data + i, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    word = __builtin_bswap64(word);
+#endif
+    return (int64_t)word;
+}
+
 RT_ACCESSOR int64_t rt_str_data_addr(Obj *o) {
     return (int64_t)(intptr_t)((const Str *)o)->data;
 }
@@ -1516,6 +1528,13 @@ static inline int64_t rt_wrapping_sub(int64_t a, int64_t b) {
 
 static inline int64_t rt_wrapping_mul(int64_t a, int64_t b) {
     return rt_u2i((uint64_t)a * (uint64_t)b);
+}
+
+/* `a.unsigned_mul_high(b)`: the high half of the 128-bit product of the two
+ * 64-bit patterns. __extension__ keeps -pedantic quiet about __int128. */
+static inline int64_t rt_unsigned_mul_high(int64_t a, int64_t b) {
+    __extension__ typedef unsigned __int128 rt_u128;
+    return rt_u2i((uint64_t)(((rt_u128)(uint64_t)a * (uint64_t)b) >> 64));
 }
 
 /* ---- heap watch ---------------------------------------------------------

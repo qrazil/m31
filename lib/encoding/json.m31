@@ -321,10 +321,17 @@ pub str Error.to_str() {
     }
 }
 
-// Where the parser is.
+/* Where the parser is: in the text, and in stage 1's two lists. `next` is the
+ * entry of `positions` not yet read, and `next_backslash` the first of
+ * `backslashes` not behind it. `mantissa` collects a number's digits. */
 type Parser {
     str text;
+    List<int> positions = [];
+    List<int> backslashes = [];
+    int next = 0;
+    int next_backslash = 0;
     int position = 0;
+    int mantissa = 0;
 }
 
 /* A container the parser is in the middle of: its items or members so far,
@@ -379,13 +386,10 @@ type Writer {
  *         -> Ok(Object({"a": Array([Int(1), Float(2.5), Bool(true), Null])})) */
 pub Result<Value, Error> parse(str text) {
     Parser parser = Parser(text);
-    skip_ws(parser);
-    Value document = value(parser)?;
-    skip_ws(parser);
-    if (parser.position < text.size()) {
-        return Result<Value, Error>.Err(unexpected(parser));
+    if (!index_structure(text, parser.positions, parser.backslashes)) {
+        return Result<Value, Error>.Err(Error.Syntax);
     }
-    return Result<Value, Error>.Ok(document);
+    return value(parser);
 }
 
 /** `document` as JSON text: compact, or one value per line with `indent` spaces per
@@ -464,8 +468,124 @@ void check_copy_depth(int level) {
     }
 }
 
-// --- decoding ----------------------------------------------------------------
-/* One complete value, with `p.at` on or before its first byte.
+// --- stage 1: the structural index ------------------------------------------
+/* simdjson's first pass (Langdale and Lemire, "Parsing Gigabytes of JSON per
+ * Second"): the text 64 bytes at a time, each class of byte as the bits of one
+ * int. It appends to `positions`, in order, every `{ } [ ] : ,` outside a
+ * string, both quotes of every string, and the first byte of every other run
+ * that is not white space -- then the text's size, as the end mark. So
+ * between a string's quotes there is no entry, and whatever follows a value
+ * is either white space or the next entry. `backslashes` gets the position of
+ * each backslash that starts an escape in a string.
+ *
+ * False if a string holds a control character or is never closed. */
+bool index_structure(str text, List<int> positions, List<int> backslashes) {
+    int size = text.size();
+    // Carried from block to block: is the first byte escaped (1), inside a
+    // string (-1), and a continuation of a run (1).
+    int escaped_carry = 0;
+    int string_carry = 0;
+    int run_carry = 0;
+    int base = 0;
+    while (base < size) {
+        simd8x16 first = simd8x16.splat(' ');
+        simd8x16 second = first;
+        simd8x16 third = first;
+        simd8x16 fourth = first;
+        if (base + 64 <= size) {
+            first = simd8x16.load(text, base);
+            second = simd8x16.load(text, base + 16);
+            third = simd8x16.load(text, base + 32);
+            fourth = simd8x16.load(text, base + 48);
+        } else {
+            // Past the end reads as spaces, which mean nothing.
+            first = simd8x16.load_padded(text, base, ' ');
+            if (base + 16 < size) {
+                second = simd8x16.load_padded(text, base + 16, ' ');
+            }
+            if (base + 32 < size) {
+                third = simd8x16.load_padded(text, base + 32, ' ');
+            }
+            if (base + 48 < size) {
+                fourth = simd8x16.load_padded(text, base + 48, ' ');
+            }
+        }
+        int backslash = equal_bits(first, second, third, fourth, '\\');
+        int escaped = 0;
+        if ((backslash | escaped_carry) != 0) {
+            /* A byte is escaped when an odd run of backslashes ends just
+             * before it. Adding a run's start to the run carries out past its
+             * end, which tells runs of odd and even length apart. */
+            int active = backslash & ~escaped_carry;
+            int follows = active << 1 | escaped_carry;
+            int odd_starts = active & ~EVEN_BITS & ~follows;
+            int sum = odd_starts.wrapping_add(active);
+            escaped = (EVEN_BITS ^ sum << 1) & follows;
+            // The unsigned addition wrapped.
+            escaped_carry = 0;
+            if (sum ^ INT_MIN < active ^ INT_MIN) {
+                escaped_carry = 1;
+            }
+        }
+        int quotes = equal_bits(first, second, third, fourth, '"') & ~escaped;
+        // Prefix xor: set from each opening quote up to its closing one.
+        int inside = quotes ^ quotes << 1;
+        inside = inside ^ inside << 2;
+        inside = inside ^ inside << 4;
+        inside = inside ^ inside << 8;
+        inside = inside ^ inside << 16;
+        inside = inside ^ inside << 32 ^ string_carry;
+        string_carry = inside >> 63;
+        if ((control_bits(first, second, third, fourth) & inside) != 0) {
+            return false;
+        }
+        // `[` and `]` differ from `{` and `}` in the 0x20 bit only.
+        const simd8x16 lower = simd8x16.splat(' ');
+        const simd8x16 first_folded = first.or(lower);
+        const simd8x16 second_folded = second.or(lower);
+        const simd8x16 third_folded = third.or(lower);
+        const simd8x16 fourth_folded = fourth.or(lower);
+        int structural = equal_bits(first_folded, second_folded, third_folded, fourth_folded, '{') | equal_bits(first_folded, second_folded, third_folded, fourth_folded, '}') | equal_bits(first, second, third, fourth, ':') | equal_bits(first, second, third, fourth, ',');
+        int space = equal_bits(first, second, third, fourth, ' ') | equal_bits(first, second, third, fourth, '\n') | equal_bits(first, second, third, fourth, '\t') | equal_bits(first, second, third, fourth, '\r');
+        int run = ~(structural | space | quotes | inside);
+        int starts = run & ~(run << 1 | run_carry);
+        run_carry = run >> 63 & 1;
+        push_positions(positions, base, structural & ~inside | quotes | starts);
+        if (backslash != 0) {
+            push_positions(backslashes, base, backslash & inside & ~escaped);
+        }
+        base = base + 64;
+    }
+    positions.push(size);
+    return string_carry == 0;
+}
+
+// The position of every set bit of a block's mask, lowest first.
+void push_positions(List<int> positions, int base, int bits) {
+    int rest = bits;
+    while (rest != 0) {
+        positions.push(base + rest.trailing_zeros());
+        rest = rest & rest.wrapping_sub(1);
+    }
+}
+
+// Bit i is set when byte i of the 64 in the four vectors is `octet`.
+int equal_bits(simd8x16 first, simd8x16 second, simd8x16 third, simd8x16 fourth, int octet) {
+    const simd8x16 wanted = simd8x16.splat(octet);
+    return first.equal(wanted).mask() | second.equal(wanted).mask() << 16 | third.equal(wanted).mask() << 32 | fourth.equal(wanted).mask() << 48;
+}
+
+// Bit i is set when byte i is a C0 control character.
+int control_bits(simd8x16 first, simd8x16 second, simd8x16 third, simd8x16 fourth) {
+    const simd8x16 space = simd8x16.splat(' ');
+    return first.less_than(space).mask() | second.less_than(space).mask() << 16 | third.less_than(space).mask() << 32 | fourth.less_than(space).mask() << 48;
+}
+
+const int EVEN_BITS = 0x5555_5555_5555_5555;
+const int INT_MIN = -0x7FFF_FFFF_FFFF_FFFF - 1;
+
+// --- stage 2: the value ------------------------------------------------------
+/* One complete document, from the index.
  *
  * Iterative, not recursive: a container being built is pushed onto `stack`,
  * so nesting costs heap and never the C stack. Recursion was tried first and
@@ -475,45 +595,50 @@ void check_copy_depth(int level) {
 Result<Value, Error> value(Parser parser) {
     str text = parser.text;
     int text_length = text.size();
+    List<int> positions = parser.positions;
     List<Frame> stack = [];
     // Whether the next thing to read is an object key rather than a value.
     bool is_key_expected = false;
     while (true) {
+        int at = positions[parser.next];
         if (is_key_expected) {
             is_key_expected = false;
-            skip_ws(parser);
-            if (parser.position >= text_length || text.byte_at(parser.position) != '"') {
-                return fail("expected a string key", parser.position);
+            if (at >= text_length || text.byte_at(at) != '"') {
+                return fail();
             }
             str key = string(parser)?;
-            skip_ws(parser);
-            if (parser.position >= text_length || text.byte_at(parser.position) != ':') {
-                return fail("expected ':'", parser.position);
+            at = positions[parser.next];
+            if (at >= text_length || text.byte_at(at) != ':') {
+                return fail();
             }
-            parser.position = parser.position + 1;
+            parser.next = parser.next + 1;
             stack[stack.size() - 1].key = key;
+            at = positions[parser.next];
         }
-        skip_ws(parser);
-        if (parser.position >= text_length) {
-            return fail("unexpected end of input", parser.position);
+        if (at >= text_length) {
+            return fail();
         }
-        int first_byte = text.byte_at(parser.position);
+        int first_byte = text.byte_at(at);
         Value item = Value.Null;
         if (first_byte == '{' || first_byte == '[') {
-            int open = parser.position;
-            parser.position = parser.position + 1;
-            skip_ws(parser);
-            if (first_byte == '{' && parser.position < text_length && text.byte_at(parser.position) == '}') {
-                parser.position = parser.position + 1;
-                item = Value.Object({});
-            } else if (first_byte == '[' && parser.position < text_length && text.byte_at(parser.position) == ']') {
-                parser.position = parser.position + 1;
-                item = Value.Array([]);
+            parser.next = parser.next + 1;
+            int after = positions[parser.next];
+            int closer = ']';
+            if (first_byte == '{') {
+                closer = '}';
+            }
+            if (after < text_length && text.byte_at(after) == closer) {
+                parser.next = parser.next + 1;
+                if (first_byte == '{') {
+                    item = Value.Object({});
+                } else {
+                    item = Value.Array([]);
+                }
             } else {
                 /* Only a container with something in it is a level: an
                  * empty one is finished where it opens. */
                 if (stack.size() >= max_depth()) {
-                    return fail("maximum nesting depth (" + max_depth().to_str() + ") exceeded", open);
+                    return fail();
                 }
                 stack.push(Frame(first_byte == '{'));
                 is_key_expected = first_byte == '{';
@@ -521,20 +646,26 @@ Result<Value, Error> value(Parser parser) {
             }
         } else if (first_byte == '"') {
             item = Value.Str(string(parser)?);
-        } else if (first_byte == '-' || is_digit(first_byte)) {
-            item = number(parser)?;
-        } else if (has_word(parser, "true")) {
-            item = Value.Bool(true);
-        } else if (has_word(parser, "false")) {
-            item = Value.Bool(false);
-        } else if (!has_word(parser, "null")) {
-            return Result<Value, Error>.Err(unexpected(parser));
+        } else {
+            parser.next = parser.next + 1;
+            if (first_byte == '-' || is_digit(first_byte)) {
+                item = number(parser, at)?;
+            } else if (has_word(text, at, "true")) {
+                item = Value.Bool(true);
+            } else if (has_word(text, at, "false")) {
+                item = Value.Bool(false);
+            } else if (!has_word(text, at, "null")) {
+                return fail();
+            }
         }
         /* A value is finished: hand it to the container underneath, and keep
          * handing containers up for as long as they close here. */
         bool is_closing = true;
         while (is_closing) {
             if (stack.size() == 0) {
+                if (positions[parser.next] < text_length) {
+                    return fail();
+                }
                 return Result<Value, Error>.Ok(item);
             }
             Frame top = stack[stack.size() - 1];
@@ -544,79 +675,58 @@ Result<Value, Error> value(Parser parser) {
             } else {
                 top.items.push(item);
             }
-            skip_ws(parser);
-            if (parser.position >= text_length) {
-                if (top.is_object) {
-                    return fail("unterminated object", parser.position);
-                }
-                return fail("unterminated array", parser.position);
+            int next_at = positions[parser.next];
+            if (next_at >= text_length) {
+                return fail();
             }
-            int delimiter = text.byte_at(parser.position);
+            parser.next = parser.next + 1;
+            int delimiter = text.byte_at(next_at);
             if (delimiter == ',') {
-                parser.position = parser.position + 1;
                 is_key_expected = top.is_object;
                 is_closing = false;
             } else if (top.is_object && delimiter == '}') {
-                parser.position = parser.position + 1;
                 stack.pop();
                 item = Value.Object(top.members);
             } else if (!top.is_object && delimiter == ']') {
-                parser.position = parser.position + 1;
                 stack.pop();
                 item = Value.Array(top.items);
             } else {
-                return Result<Value, Error>.Err(unexpected(parser));
+                return fail();
             }
         }
     }
 }
 
-// A string literal, with `p.at` on its opening quote.
+/* The string literal whose opening quote is the next entry. The entry after it
+ * is its closing quote: stage 1 refused a string without one. */
 Result<str, Error> string(Parser parser) {
-    str text = parser.text;
-    int text_length = text.size();
-    parser.position = parser.position + 1;
-    int from = parser.position;
-    while (parser.position < text_length) {
-        int octet = text.byte_at(parser.position);
-        /* Every byte that stops the run is ASCII, and UTF-8 never uses an
-         * ASCII byte inside a character, so the run ends on a character
-         * boundary and the substr below cannot cut one. The text needs no
-         * UTF-8 check: it is a `str`, so it is valid. */
-        if (octet == '"' || octet == '\\' || octet < ' ') {
-            break;
-        }
-        parser.position = parser.position + 1;
-    }
+    int open = parser.positions[parser.next];
+    int closing = parser.positions[parser.next + 1];
+    parser.next = parser.next + 2;
+    List<int> backslashes = parser.backslashes;
     /* No escape before the closing quote -- nearly every key and value: the
-     * run is the whole string, one substr, with no list and no join. */
-    if (parser.position < text_length && text.byte_at(parser.position) == '"') {
-        int closing = parser.position;
-        parser.position = parser.position + 1;
-        return Result<str, Error>.Ok(text.substr(from, closing));
+     * run is the whole string, one substr. */
+    if (parser.next_backslash >= backslashes.size() || backslashes[parser.next_backslash] > closing) {
+        return Result<str, Error>.Ok(parser.text.substr(open + 1, closing));
     }
-    return escaped_string(parser, from);
+    while (parser.next_backslash < backslashes.size() && backslashes[parser.next_backslash] < closing) {
+        parser.next_backslash = parser.next_backslash + 1;
+    }
+    parser.position = open + 1;
+    return escaped_string(parser, open + 1);
 }
 
-/* The rest of a string literal that `string` stopped in, at an escape, a
- * control character or the end of the text, with its first run starting at
- * `first`: runs and decoded escapes collected and joined once at the end. */
+/* A string literal with an escape in it, its first run starting at `first`: runs and decoded escapes collected and joined once at the end. */
 Result<str, Error> escaped_string(Parser parser, int first) {
     str text = parser.text;
     int text_length = text.size();
     List<str> parts = [];
     int from = first;
     while (true) {
-        /* Copy the longest run that needs no decoding in one go. The first
-         * time round `string` has already scanned it. */
-        while (parser.position < text_length) {
-            int octet = text.byte_at(parser.position);
-            // Run boundaries as in `string`.
-            if (octet == '"' || octet == '\\' || octet < ' ') {
-                break;
-            }
-            parser.position = parser.position + 1;
-        }
+        /* Copy the longest run that needs no decoding in one go. Every byte
+         * that stops it is ASCII, and UTF-8 never uses an ASCII byte inside a
+         * character, so the substr cannot cut one. */
+        parser.position = next_escape(text, parser.position);
         if (parser.position > from) {
             parts.push(text.substr(from, parser.position));
         }
@@ -733,120 +843,189 @@ Result<int, Error> hex4(Parser parser) {
     return Result<int, Error>.Ok(code_point);
 }
 
-/* A number literal, with `p.at` on its first byte. The grammar is RFC 8259's
- * exactly: an optional minus, then 0 or a digit run not starting with 0, then
- * an optional fraction, then an optional exponent. */
-Result<Value, Error> number(Parser parser) {
+/* A number literal starting at `start`. The grammar is RFC 8259's exactly: an
+ * optional minus, then 0 or a digit run not starting with 0, then an optional
+ * fraction, then an optional exponent.
+ *
+ * It is read once, into a mantissa and a power of ten. Up to 19 digits fit 64
+ * unsigned bits, which covers nearly every literal; a longer one, and the rare
+ * float those parts cannot settle, goes back to the text. */
+Result<Value, Error> number(Parser parser, int start) {
     str text = parser.text;
     int text_length = text.size();
-    int start = parser.position;
-    if (text.byte_at(parser.position) == '-') {
-        parser.position = parser.position + 1;
+    bool is_negative = text.byte_at(start) == '-';
+    parser.position = start;
+    if (is_negative) {
+        parser.position = start + 1;
     }
-    if (parser.position >= text_length || !is_digit(text.byte_at(parser.position))) {
-        return fail("invalid number", parser.position);
+    parser.mantissa = 0;
+    int first = parser.position;
+    if (first >= text_length || !is_digit(text.byte_at(first))) {
+        return fail();
     }
-    if (text.byte_at(parser.position) == '0') {
-        parser.position = parser.position + 1;
-        if (parser.position < text_length && is_digit(text.byte_at(parser.position))) {
-            return fail("invalid number: a leading zero cannot be followed by more digits", parser.position);
-        }
+    if (text.byte_at(first) == '0') {
+        // A leading zero stands alone: `ends_value` refuses a digit after it.
+        parser.position = first + 1;
     } else {
-        skip_digits(parser);
+        read_digits(parser);
     }
+    int digit_total = parser.position - first;
+    int fraction_digits = 0;
     bool is_float = false;
     if (parser.position < text_length && text.byte_at(parser.position) == '.') {
         is_float = true;
         parser.position = parser.position + 1;
-        if (parser.position >= text_length || !is_digit(text.byte_at(parser.position))) {
-            return fail("invalid number: expected a digit after '.'", parser.position);
+        int from = parser.position;
+        read_digits(parser);
+        fraction_digits = parser.position - from;
+        if (fraction_digits == 0) {
+            return fail();
         }
-        skip_digits(parser);
     }
+    int exponent = 0;
     if (parser.position < text_length && (text.byte_at(parser.position) == 'e' || text.byte_at(parser.position) == 'E')) {
         is_float = true;
         parser.position = parser.position + 1;
+        bool is_small = false;
         if (parser.position < text_length && (text.byte_at(parser.position) == '+' || text.byte_at(parser.position) == '-')) {
+            is_small = text.byte_at(parser.position) == '-';
             parser.position = parser.position + 1;
         }
-        if (parser.position >= text_length || !is_digit(text.byte_at(parser.position))) {
-            return fail("invalid number: expected a digit in the exponent", parser.position);
+        int from = parser.position;
+        while (parser.position < text_length && is_digit(text.byte_at(parser.position))) {
+            // Far past any float's range already, so it stops growing.
+            if (exponent < 100000000) {
+                exponent = exponent * 10 + text.byte_at(parser.position) - 48;
+            }
+            parser.position = parser.position + 1;
         }
-        skip_digits(parser);
+        if (parser.position == from) {
+            return fail();
+        }
+        if (is_small) {
+            exponent = -exponent;
+        }
     }
-    str literal = text.substr(start, parser.position);
-    if (is_float) {
-        match (literal.parse_float()) {
-            case Some(float float_value): {
-                return Result<Value, Error>.Ok(Value.Float(float_value));
+    int end = parser.position;
+    if (!ends_value(text, end)) {
+        return fail();
+    }
+    int total = digit_total + fraction_digits;
+    if (!is_float) {
+        // 18 digits are below 2^63 whatever they are.
+        if (total <= 18) {
+            if (is_negative) {
+                return Result<Value, Error>.Ok(Value.Int(-parser.mantissa));
+            }
+            return Result<Value, Error>.Ok(Value.Int(parser.mantissa));
+        }
+        match (text.substr(start, end).parse_int()) {
+            case Some(int whole): {
+                return Result<Value, Error>.Ok(Value.Int(whole));
             }
             case None: {
-                /* The literal is valid, so the only way it fails to parse is
-                 * being too large for a double: an infinity, as in CPython. */
-                float zero = 0.0;
-                if (text.byte_at(start) == '-') {
-                    return Result<Value, Error>.Ok(Value.Float(-1.0 / zero));
-                }
-                return Result<Value, Error>.Ok(Value.Float(1.0 / zero));
+                return fail();
             }
         }
     }
-    match (literal.parse_int()) {
-        case Some(int int_value): {
-            return Result<Value, Error>.Ok(Value.Int(int_value));
+    if (total <= 19) {
+        int bits = __float_from_decimal(parser.mantissa, exponent - fraction_digits);
+        if (bits >= 0) {
+            if (is_negative) {
+                bits = bits | INT_MIN;
+            }
+            return Result<Value, Error>.Ok(Value.Float(float.from_bits(bits)));
+        }
+    }
+    match (text.substr(start, end).parse_float()) {
+        case Some(float real): {
+            return Result<Value, Error>.Ok(Value.Float(real));
         }
         case None: {
-            return fail("integer out of range", start);
+            /* The literal is valid, so the only way it fails to parse is
+             * being too large for a double: an infinity, as in CPython. */
+            float zero = 0.0;
+            if (is_negative) {
+                return Result<Value, Error>.Ok(Value.Float(-1.0 / zero));
+            }
+            return Result<Value, Error>.Ok(Value.Float(1.0 / zero));
         }
     }
 }
 
-void skip_digits(Parser parser) {
-    while (parser.position < parser.text.size() && is_digit(parser.text.byte_at(parser.position))) {
-        parser.position = parser.position + 1;
+/* Step over a run of digits, collecting them into `parser.mantissa`: eight at
+ * a time while there are eight, then one at a time. Past 19 digits the
+ * mantissa wraps, and `number` does not use it. */
+void read_digits(Parser parser) {
+    str text = parser.text;
+    int text_length = text.size();
+    int position = parser.position;
+    int mantissa = parser.mantissa;
+    while (position + 8 <= text_length) {
+        int word = text.word_at(position);
+        if (!is_eight_digits(word)) {
+            break;
+        }
+        mantissa = mantissa.wrapping_mul(100000000).wrapping_add(eight_digits(word));
+        position = position + 8;
     }
+    while (position < text_length && is_digit(text.byte_at(position))) {
+        mantissa = mantissa.wrapping_mul(10).wrapping_add(text.byte_at(position) - 48);
+        position = position + 1;
+    }
+    parser.position = position;
+    parser.mantissa = mantissa;
 }
 
-/* Whether `expected` is at `p.at`, stepping over it if so.
+/* Whether all eight bytes of `word` are `0` to `9`: each high nibble is 3, and
+ * stays 3 with 6 added (which carries `:` and above into the next). */
+bool is_eight_digits(int word) {
+    const int HIGH = ~0x0F0F_0F0F_0F0F_0F0F;
+    int carried = word.wrapping_add(0x0606_0606_0606_0606) & HIGH;
+    return (word & HIGH | carried >> 4 & 0x0F0F_0F0F_0F0F_0F0F) == 0x3333_3333_3333_3333;
+}
+
+/* The number eight digit bytes spell, the first byte the most significant
+ * (Lemire's SWAR): neighbours are joined into pairs, then the pairs into the
+ * whole with two multiplications. */
+int eight_digits(int word) {
+    int digits = word.wrapping_sub(0x3030_3030_3030_3030);
+    int pairs = digits.wrapping_mul(10).wrapping_add(digits >> 8);
+    int odd = (pairs & 0x0000_00FF_0000_00FF).wrapping_mul(100 + (1000000 << 32));
+    int even = (pairs >> 16 & 0x0000_00FF_0000_00FF).wrapping_mul(1 + (10000 << 32));
+    return odd.wrapping_add(even) >> 32 & 0xFFFF_FFFF;
+}
+
+/* Whether a number or a word may stop at `end`: at the end of the text, white
+ * space, or a byte with an entry of its own. */
+bool ends_value(str text, int end) {
+    if (end >= text.size()) {
+        return true;
+    }
+    int octet = text.byte_at(end);
+    return octet == ',' || octet == '}' || octet == ']' || octet == ' ' || octet == '\n' || octet == '\t' || octet == '\r' || octet == ':' || octet == '{' || octet == '[' || octet == '"';
+}
+
+/* Whether the value at `at` is exactly `expected`.
  *
- * Compared byte by byte rather than with substr: `end` is a byte count from
- * `p.at`, and in a document like `tru😀` it falls inside a character, where
- * substr traps. A mismatch there is a syntax error, not a bug. */
-bool has_word(Parser parser, str expected) {
-    int end = parser.position + expected.size();
-    if (end > parser.text.size()) {
+ * Compared byte by byte rather than with substr: in a document like `tru😀`
+ * the end falls inside a character, where substr traps. A mismatch there is a
+ * syntax error, not a bug. */
+bool has_word(str text, int at, str expected) {
+    int end = at + expected.size();
+    if (end > text.size()) {
         return false;
     }
     for (int i in 0 .. expected.size()) {
-        if (parser.text.byte_at(parser.position + i) != expected.byte_at(i)) {
+        if (text.byte_at(at + i) != expected.byte_at(i)) {
             return false;
         }
     }
-    parser.position = end;
-    return true;
+    return ends_value(text, end);
 }
 
-// Whitespace is exactly space, tab, LF and CR.
-void skip_ws(Parser parser) {
-    str text = parser.text;
-    int text_length = text.size();
-    while (parser.position < text_length) {
-        int octet = text.byte_at(parser.position);
-        if (octet != ' ' && octet != '\t' && octet != '\n' && octet != '\r') {
-            return;
-        }
-        parser.position = parser.position + 1;
-    }
-}
-
-Error unexpected(Parser parser) {
-    if (parser.position >= parser.text.size()) {
-        return Error.Syntax;
-    }
-    return Error.Syntax;
-}
-
-Result<Value, Error> fail(str what, int error_offset) {
+// Every way `parse` fails is the same error (`Error.Syntax`).
+Result<Value, Error> fail() {
     return Result<Value, Error>.Err(Error.Syntax);
 }
 
@@ -1133,6 +1312,8 @@ const str HEX_DIGITS = "0123456789abcdef";
  * onto `out` with no `str` made on the way. */
 prim void __float_append(float number, bytes out);
 prim void __int_append(int number, bytes out);
+// And its `from_decimal`: the bits of mantissa * 10^exponent, or negative.
+prim int __float_from_decimal(int mantissa, int exponent);
 
 // --- bytes -------------------------------------------------------------------
 /* How many bytes the character at `byte_index` takes, by its lead byte alone, never
@@ -1151,11 +1332,6 @@ int char_length(str text, int byte_index) {
         return text.size() - byte_index;
     }
     return byte_count;
-}
-
-// The character at `byte_index`, for a message.
-str char_at(str text, int byte_index) {
-    return text.substr(byte_index, byte_index + char_length(text, byte_index));
 }
 
 bool is_digit(int octet) {

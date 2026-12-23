@@ -2289,6 +2289,7 @@ A `str` is valid UTF-8 text (§3.2a). **Sizes and offsets are in bytes**;
 | `s.to_upper()`, `s.to_lower()` | ASCII only; any other character is left alone |
 | `s.repeat(n)` | |
 | `s.byte_at(i)` | one byte as an `int`, anywhere, including inside a character; **traps** out of range |
+| `s.word_at(i)` | bytes `i .. i+7` as one `int`, byte `i` the lowest; **traps** unless `0 <= i` and `i + 8 <= size` (preview) |
 | `s.parse_int()` | `Option<int>` — the whole string, decimal, no surrounding space |
 | `s.parse_float()` | `Option<float>` |
 | `s.to_str()` | itself |
@@ -2337,6 +2338,7 @@ the language (`lib/__text.m31`); the rest of this table is the runtime.
 |---|---|
 | `v.to_str()` | on `int`, `float` and `bool` (§6.6) |
 | `a.wrapping_add(b)`, `a.wrapping_sub(b)`, `a.wrapping_mul(b)` | `int`: two's-complement, modulo 2^64; never trap |
+| `a.unsigned_mul_high(b)` | `int`: the high 64 bits of the 128-bit product of the two bit patterns read as unsigned; never traps (preview). The low 64 are `a.wrapping_mul(b)` |
 | `f.to_bits()` | `float` → `int`: the IEEE-754 bit pattern |
 | `f.to_fixed(places)` | `float` → `str` with exactly `places` digits after the point, correctly rounded from the exact binary value, ties to even: CPython's `format(f, f'.{places}f')`, so `2.675.to_fixed(2)` is `2.67`. Never an exponent; no point when `places` is 0; `nan`, `inf`, `-inf`; a negative sign survives rounding to zero. **Traps** if `places < 0`. Written in the language (`lib/__floatfmt.m31`); on an `int`, convert first: `float(n).to_fixed(2)` |
 | `float.from_bits(n)` | `int` → `float`: the inverse, every pattern accepted |

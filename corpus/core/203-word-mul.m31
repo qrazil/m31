@@ -1,0 +1,15 @@
+// `int.unsigned_mul_high` and `str.word_at`.
+print((-1).unsigned_mul_high(-1));
+print((1 << 62).unsigned_mul_high(8));
+print(3.unsigned_mul_high(5));
+print(0x1234_5678_9ABC_DEF0.unsigned_mul_high(0x0FED_CBA9_8765_4321));
+print(0x1234_5678_9ABC_DEF0.unsigned_mul_high(-2));
+
+str text = "01234567é!";
+print(text.word_at(0));
+print(text.word_at(3));
+int last = 0;
+for (int at in 0 .. text.size() - 7) {
+    last = last ^ text.word_at(at);
+}
+print(last);

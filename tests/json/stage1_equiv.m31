@@ -1,0 +1,429 @@
+import encoding.json;
+import os;
+import random;
+
+/* `json.parse` against a naive parser that reads one byte at a time, on random
+ * texts. The parser's first stage finds structure sixteen bytes at a time and
+ * carries quotes, escapes and runs from block to block; a mistake there shows
+ * as a different verdict or a different value here.
+ *
+ *     stage1_equiv [--seed N] [--n COUNT]
+ *
+ * Half the texts are built from the grammar, so most are valid; half are
+ * loose fragments, or a valid text with one byte changed. White space and long
+ * strings move everything across the 16- and 64-byte boundaries. Prints
+ * 'N diffs' and exits 1 when N is not 0. */
+
+// --- the naive parser --------------------------------------------------------
+type Naive {
+    str text;
+    int position = 0;
+    bool is_failed = false;
+}
+
+void Naive.skip() {
+    while (position < text.size() && is_space(text.byte_at(position))) {
+        position = position + 1;
+    }
+}
+
+bool is_space(int octet) {
+    return octet == ' ' || octet == '\t' || octet == '\n' || octet == '\r';
+}
+
+int Naive.peek() {
+    if (position < text.size()) {
+        return text.byte_at(position);
+    }
+    return -1;
+}
+
+bool Naive.take(int octet) {
+    skip();
+    if (peek() == octet) {
+        position = position + 1;
+        return true;
+    }
+    return false;
+}
+
+json.Value Naive.fail() {
+    is_failed = true;
+    return json.Value.Null;
+}
+
+json.Value Naive.value(int depth) {
+    skip();
+    int first = peek();
+    if (first == '"') {
+        return json.Value.Str(quoted());
+    }
+    if (first == '[') {
+        position = position + 1;
+        List<json.Value> items = [];
+        if (take(']')) {
+            return json.Value.Array(items);
+        }
+        while (!is_failed) {
+            items.push(value(depth + 1));
+            if (take(']')) {
+                return json.Value.Array(items);
+            }
+            if (!take(',')) {
+                return fail();
+            }
+        }
+        return fail();
+    }
+    if (first == '{') {
+        position = position + 1;
+        Map<str, json.Value> members = {};
+        if (take('}')) {
+            return json.Value.Object(members);
+        }
+        while (!is_failed) {
+            skip();
+            if (peek() != '"') {
+                return fail();
+            }
+            str key = quoted();
+            if (!take(':')) {
+                return fail();
+            }
+            members.set(key, value(depth + 1));
+            if (take('}')) {
+                return json.Value.Object(members);
+            }
+            if (!take(',')) {
+                return fail();
+            }
+        }
+        return fail();
+    }
+    if (word("true")) {
+        return json.Value.Bool(true);
+    }
+    if (word("false")) {
+        return json.Value.Bool(false);
+    }
+    if (word("null")) {
+        return json.Value.Null;
+    }
+    return number();
+}
+
+bool Naive.word(str expected) {
+    for (int i in 0 .. expected.size()) {
+        if (position + i >= text.size() || text.byte_at(position + i) != expected.byte_at(i)) {
+            return false;
+        }
+    }
+    position = position + expected.size();
+    return true;
+}
+
+// The string at `position`, which is on its opening quote.
+str Naive.quoted() {
+    position = position + 1;
+    bytes out = [];
+    while (position < text.size()) {
+        int octet = text.byte_at(position);
+        position = position + 1;
+        if (octet == '"') {
+            match (out.utf8()) {
+                case Some(str decoded): {
+                    return decoded;
+                }
+                case None: {
+                    break;
+                }
+            }
+        }
+        if (octet < ' ') {
+            break;
+        }
+        if (octet != '\\') {
+            out.push(octet);
+            continue;
+        }
+        int escape = peek();
+        position = position + 1;
+        if (escape == '"' || escape == '\\' || escape == '/') {
+            out.push(escape);
+        } else if (escape == 'n') {
+            out.push('\n');
+        } else if (escape == 't') {
+            out.push('\t');
+        } else if (escape == 'r') {
+            out.push('\r');
+        } else if (escape == 'b') {
+            out.push(8);
+        } else if (escape == 'f') {
+            out.push(12);
+        } else if (escape == 'u') {
+            int code = hex4();
+            if (code >= 0xD800 && code <= 0xDBFF && word("\\u")) {
+                int low = hex4();
+                if (low < 0xDC00 || low > 0xDFFF) {
+                    break;
+                }
+                code = 0x10000 + (code - 0xD800 << 10 | low - 0xDC00);
+            }
+            if (code < 0 || code >= 0xD800 && code <= 0xDFFF) {
+                break;
+            }
+            out.extend(str.from_chars([code]).to_bytes());
+        } else {
+            break;
+        }
+    }
+    is_failed = true;
+    return "";
+}
+
+int Naive.hex4() {
+    int code = 0;
+    for (int i in 0 .. 4) {
+        int octet = peek();
+        int digit = -1;
+        if (octet >= '0' && octet <= '9') {
+            digit = octet - '0';
+        } else if (octet >= 'a' && octet <= 'f') {
+            digit = octet - 'a' + 10;
+        } else if (octet >= 'A' && octet <= 'F') {
+            digit = octet - 'A' + 10;
+        }
+        if (digit < 0) {
+            return -1;
+        }
+        code = code * 16 + digit;
+        position = position + 1;
+    }
+    return code;
+}
+
+int Naive.digits() {
+    int from = position;
+    while (peek() >= '0' && peek() <= '9') {
+        position = position + 1;
+    }
+    return position - from;
+}
+
+json.Value Naive.number() {
+    int start = position;
+    if (peek() == '-') {
+        position = position + 1;
+    }
+    bool is_zero = peek() == '0';
+    int whole = digits();
+    if (whole == 0 || is_zero && whole > 1) {
+        return fail();
+    }
+    bool is_float = false;
+    if (peek() == '.') {
+        is_float = true;
+        position = position + 1;
+        if (digits() == 0) {
+            return fail();
+        }
+    }
+    if (peek() == 'e' || peek() == 'E') {
+        is_float = true;
+        position = position + 1;
+        if (peek() == '+' || peek() == '-') {
+            position = position + 1;
+        }
+        if (digits() == 0) {
+            return fail();
+        }
+    }
+    str literal = text.substr(start, position);
+    if (is_float) {
+        match (literal.parse_float()) {
+            case Some(float real): {
+                return json.Value.Float(real);
+            }
+            case None: {
+                // Too large for a double: an infinity, which `shown` reports.
+                float zero = 0.0;
+                return json.Value.Float(1.0 / zero);
+            }
+        }
+    }
+    match (literal.parse_int()) {
+        case Some(int found): {
+            return json.Value.Int(found);
+        }
+        case None: {
+            return fail();
+        }
+    }
+}
+
+// --- the comparison ----------------------------------------------------------
+str written(json.Value value) {
+    match (json.stringify(value)) {
+        case Ok(str out): {
+            return out;
+        }
+        case Err(json.Error error): {
+            return "unwritable";
+        }
+    }
+}
+
+str naive_shown(str text) {
+    Naive parser = Naive(text);
+    json.Value value = parser.value(0);
+    parser.skip();
+    if (parser.is_failed || parser.position < text.size()) {
+        return "error";
+    }
+    return written(value);
+}
+
+str shown(str text) {
+    match (json.parse(text)) {
+        case Ok(json.Value value): {
+            return written(value);
+        }
+        case Err(json.Error error): {
+            return "error";
+        }
+    }
+}
+
+// --- the texts ---------------------------------------------------------------
+type Source {
+    random.Seeded draws;
+}
+
+str Source.pick(List<str> choices) {
+    return choices[draws.integer(0, choices.size() - 1)];
+}
+
+str Source.space() {
+    if (draws.integer(0, 3) != 0) {
+        return "";
+    }
+    return pick([" ", "\n", "\t", "\r"]).repeat(draws.integer(1, 20));
+}
+
+str Source.string() {
+    List<str> parts = [];
+    for (int i in 0 .. draws.integer(0, 6)) {
+        if (draws.integer(0, 2) == 0) {
+            parts.push("x".repeat(draws.integer(0, 70)));
+        } else {
+            parts.push(pick(["\\\\", "\\\"", "\\n", "\\/", "\\u0041", "\\ud83d\\ude00", "{", "}", "[", "]", ":", ",", " ", "é", "日", "\\\\\\\"", "true", "1"]));
+        }
+    }
+    return "\"" + parts.join("") + "\"";
+}
+
+str Source.scalar() {
+    int kind = draws.integer(0, 5);
+    if (kind == 0) {
+        return string();
+    }
+    if (kind == 1) {
+        return pick(["true", "false", "null"]);
+    }
+    if (kind == 2) {
+        return draws.integer(-1000000000000, 1000000000000).to_str();
+    }
+    if (kind == 3) {
+        return pick(["0", "-0", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "12345678", "123456789012345678", "1234567890123456789012345"]);
+    }
+    if (kind == 4) {
+        return draws.integer(-999999999, 999999999).to_str() + "." + draws.integer(0, 999999999999999999).to_str() + pick(["", "e5", "E-30", "e+300", "e400", "e-400"]);
+    }
+    return pick(["0.0", "-0.0", "1e308", "5e-324", "1234567.12345678", "0.000000000000000000000012"]);
+}
+
+str Source.document(int depth) {
+    int kind = draws.integer(0, 3);
+    if (depth > 3 || kind < 2 && depth > 0) {
+        return space() + scalar() + space();
+    }
+    List<str> items = [];
+    for (int i in 0 .. draws.integer(0, 5)) {
+        if (kind == 3) {
+            items.push(space() + string() + space() + ":" + document(depth + 1));
+        } else {
+            items.push(document(depth + 1));
+        }
+    }
+    if (kind == 3) {
+        return space() + "{" + items.join(",") + space() + "}" + space();
+    }
+    return space() + "[" + items.join(",") + space() + "]" + space();
+}
+
+str Source.fragment() {
+    return pick(["{", "}", "[", "]", ":", ",", "\"", "\\", "n", "u", "0", "1", "9", ".", "e", "-", "+", " ", "\n", "\t", "\x01", "x", "é", "true", "null", "\"a\"", "                ", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]);
+}
+
+str Source.next_text() {
+    int kind = draws.integer(0, 3);
+    if (kind < 2) {
+        return document(0);
+    }
+    if (kind == 2) {
+        List<str> parts = [];
+        for (int i in 0 .. draws.integer(0, 60)) {
+            parts.push(fragment());
+        }
+        return parts.join("");
+    }
+    // A valid text with one fragment put in somewhere.
+    str text = document(0);
+    List<int> chars = text.chars();
+    int at = draws.integer(0, chars.size());
+    List<int> head = [];
+    List<int> tail = [];
+    for (int i in 0 .. chars.size()) {
+        if (i < at) {
+            head.push(chars[i]);
+        } else {
+            tail.push(chars[i]);
+        }
+    }
+    return str.from_chars(head) + fragment() + str.from_chars(tail);
+}
+
+int option(List<str> argv, str name, int fallback) {
+    for (int i in 1 .. argv.size() - 1) {
+        if (argv[i] == name) {
+            return argv[i + 1].parse_int().or(fallback);
+        }
+    }
+    return fallback;
+}
+
+List<str> argv = os.arguments();
+Source source = Source(random.seeded(option(argv, "--seed", 1)));
+int count = option(argv, "--n", 20000);
+int diffs = 0;
+int accepted = 0;
+for (int i in 0 .. count) {
+    str text = source.next_text();
+    str expected = naive_shown(text);
+    str found = shown(text);
+    if (expected != "error") {
+        accepted = accepted + 1;
+    }
+    if (expected != found) {
+        diffs = diffs + 1;
+        if (diffs <= 5) {
+            print("case " + i.to_str() + " text: " + text);
+            print("  naive: " + expected);
+            print("  parse: " + found);
+        }
+    }
+}
+print(count.to_str() + " texts, " + accepted.to_str() + " valid, " + diffs.to_str() + " diffs");
+if (diffs != 0) {
+    os.exit(1);
+}

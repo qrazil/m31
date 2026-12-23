@@ -177,6 +177,8 @@ pub enum ArithOp {
     WrapAdd,
     WrapSub,
     WrapMul,
+    /// The high 64 bits of the unsigned 128-bit product.
+    UMulHigh,
 }
 
 impl ArithOp {
@@ -195,7 +197,7 @@ impl ArithOp {
             ArithOp::And | ArithOp::Or | ArithOp::Xor | ArithOp::Shl | ArithOp::Shr => {
                 unreachable!("bit operations have no float form")
             }
-            ArithOp::WrapAdd | ArithOp::WrapSub | ArithOp::WrapMul => {
+            ArithOp::WrapAdd | ArithOp::WrapSub | ArithOp::WrapMul | ArithOp::UMulHigh => {
                 unreachable!("wrapping operations have no float form")
             }
         }
@@ -216,6 +218,7 @@ impl ArithOp {
             ArithOp::WrapAdd => "rt_wrapping_add",
             ArithOp::WrapSub => "rt_wrapping_sub",
             ArithOp::WrapMul => "rt_wrapping_mul",
+            ArithOp::UMulHigh => "rt_unsigned_mul_high",
         }
     }
 }
@@ -656,6 +659,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_str_byte_at",
         "rt_str_byte_at_ptr",
         "rt_str_byte_at_raw",
+        "rt_str_word_at",
         "rt_str_data_addr",
         "rt_str_find",
         "rt_str_find_from",
@@ -1193,6 +1197,7 @@ fn show_inst(i: &Inst) -> String {
                 ArithOp::WrapAdd => "wadd",
                 ArithOp::WrapSub => "wsub",
                 ArithOp::WrapMul => "wmul",
+                ArithOp::UMulHigh => "umulh",
             };
             format!("{dst} = {name} {lhs}, {rhs}")
         }

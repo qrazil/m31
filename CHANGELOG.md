@@ -7,12 +7,22 @@ change landed on master.
 
 ### Changed (json in m31)
 
+- `json.parse` is rewritten: a 64-byte structural index on `simd8x16`, then a
+  value builder over it. Numbers are read once, eight digits at a time, and go
+  to the Eisel-Lemire code without a substring. Values, errors and limits are
+  unchanged.
 - `json.stringify` is written wholly in the language: the escape scan uses
   `simd8x16`, the output is one `bytes`, and `rt_json_join` and
   `rt_json_record` are gone from the runtime. Output is unchanged. An old
   runtime does not link with the new `lib/`, or the reverse.
 - Float and int text can be written straight into a `bytes`
   (lib/__floatfmt.m31), which `print`, `to_str` and `str()` of a float use too.
+
+### Added (int and str, preview)
+
+- **`a.unsigned_mul_high(b)`** on `int` and **`s.word_at(i)`** on `str`
+  (reference.md §6.5a): the high half of a 64x64 product, and eight bytes as
+  one `int`.
 
 ### Added (bytes)
 

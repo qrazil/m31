@@ -4,11 +4,50 @@ import os;
 
 /* The driver of tests/json/floats.py: for every line of the file named on the
  * command line, the double with those bits (a signed 64-bit integer), written
- * by `json.stringify`. */
+ * by `json.stringify`.
+ *
+ * With `--parse` after the file, every line is a number literal instead, and
+ * the answer is what `json.parse` makes of it: `f BITS`, `i VALUE` or
+ * `error`. */
+str parsed(str literal) {
+    match (json.parse(literal)) {
+        case Ok(json.Value value): {
+            match (value) {
+                case Int(int whole): {
+                    return "i " + whole.to_str();
+                }
+                case Float(float real): {
+                    return "f " + real.to_bits().to_str();
+                }
+                case Null: {
+                }
+                case Bool: {
+                }
+                case Str: {
+                }
+                case Array: {
+                }
+                case Object: {
+                }
+            }
+            return "other";
+        }
+        case Err(json.Error error): {
+            return "error";
+        }
+    }
+}
+
 List<str> paths = os.arguments();
 match (io.read(paths[1])) {
     case Ok(str text): {
         for (str line in text.split("\n")) {
+            if (paths.size() > 2) {
+                if (line != "") {
+                    print(parsed(line));
+                }
+                continue;
+            }
             match (line.parse_int()) {
                 case Some(int bits): {
                     match (json.stringify(json.Value.Float(float.from_bits(bits)))) {
