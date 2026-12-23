@@ -1807,8 +1807,8 @@ int next_escape(str text, int from) {
 }
 
 int escape_mask(simd8x16 block) {
-    // Flipping bit 1 keeps the controls below 32 and moves `"` to 32 and the
-    // space to 34, so one comparison finds both of the first two.
+    /* Flipping bit 1 keeps the controls below 32 and moves `"` to 32 and the
+     * space to 34, so one comparison finds both of the first two. */
     const simd8x16 low = block.xor(simd8x16.splat(2)).less_than(simd8x16.splat(33));
     return low.or(block.equal(simd8x16.splat('\\'))).mask();
 }
