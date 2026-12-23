@@ -3,7 +3,28 @@
 Versions follow the git tags of this repository. The dates are the day the
 change landed on master.
 
-## Unreleased (local branch feat/neo-reader-libs)
+## 0.16.0 (2026-12-23)
+
+JSON written wholly in m31 on a new SIMD type, enums with one reference
+payload as values, the c-parity work, the neo_reader library additions and a
+load suite for the runtime.
+
+### Known limits (json)
+
+- Against serde_json, `json.parse` runs at 0.5 to 0.8 times its throughput
+  and `json.stringify` at 0.15 to 0.4 times, on the five benchmark files.
+- `json.Doc` (preview) opened and read in full is slower than `json.parse`
+  on four of the five files.
+- Parsing and writing canada.json peaks at 11.7 times the input size.
+
+The numbers are in bench/json/results/j10.md, j11.md and j12.md.
+
+### Added (load suite)
+
+- **`./dev load`** (docs/load-testing.md): steady, spike, herd, churn, mixed
+  and starvation loads against the runtime, compared with a base revision or
+  Go. gates.sh runs the quick tier when the scheduler, green threads, reactor
+  or channel code differ from the merge base (`GATE_LOAD`).
 
 ### Added (json, preview)
 
@@ -348,18 +369,18 @@ change landed on master.
   and zeros.bin (916 against 221). 8b1103a fixed it by keeping runs at
   distance 1 in the long-match shortcut.
 
-## Unreleased (perf/c-parity)
+### c-parity (perf/c-parity)
 
 The C-parity work (docs/c-parity.md). Same programs, same output; faster.
 
-### Added
+#### Added
 
 - **`math.fma(x, y, addend)`**: `x * y + addend` rounded once, as C's `fma`, exact
   (bound 0 in tests/math/bounds.txt). Written in the language like the rest
   of `math`, and compiled to the CPU's fused multiply-add where there is
   one (below).
 
-### Changed
+#### Changed
 
 - **`math.sqrt`, `trunc`, `floor`, `ceil`, `round`, `fabs`, `copysign` and
   `fma` are CPU instructions**: the compiler replaces each body with a
