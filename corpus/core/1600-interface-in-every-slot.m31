@@ -1,0 +1,110 @@
+// An interface value is two words, the object and its type's method table,
+// so a collection of them keeps two slots for each. Every operation that
+// moves elements about has to move both, and every release has to find the
+// destructor of the object that is really there: two implementers, one with
+// a destructor and a reference field, one with neither.
+
+interface Shape {
+    int area();
+}
+
+type Log { List<str> seen; }
+
+type Sq {
+    int s;
+    str label;
+    Log log;
+}
+int Sq.area() { return s * s; }
+void Sq.drop() { log.seen.push("drop " + label); }
+
+type Line { int n; }
+int Line.area() { return n; }
+
+// Nothing to distinguish one from another: one static object.
+type Dot {}
+int Dot.area() { return 0; }
+
+Shape sq(Log log, int s) { return Sq(s, "sq" + str(s), log); }
+Shape line(int n) { return Line(n); }
+
+str all(List<Shape> xs) {
+    str out = "";
+    for (Shape x in xs) { out = out + str(x.area()) + " "; }
+    return out;
+}
+
+void flush(Log log, str what) {
+    print(what + ": " + log.seen.join(", "));
+    log.seen.clear();
+}
+
+void lists(Log log) {
+    List<Shape> xs = [sq(log, 2), line(7), Dot()];
+    int i = 3;
+    while (i < 9) { xs.push(sq(log, i)); i = i + 1; }
+    print(all(xs));
+    xs.insert(1, line(100));
+    xs.insert(0, Sq(1, "first", log));
+    print(all(xs));
+    Shape gone = xs.remove_at(3);
+    print(gone.area());
+    Shape last = xs.pop();
+    print(last.area());
+    xs[1] = line(55);
+    flush(log, "overwritten");
+    xs.reverse();
+    print(all(xs));
+    List<Shape> some = xs.slice(1, 4);
+    List<Shape> copy = clone(xs);
+    xs.clear();
+    flush(log, "cleared");
+    print(all(some));
+    copy.clear();
+    flush(log, "copy cleared");
+    List<Shape> many = [sq(log, 9); 3];
+    print(all(many));
+}
+
+void arrays(Log log) {
+    Array<Shape> a = [sq(log, 2), line(3), Dot()];
+    a[0] = a[1];
+    flush(log, "array slot");
+    a[2] = sq(log, 4);
+    Array<Shape> b = clone(a);
+    a[2] = line(1);
+    flush(log, "still in the clone");
+    b.reverse();
+    print(b[0].area());
+    Array<Shape> r = [sq(log, 5); 2];
+    print(r[1].area());
+}
+
+void maps(Log log) {
+    Map<str, Shape> m = {};
+    m.set("a", sq(log, 2));
+    m.set("b", line(6));
+    m.set("a", sq(log, 3));
+    flush(log, "map overwrite");
+    int i = 0;
+    while (i < 20) { m.set("k" + str(i), line(i)); i = i + 1; }
+    Shape dot = Dot();
+    print(m.get("a").or(dot).area() + m.get("k19").or(dot).area());
+    int sum = 0;
+    for (Shape s in m.values()) { sum = sum + s.area(); }
+    print(sum);
+    Map<str, Shape> c = clone(m);
+    m.remove("a");
+    flush(log, "removed, still in the clone");
+    c.clear();
+    flush(log, "map cleared");
+    print(m.size());
+}
+
+Log log = Log([]);
+lists(log);
+flush(log, "lists done");
+arrays(log);
+flush(log, "arrays done");
+maps(log);
+flush(log, "maps done");

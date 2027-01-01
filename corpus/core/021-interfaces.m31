@@ -2,9 +2,8 @@
 // `implements` clause, so a type written before the interface existed can
 // satisfy it.
 //
-// An interface value is just an `Obj *` -- the object knows its own type
-// through the header, as in Java -- so `ref` stays the only reference shape
-// in the IR and there are no fat pointers. Dispatch is one extra load.
+// An interface value is a pair, the object and its type's method table: an
+// object does not say what it is. Dispatch is one load from the table.
 
 interface Shape {
     int area();

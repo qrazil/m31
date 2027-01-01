@@ -16,8 +16,8 @@ int main(void) {
     o->flags = RC_F_FROZEN;
     o->rc = 7;
     rc_inc(o);
-    rc_dec(o);
-    rc_dec(o);
+    rc_dec(o, &rt_str_type);
+    rc_dec(o, &rt_str_type);
     if (o->hw != hw || o->flags != RC_F_FROZEN || rt_rc_count(o) != 6) {
         printf("FAILED: a retain and two releases left %u, flags %x, hw %llx\n", o->rc, o->flags,
                (unsigned long long)o->hw);

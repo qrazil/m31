@@ -8,8 +8,8 @@ cd "$(dirname "$0")/../.."
 . ./runtime/arch.sh
 
 # Bytes of sizeof(Obj) without and with heap watch.
-NORMAL=16
-HEAPWATCH=24
+NORMAL=8
+HEAPWATCH=16
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

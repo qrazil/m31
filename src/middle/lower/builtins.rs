@@ -4,7 +4,7 @@
 use super::{Lowerer, Val};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{ArithOp, BitCount, Cmp, Inst, IrTy, Term, Value};
+use crate::middle::ir::{ArithOp, BitCount, Cmp, Inst, IrTy, Rt, Term, Value};
 
 impl Lowerer {
     /// `s.size()`. The only method a `str` has for now; the string library
@@ -58,8 +58,8 @@ impl Lowerer {
         let mut av = Vec::new();
         if want != [Ty::Void] {
             for (a, w) in args.pos.iter().zip(want.iter()) {
-                let v = self.lower_expr(a)?;
-                if !self.assignable(v.ty, *w) {
+                let mut v = self.lower_expr(a)?;
+                if !self.accept(&mut v, *w) {
                     return Err(Diag::new(a.span(), self.mismatch(*w, v.ty)));
                 }
                 av.push(v.val());
@@ -68,8 +68,8 @@ impl Lowerer {
         // After the positional arguments, so they are evaluated in the order
         // they are written.
         if let Some(e) = from {
-            let v = self.lower_expr(e)?;
-            if !self.assignable(v.ty, Ty::Int) {
+            let mut v = self.lower_expr(e)?;
+            if !self.accept(&mut v, Ty::Int) {
                 return Err(Diag::new(e.span(), self.mismatch(Ty::Int, v.ty)));
             }
             av.push(v.val());
@@ -152,7 +152,7 @@ impl Lowerer {
                         ("rt_str_case", vec![up])
                     }
                 };
-                let d = self.new_val(IrTy::Ref);
+                let d = self.new_val(IrTy::Ref(Rt::Str));
                 let mut a = vec![o.val()];
                 a.extend(extra);
                 self.push(Inst::Call {
@@ -226,7 +226,7 @@ impl Lowerer {
                         "`split` has no List type to return; this is a compiler bug",
                     ));
                 };
-                let d = self.new_val(IrTy::Ref);
+                let d = self.new_val(self.irty(lty));
                 self.push(Inst::Call {
                     dst: Some(d),
                     func: "rt_str_split".to_string(),
@@ -341,8 +341,8 @@ impl Lowerer {
 
     /// Lower one argument that must be of type `want`.
     pub(super) fn arg_of(&mut self, e: &Expr, want: Ty) -> Result<Value, Diag> {
-        let v = self.lower_expr(e)?;
-        if !self.assignable(v.ty, want) {
+        let mut v = self.lower_expr(e)?;
+        if !self.accept(&mut v, want) {
             return Err(Diag::new(e.span(), self.mismatch(want, v.ty)));
         }
         Ok(v.val())
@@ -500,7 +500,7 @@ impl Lowerer {
                         "`utf8` has no Option type to return; this is a compiler bug",
                     ));
                 };
-                let raw = self.new_val(IrTy::Ref);
+                let raw = self.new_val(IrTy::Ref(Rt::Str));
                 let ok = self.new_val(IrTy::I1);
                 self.push(Inst::ParseInto {
                     ok,
@@ -545,8 +545,8 @@ impl Lowerer {
                 if args.pos.len() != 1 {
                     return Err(Diag::new(span, "`push` takes one argument"));
                 }
-                let v = self.lower_expr_as(&args.pos[0], elem)?;
-                if !self.assignable(v.ty, elem) {
+                let mut v = self.lower_expr_as(&args.pos[0], elem)?;
+                if !self.accept(&mut v, elem) {
                     return Err(Diag::new(args.pos[0].span(), self.mismatch(elem, v.ty)));
                 }
                 // The list takes a reference, exactly as a field would.
@@ -589,8 +589,8 @@ impl Lowerer {
                 if self.underlying(i.ty) != Ty::Int {
                     return Err(Diag::new(args.pos[0].span(), self.mismatch(Ty::Int, i.ty)));
                 }
-                let v = self.lower_expr_as(&args.pos[1], elem)?;
-                if !self.assignable(v.ty, elem) {
+                let mut v = self.lower_expr_as(&args.pos[1], elem)?;
+                if !self.accept(&mut v, elem) {
                     return Err(Diag::new(args.pos[1].span(), self.mismatch(elem, v.ty)));
                 }
                 // The list takes a reference, exactly as `push` does.
@@ -633,16 +633,10 @@ impl Lowerer {
                 if !args.pos.is_empty() {
                     return Err(Diag::new(span, "`clear` takes no arguments"));
                 }
-                let refs = self.new_val(IrTy::I1);
-                let is_ref = self.is_ref(elem);
-                self.push(Inst::BConst {
-                    dst: refs,
-                    val: is_ref,
-                });
                 self.push(Inst::Call {
                     dst: None,
                     func: "rt_list_clear".to_string(),
-                    args: vec![o.val(), refs],
+                    args: vec![o.val()],
                 });
                 Ok(Val::void())
             }
@@ -745,7 +739,7 @@ impl Lowerer {
                 if self.underlying(to.ty) != Ty::Int {
                     return Err(Diag::new(args.pos[1].span(), self.mismatch(Ty::Int, to.ty)));
                 }
-                let d = self.new_val(IrTy::Ref);
+                let d = self.new_val(self.irty(o.ty));
                 self.push(Inst::Call {
                     dst: Some(d),
                     func: "rt_seq_slice".to_string(),
@@ -772,8 +766,8 @@ impl Lowerer {
                 if args.pos.len() != 1 {
                     return Err(Diag::new(span, "`index_of` takes one argument"));
                 }
-                let v = self.lower_expr(&args.pos[0])?;
-                if !self.assignable(v.ty, elem) {
+                let mut v = self.lower_expr(&args.pos[0])?;
+                if !self.accept(&mut v, elem) {
                     return Err(Diag::new(args.pos[0].span(), self.mismatch(elem, v.ty)));
                 }
                 let u = self.underlying(elem);
@@ -859,8 +853,8 @@ impl Lowerer {
                 if args.pos.len() != 1 {
                     return Err(Diag::new(span, "`contains` takes one argument"));
                 }
-                let v = self.lower_expr(&args.pos[0])?;
-                if !self.assignable(v.ty, elem) {
+                let mut v = self.lower_expr(&args.pos[0])?;
+                if !self.accept(&mut v, elem) {
                     return Err(Diag::new(args.pos[0].span(), self.mismatch(elem, v.ty)));
                 }
                 // A user type would need its own `eq`, which this does not
@@ -914,14 +908,14 @@ impl Lowerer {
                         ),
                     ));
                 }
-                let sep = self.lower_expr(&args.pos[0])?;
-                if !self.assignable(sep.ty, Ty::Str) {
+                let mut sep = self.lower_expr(&args.pos[0])?;
+                if !self.accept(&mut sep, Ty::Str) {
                     return Err(Diag::new(
                         args.pos[0].span(),
                         self.mismatch(Ty::Str, sep.ty),
                     ));
                 }
-                let d = self.new_val(IrTy::Ref);
+                let d = self.new_val(IrTy::Ref(Rt::Str));
                 self.push(Inst::Call {
                     dst: Some(d),
                     func: "rt_str_join".to_string(),
@@ -1096,8 +1090,8 @@ impl Lowerer {
                 // or freed a stale one twice on a later pass. Exactly the
                 // hazard `&&` and `||` already have `flush_temps_since` for.
                 let mark = self.stmt_temps.len();
-                let d = self.lower_expr_as(&args.pos[0], inner)?;
-                if !self.assignable(d.ty, inner) {
+                let mut d = self.lower_expr_as(&args.pos[0], inner)?;
+                if !self.accept(&mut d, inner) {
                     return Err(Diag::new(args.pos[0].span(), self.mismatch(inner, d.ty)));
                 }
                 if self.is_ref(inner) {
@@ -1372,7 +1366,7 @@ impl Lowerer {
                     format!("`{m}` has no List type to return; this is a compiler bug"),
                 ));
             };
-            let d = self.new_val(IrTy::Ref);
+            let d = self.new_val(self.irty(lty));
             self.push(Inst::Call {
                 dst: Some(d),
                 func: if m == "keys" {
@@ -1386,8 +1380,8 @@ impl Lowerer {
             return Ok(Val::new(d, lty, true));
         }
 
-        let key = self.lower_expr(&args.pos[0])?;
-        if !self.assignable(key.ty, k) {
+        let mut key = self.lower_expr(&args.pos[0])?;
+        if !self.accept(&mut key, k) {
             return Err(Diag::new(args.pos[0].span(), self.mismatch(k, key.ty)));
         }
         // `set` takes a value after the key; the key must outlive it.
@@ -1395,8 +1389,8 @@ impl Lowerer {
         let key = self.hold(&args.pos[0], key, later);
         match m {
             "set" => {
-                let val = self.lower_expr_as(&args.pos[1], v)?;
-                if !self.assignable(val.ty, v) {
+                let mut val = self.lower_expr_as(&args.pos[1], v)?;
+                if !self.accept(&mut val, v) {
                     return Err(Diag::new(args.pos[1].span(), self.mismatch(v, val.ty)));
                 }
                 // The map retains the key and the value itself, so an owned
@@ -1546,6 +1540,7 @@ impl Lowerer {
                     return Err(Diag::new(args.pos[1].span(), self.mismatch(elem, v.ty)));
                 }
                 self.transfer(&v, &args.pos[1], span)?;
+                let v = self.coerce(v, elem);
                 self.push(Inst::Call {
                     dst: None,
                     func: "rt_chan_send".to_string(),
@@ -1569,7 +1564,7 @@ impl Lowerer {
                 // Heap watch: what arrived is this task's now, counted
                 // against the epoch it is in (docs/heap-watch-design.md,
                 // "Epoch close").
-                if self.irty(elem) == IrTy::Ref {
+                if self.irty(elem).is_managed() {
                     self.push(Inst::Call {
                         dst: None,
                         func: "rt_hw_receive".to_string(),
@@ -1664,8 +1659,8 @@ impl Lowerer {
                     "`to_fixed` takes one argument, the number of decimal places",
                 ));
             }
-            let places = self.lower_expr(&args.pos[0])?;
-            if !self.assignable(places.ty, Ty::Int) {
+            let mut places = self.lower_expr(&args.pos[0])?;
+            if !self.accept(&mut places, Ty::Int) {
                 return Err(Diag::new(
                     args.pos[0].span(),
                     self.mismatch(Ty::Int, places.ty),
@@ -1707,7 +1702,7 @@ impl Lowerer {
         } else {
             "rt_bool_to_str"
         };
-        let d = self.new_val(IrTy::Ref);
+        let d = self.new_val(IrTy::Ref(Rt::Str));
         self.push(Inst::Call {
             dst: Some(d),
             func: func.to_string(),
@@ -1801,7 +1796,7 @@ impl Lowerer {
                 ),
             ));
         }
-        let d = self.new_val(IrTy::Ref);
+        let d = self.new_val(self.irty(self.sigs[&key].ret));
         self.push(Inst::Call {
             dst: Some(d),
             func: key,
@@ -1838,8 +1833,8 @@ impl Lowerer {
                     "`from_chars` has no List<int> type to take; this is a compiler bug",
                 ));
             };
-            let xs = self.lower_expr_as(&args.pos[0], lty)?;
-            if !self.assignable(xs.ty, lty) {
+            let mut xs = self.lower_expr_as(&args.pos[0], lty)?;
+            if !self.accept(&mut xs, lty) {
                 return Err(Diag::new(args.pos[0].span(), self.mismatch(lty, xs.ty)));
             }
             let d = self.text_call("from_chars", xs.val(), span)?;

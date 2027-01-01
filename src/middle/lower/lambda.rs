@@ -4,7 +4,7 @@
 use super::{Lowerer, Sig, Val, BUILTIN_FNS};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{Inst, IrTy, TypeDef};
+use crate::middle::ir::{Inst, IrTy, Rt, TypeDef};
 
 impl Lowerer {
     /// The function an expression names, when it names one: its key in
@@ -92,7 +92,7 @@ impl Lowerer {
         let ty = self
             .ty_named(&self.typedefs[tid as usize].name.clone())
             .expect("the wrapper type was just declared");
-        let d = self.new_val(IrTy::Ref);
+        let d = self.new_val(IrTy::Ref(Rt::User(tid)));
         self.push(Inst::Alloc { dst: d, tid });
         self.stmt_temps.push(d);
         Ok(Some(Val::new(d, ty, true)))
@@ -154,6 +154,7 @@ impl Lowerer {
         }
 
         let tid = self.typedefs.len() as u32;
+        self.type_ir.insert(tname.clone(), IrTy::Ref(Rt::User(tid)));
         self.typedefs.push(TypeDef {
             name: tname.clone(),
             fields: Vec::new(),
@@ -741,6 +742,7 @@ impl Lowerer {
         self.lambdas += 1;
         let tname = format!("__lam${}${iname}", self.lambdas);
         let tid = self.typedefs.len() as u32;
+        self.type_ir.insert(tname.clone(), IrTy::Ref(Rt::User(tid)));
         self.typedefs.push(TypeDef {
             name: tname.clone(),
             fields: caps

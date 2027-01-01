@@ -1701,10 +1701,9 @@ void rt_hw_store_elem_slow(Obj *o, int64_t i, Obj *v) {
     if (!hw_on || v == NULL) return;
     if (hw_epochs_on) hw_epoch_store(o, v);
     if (!__atomic_load_n(&rt_hw_tracing, __ATOMIC_RELAXED)) return;
-    int64_t n = rt_len_of(o);
+    int64_t n = seq_len(o);
     if (i >= 0 && i < n) {
-        int64_t *d = is_list(o) ? ((Lst *)o)->data : ((Arr *)o)->data;
-        Obj *old = (Obj *)(intptr_t)d[i];
+        Obj *old = (Obj *)(intptr_t)slots(o)[i * elem_slots(seq_elem(o))];
         if (old != NULL) hw_trace_unstore(o, old, HW_WHERE_ELEM);
     }
     hw_trace_store(o, v, HW_WHERE_ELEM);
@@ -1736,18 +1735,19 @@ static void hw_fresh_collection(Obj *o) {
     if (!hw_on) return;
     const TypeInfo *c = rt_hw_ty(o);
     if (c == &rt_arr_ref_type || c == &rt_lst_ref_type) {
-        int64_t n = rt_len_of(o);
-        int64_t *d = is_list(o) ? ((Lst *)o)->data : ((Arr *)o)->data;
+        int64_t n = seq_len(o);
+        int64_t *d = slots(o);
+        int64_t w = elem_slots(seq_elem(o));
         for (int64_t i = 0; i < n; i++) {
-            Obj *v = (Obj *)(intptr_t)d[i];
+            Obj *v = (Obj *)(intptr_t)d[i * w];
             if (v != NULL) hw_trace_store(o, v, HW_WHERE_ELEM);
         }
     } else if (c == &rt_map_type) {
         Map *m = (Map *)o;
         for (int64_t i = 0; i < m->cap; i++) {
             if (m->slots[i].state != SLOT_FULL) continue;
-            if (m->key_is_ref) hw_trace_store(o, (Obj *)(intptr_t)m->slots[i].k, HW_WHERE_KEY);
-            if (m->val_is_ref) hw_trace_store(o, (Obj *)(intptr_t)m->slots[i].v, HW_WHERE_VALUE);
+            if (m->key_ty != NULL) hw_trace_store(o, (Obj *)(intptr_t)m->slots[i].k, HW_WHERE_KEY);
+            if (m->val_ty != NULL) hw_trace_store(o, (Obj *)(intptr_t)m->slots[i].v, HW_WHERE_VALUE);
         }
     }
 }
@@ -2368,7 +2368,8 @@ static void hw_spread_push(HwSpread *w, Obj *o) {
     w->todo[w->len++] = o;
 }
 
-static void hw_spread_visit(void *ctx, Obj *c) {
+static void hw_spread_visit(void *ctx, Obj *c, const TypeInfo *ty) {
+    (void)ty; /* `hw` says so too */
     HwSpread *w = ctx;
     if (c != NULL && (c->flags & RC_F_IMMORTAL) == 0 && hw_epoch_bits(c) < w->target) hw_spread_push(w, c);
 }
@@ -2380,7 +2381,7 @@ static void hw_adopt(Obj *v, unsigned target) {
     w.len = 0;
     w.cap = sizeof w.small / sizeof w.small[0];
     w.target = target;
-    hw_spread_visit(&w, v);
+    hw_spread_visit(&w, v, rt_hw_ty(v));
     int to = hw_open_depth(h, target);
     while (w.len > 0) {
         Obj *o = w.todo[--w.len];

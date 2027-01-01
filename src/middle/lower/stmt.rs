@@ -1,6 +1,7 @@
 //! Statement lowering: blocks, loops, `if` and `match`, and the scope
 //! snapshot/restore their branches share.
 
+use super::Val;
 use super::{stmt_span, Binding, LoopCtx, Lowerer, PayloadBind};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
@@ -37,8 +38,8 @@ impl Lowerer {
                 ..
             } => {
                 self.check_named_ty(*ty, *span)?;
-                let val = self.lower_expr_as(init, *ty)?;
-                if !self.assignable(val.ty, *ty) {
+                let mut val = self.lower_expr_as(init, *ty)?;
+                if !self.accept(&mut val, *ty) {
                     return Err(Diag::new(init.span(), self.mismatch(*ty, val.ty)));
                 }
                 self.check_shadow(name, *span)?;
@@ -68,7 +69,7 @@ impl Lowerer {
                 // one is deep-copied. `rt_snapshot` takes the +1 and hands
                 // one back, on the same object or on the copy.
                 let bound = if snapshot {
-                    let d = self.new_val(IrTy::Ref);
+                    let d = self.new_val(self.irty(*ty));
                     self.push(Inst::Call {
                         dst: Some(d),
                         func: "rt_snapshot".to_string(),
@@ -114,8 +115,8 @@ impl Lowerer {
                         let obj = owner;
                         let (_, fty) = self.typedefs[tid as usize].fields[idx as usize].clone();
                         let want = self.field_ty(tid, idx);
-                        let v = self.lower_expr_as(value, want)?;
-                        if !self.assignable(v.ty, want) {
+                        let mut v = self.lower_expr_as(value, want)?;
+                        if !self.accept(&mut v, want) {
                             return Err(Diag::new(
                                 value.span(),
                                 format!(
@@ -129,8 +130,8 @@ impl Lowerer {
                         // say it changes `this`, so `c.bump()` on a const
                         // `c` compiles, and is caught here.
                         self.check_mutable(obj);
-                        if fty == IrTy::Ref {
-                            let old = self.new_val(IrTy::Ref);
+                        if fty.is_managed() {
+                            let old = self.new_val(fty);
                             self.push(Inst::LoadField {
                                 dst: old,
                                 obj,
@@ -185,8 +186,8 @@ impl Lowerer {
                     }
                     return Err(Diag::new(*span, format!("cannot assign to const `{name}`")));
                 }
-                let val = self.lower_expr_as(value, ty)?;
-                if !self.assignable(val.ty, ty) {
+                let mut val = self.lower_expr_as(value, ty)?;
+                if !self.accept(&mut val, ty) {
                     return Err(Diag::new(value.span(), self.mismatch(ty, val.ty)));
                 }
                 if self.is_ref(ty) {
@@ -237,8 +238,8 @@ impl Lowerer {
                         ));
                     }
                     (Some(e), want) => {
-                        let val = self.lower_expr_as(e, want)?;
-                        if !self.assignable(val.ty, want) {
+                        let mut val = self.lower_expr_as(e, want)?;
+                        if !self.accept(&mut val, want) {
                             // A lambda's body is this `return`, and it was
                             // never written as one: say what the interface
                             // asked for, which is where the truth is.
@@ -374,14 +375,14 @@ impl Lowerer {
                 if self.underlying(i.ty) != Ty::Int {
                     return Err(Diag::new(index.span(), self.mismatch(Ty::Int, i.ty)));
                 }
-                let v = self.lower_expr_as(value, elem)?;
-                if !self.assignable(v.ty, elem) {
+                let mut v = self.lower_expr_as(value, elem)?;
+                if !self.accept(&mut v, elem) {
                     return Err(Diag::new(value.span(), self.mismatch(elem, v.ty)));
                 }
                 // Retain the new element, store, then release the old -- in
                 // that order, so `xs[i] = xs[i];` cannot free what it stores.
                 if self.is_ref(elem) {
-                    let old = self.new_val(IrTy::Ref);
+                    let old = self.new_val(self.irty(elem));
                     self.push(Inst::Call {
                         dst: Some(old),
                         func: "rt_index_get".to_string(),
@@ -435,6 +436,7 @@ impl Lowerer {
                     // becomes the only one that may reach it. A channel is
                     // exempt -- it is how threads share.
                     self.transfer(&v, a, *span)?;
+                    let v = self.coerce(v, p.ty);
                     vals.push(v.val());
                 }
                 self.push(Inst::Spawn {
@@ -483,8 +485,9 @@ impl Lowerer {
                     ));
                 };
                 self.check_field_access(tid, &[idx], field, *span)?;
-                let v = self.lower_expr_as(value, self.field_ty(tid, idx))?;
-                if !self.assignable(v.ty, self.field_ty(tid, idx)) {
+                let mut v = self.lower_expr_as(value, self.field_ty(tid, idx))?;
+                let want = self.field_ty(tid, idx);
+                if !self.accept(&mut v, want) {
                     return Err(Diag::new(
                         value.span(),
                         format!(
@@ -500,8 +503,8 @@ impl Lowerer {
                 self.check_mutable(o.val());
                 // Retain the new value, then release the old -- in that order,
                 // so `p.f = p.f;` cannot free what it is assigning.
-                if fty == IrTy::Ref {
-                    let old = self.new_val(IrTy::Ref);
+                if fty.is_managed() {
+                    let old = self.new_val(fty);
                     self.push(Inst::LoadField {
                         dst: old,
                         obj: o.val(),
@@ -964,6 +967,7 @@ impl Lowerer {
             func: get_fn.to_string(),
             args: vec![coll.val(), idx],
         });
+        let e = self.coerce(Val::new(e, elem, false), ty).val();
         // The element is borrowed from the collection, so the loop variable
         // retains it for the duration of the body, exactly like a binding.
         if self.is_ref(elem) {
@@ -1497,7 +1501,8 @@ impl Lowerer {
                 // neither shadow nor be shadowed and may repeat freely.
                 let Some(b) = b else { continue };
                 self.check_shadow(&b.name, b.span)?;
-                let d = self.new_val(self.irty(b.ty));
+                let held = self.variant_surface[tid as usize][tag][idx];
+                let d = self.new_val(self.irty(held));
                 self.push(Inst::EnumPayload {
                     dst: d,
                     obj: sc.val(),
@@ -1505,6 +1510,7 @@ impl Lowerer {
                     tag: tag as u32,
                     idx: idx as u32,
                 });
+                let d = self.coerce(Val::new(d, held, false), b.ty).val();
                 self.scopes
                     .last_mut()
                     .unwrap()

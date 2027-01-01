@@ -11,7 +11,14 @@ pub enum IrTy {
     I64,
     F64,
     I1,
-    Ref,
+    /// A reference, by what it refers to. The object's header does not say
+    /// (runtime/rt.h), so every instruction that counts, releases or walks
+    /// one takes the type from here.
+    Ref(Rt),
+    /// A value of interface `Module::types[u32]`: two words, the object and
+    /// the table of its type's methods (`RtIface`, runtime/rt.h). Made from
+    /// a `Ref` by `Inst::ToIface` and never from another interface.
+    Iface(u32),
     /// A `simd8x16`: sixteen octets passed and returned by copy. Its C type
     /// and every operation on it come from the prelude the emitter writes
     /// (src/back/emit_c/simd.rs).
@@ -29,23 +36,38 @@ pub enum IrTy {
     Val(u32),
 }
 
+/// What a reference refers to. A number is an index into `Module::types`; a
+/// collection's or a channel's element types are its declaration's fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rt {
+    Str,
+    Bytes,
+    Array(u32),
+    List(u32),
+    Map(u32),
+    Chan(u32),
+    /// A struct, a boxed enum, or a synthesised callback type.
+    User(u32),
+}
+
 impl IrTy {
     pub fn c_name(self) -> String {
         match self {
             IrTy::I64 => "int64_t".to_string(),
             IrTy::F64 => "double".to_string(),
             IrTy::I1 => "bool".to_string(),
-            IrTy::Ref => "Obj *".to_string(),
+            IrTy::Ref(_) => "Obj *".to_string(),
+            IrTy::Iface(_) => "RtIface".to_string(),
             IrTy::Simd => "m31_simd8x16".to_string(),
             IrTy::Val(i) => format!("T{i}v"),
         }
     }
 
-    /// Whether this shape is an `Obj *` with a refcount. A value enum that
-    /// holds a reference is refcounted too, but through its payload, and
+    /// Whether this shape is a reference to an object with a refcount, an
+    /// interface value included. A value enum that holds a reference is refcounted too, but through its payload, and
     /// only `TypeDef::holds_ref` can say so: `Lowerer::rc_inc` asks both.
     pub fn is_managed(self) -> bool {
-        self == IrTy::Ref
+        matches!(self, IrTy::Ref(_) | IrTy::Iface(_))
     }
 }
 
@@ -239,6 +261,12 @@ pub struct Variant {
     pub payload: Vec<IrTy>,
 }
 
+impl Variant {
+    pub fn holds_ref(&self) -> bool {
+        self.payload.iter().any(|p| p.is_managed())
+    }
+}
+
 /// A user-defined type's layout. The emitter turns each of these into a C
 /// struct and, if any field is a `ref`, a drop function that releases them.
 #[derive(Debug, Clone)]
@@ -323,7 +351,7 @@ impl TypeDef {
     /// retain and release the payload its tag selects), and never stored in
     /// a field, a payload or a slot (docs/value-enums.md §7).
     pub fn holds_ref(&self) -> bool {
-        self.is_value && self.variants.iter().any(|v| v.payload.contains(&IrTy::Ref))
+        self.is_value && self.variants.iter().any(|v| v.holds_ref())
     }
 
     /// Whether this type holds references, and therefore needs a drop
@@ -335,9 +363,9 @@ impl TypeDef {
             return false;
         }
         if self.is_enum {
-            return self.variants.iter().any(|v| v.payload.contains(&IrTy::Ref));
+            return self.variants.iter().any(|v| v.holds_ref());
         }
-        self.fields.iter().any(|(_, t)| *t == IrTy::Ref)
+        self.fields.iter().any(|(_, t)| t.is_managed())
     }
 
     /// Whether the type needs a drop function at all: to release fields,
@@ -517,8 +545,12 @@ pub enum Inst {
         func: String,
         args: Vec<Value>,
     },
-    /// `v? = call_iface obj.<slot>(args)` -- dynamic dispatch through the
-    /// receiver's type header. The first argument is the receiver.
+    /// `v = iface src` -- `src`, a `Ref(Rt::User(_))`, as an interface value:
+    /// the same object beside its type's method table. It counts nothing;
+    /// `dst` is the same reference as `src`.
+    ToIface { dst: Value, src: Value },
+    /// `v? = call_iface v.<slot>(args)` -- dynamic dispatch through the
+    /// receiver's method table. The first argument is the receiver.
     CallIface {
         dst: Option<Value>,
         slot: u32,
@@ -789,11 +821,11 @@ pub enum StaticSlot {
 /// flag, which is the point: every read path is the ordinary one.
 #[derive(Debug, Clone)]
 pub enum StaticObj {
-    /// An `Arr`. `refs` picks the TypeInfo, as `rt_array_new` would.
-    Array { refs: bool, slots: Vec<StaticSlot> },
+    /// An `Arr` of `elem`s.
+    Array { elem: IrTy, slots: Vec<StaticSlot> },
     /// A `Lst`, whose slots live in a buffer of their own -- a static array
     /// here, never reallocated, because nothing may push to it.
-    List { refs: bool, slots: Vec<StaticSlot> },
+    List { elem: IrTy, slots: Vec<StaticSlot> },
     /// A `Bytes`: one octet per element, not a slot.
     Bytes(Vec<u8>),
     /// A `Map`'s open-addressed table, already hashed: `table.len()` is the
@@ -801,7 +833,7 @@ pub enum StaticObj {
     /// tombstones, because nothing was ever removed.
     Map {
         key_is_str: bool,
-        val_is_ref: bool,
+        val: IrTy,
         len: usize,
         table: Vec<Option<(StaticSlot, StaticSlot)>>,
     },
@@ -986,7 +1018,11 @@ impl Module {
     ///
     /// It is a defect in the compiler if this ever fires, so it reports the
     /// instruction and panics rather than raising a diagnostic.
+    ///
+    /// It also checks that every reference has the type the place it goes to
+    /// says it has (`verify_types`).
     pub fn verify(&self) {
+        self.verify_types();
         let bad = |f: &Func, v: Value| matches!(f.ty_of(v), IrTy::Val(_));
         // A value enum carrying a reference is refcounted through it, and
         // is never stored inside anything (docs/value-enums.md §7).
@@ -994,11 +1030,6 @@ impl Module {
             IrTy::Val(t) => self.types[t as usize].holds_ref(),
             _ => false,
         };
-        let ret_of: std::collections::HashMap<&str, Option<IrTy>> = self
-            .funcs
-            .iter()
-            .map(|g| (g.name.as_str(), g.ret))
-            .collect();
         for f in &self.funcs {
             let ice = |what: &str, i: &Inst| -> ! {
                 panic!(
@@ -1042,39 +1073,155 @@ impl Module {
                                 ice("a value enum reached a runtime call's result", i);
                             }
                         }
-                        // Dispatch reads a vtable out of an object header.
-                        Inst::CallIface { args, .. }
-                            if args.first().is_some_and(|r| bad(f, *r)) =>
-                        {
-                            ice("a value enum reached an interface receiver", i)
-                        }
                         // A field of `Ref` shape holds a pointer. (An enum's
                         // payload is NOT in this list: a boxed enum has the
                         // same tag-and-union layout as a value one, so it can
                         // carry a value enum inline.)
                         Inst::StoreField { tid, idx, val, .. }
-                            if self.types[*tid as usize].fields[*idx as usize].1 == IrTy::Ref
+                            if self.types[*tid as usize].fields[*idx as usize]
+                                .1
+                                .is_managed()
                                 && bad(f, *val) =>
                         {
                             ice("a value enum reached a reference-typed field", i)
-                        }
-                        // A call to one of the program's own functions has
-                        // to produce a value of that function's return shape.
-                        // Getting this wrong was impossible while every user
-                        // type was a `Ref` and every call site could assume
-                        // so; now it is a real question, and a wrong answer
-                        // is a C type error a long way from its cause.
-                        Inst::Call { dst, func, .. } => {
-                            if let Some(want) = ret_of.get(func.as_str()) {
-                                if dst.map(|d| f.ty_of(d)) != *want {
-                                    ice("a call's result has the wrong shape", i);
-                                }
-                            }
                         }
                         _ => {}
                     }
                 }
             }
+        }
+    }
+
+    /// Check that a value's type is the type of the place it is put in, for
+    /// every place. An object's header does not say what it is
+    /// (runtime/rt.h), so a reference whose static type is wrong -- a struct
+    /// given where its interface is wanted, with no `Inst::ToIface` between
+    /// -- is released with another type's drop function. To C both are an
+    /// `Obj *`, so nothing after this would notice.
+    fn verify_types(&self) {
+        let by_name: std::collections::HashMap<&str, &Func> =
+            self.funcs.iter().map(|g| (g.name.as_str(), g)).collect();
+        for f in &self.funcs {
+            let check = |v: Value, want: IrTy, at: &dyn Fn() -> String| {
+                let is = f.ty_of(v);
+                if is != want {
+                    panic!(
+                        "internal error: {v} is a {is:?} where a {want:?} belongs, in `{}`: {}",
+                        f.name.replace('#', "."),
+                        at()
+                    );
+                }
+            };
+            for b in &f.blocks {
+                for i in &b.insts {
+                    let at = || show_inst(i);
+                    for (v, want) in self.expected(f, &by_name, i) {
+                        check(v, want, &at);
+                    }
+                }
+                let at = || show_term(&b.term);
+                let edge = |to: BlockId, args: &[Value]| {
+                    for (a, p) in args.iter().zip(&f.block(to).params) {
+                        check(*a, f.ty_of(*p), &at);
+                    }
+                };
+                match &b.term {
+                    Term::Jump { to, args } => edge(*to, args),
+                    Term::Brif {
+                        then,
+                        then_args,
+                        els,
+                        els_args,
+                        ..
+                    } => {
+                        edge(*then, then_args);
+                        edge(*els, els_args);
+                    }
+                    Term::Ret { val: Some(v) } => {
+                        check(*v, f.ret.expect("a function returning a value"), &at)
+                    }
+                    Term::Ret { val: None } => {}
+                }
+            }
+        }
+    }
+
+    /// The values `i` reads or defines whose type something other than the
+    /// value itself decides, with that type.
+    fn expected(
+        &self,
+        f: &Func,
+        by_name: &std::collections::HashMap<&str, &Func>,
+        i: &Inst,
+    ) -> Vec<(Value, IrTy)> {
+        let field = |tid: u32, idx: u32| self.types[tid as usize].fields[idx as usize].1;
+        let payload = |tid: u32, tag: u32, idx: usize| {
+            self.types[tid as usize].variants[tag as usize].payload[idx]
+        };
+        match i {
+            Inst::Call { dst, func, args } => {
+                if let Some(g) = by_name.get(func.as_str()) {
+                    let mut out: Vec<_> = args
+                        .iter()
+                        .zip(&g.params)
+                        .map(|(a, p)| (*a, g.ty_of(*p)))
+                        .collect();
+                    if let (Some(d), Some(r)) = (dst, g.ret) {
+                        out.push((*d, r));
+                    }
+                    return out;
+                }
+                // The runtime's collections: a slot holds the element type.
+                let (Some(seq), Some(last)) = (args.first(), args.last()) else {
+                    return Vec::new();
+                };
+                let IrTy::Ref(rt) = f.ty_of(*seq) else {
+                    return Vec::new();
+                };
+                match (func.as_str(), rt) {
+                    (
+                        "rt_index_set" | "rt_index_set_at" | "rt_list_push" | "rt_list_insert"
+                        | "rt_array_put" | "rt_chan_send",
+                        Rt::Array(t) | Rt::List(t) | Rt::Chan(t),
+                    ) => vec![(*last, field(t, 0))],
+                    (
+                        "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_chan_recv",
+                        Rt::Array(t) | Rt::List(t) | Rt::Chan(t),
+                    ) => dst.iter().map(|d| (*d, field(t, 0))).collect(),
+                    ("rt_map_set", Rt::Map(t)) => {
+                        vec![(args[1], field(t, 0)), (args[2], field(t, 1))]
+                    }
+                    ("rt_map_get", Rt::Map(t)) => {
+                        let mut out = vec![(args[1], field(t, 0))];
+                        out.extend(dst.iter().map(|d| (*d, field(t, 1))));
+                        out
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            Inst::Spawn { func, args } => match by_name.get(func.as_str()) {
+                Some(g) => args
+                    .iter()
+                    .zip(&g.params)
+                    .map(|(a, p)| (*a, g.ty_of(*p)))
+                    .collect(),
+                None => Vec::new(),
+            },
+            Inst::LoadField { dst, obj, tid, idx } => {
+                vec![(*obj, IrTy::Ref(Rt::User(*tid))), (*dst, field(*tid, *idx))]
+            }
+            Inst::StoreField { obj, tid, idx, val } => {
+                vec![(*obj, IrTy::Ref(Rt::User(*tid))), (*val, field(*tid, *idx))]
+            }
+            Inst::EnumPack { tid, tag, args, .. } => args
+                .iter()
+                .enumerate()
+                .map(|(k, a)| (*a, payload(*tid, *tag, k)))
+                .collect(),
+            Inst::EnumPayload {
+                dst, tid, tag, idx, ..
+            } => vec![(*dst, payload(*tid, *tag, *idx as usize))],
+            _ => Vec::new(),
         }
     }
 }
@@ -1257,6 +1404,7 @@ fn show_inst(i: &Inst) -> String {
             Some(d) => format!("{d} = call_iface [{slot}]{name}({})", args(a)),
             None => format!("call_iface [{slot}]{name}({})", args(a)),
         },
+        Inst::ToIface { dst, src } => format!("{dst} = iface {src}"),
         Inst::Spawn { func, args: a } => format!("spawn {func}({})", args(a)),
         Inst::RcInc { val } => format!("rc_inc {val}"),
         Inst::RcDec { val } => format!("rc_dec {val}"),

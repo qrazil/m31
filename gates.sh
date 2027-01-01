@@ -111,7 +111,7 @@ run "runtime stays separate TU" bash -c '
     fi
     # The free path must stay in rt.c: rc_dec_last defined there, and
     # neither it nor rc_release given a body (or an inline) in rt.h.
-    if ! grep -qE "^void rc_dec_last\(Obj \*o\) \{" runtime/rt.c; then
+    if ! grep -qE "^void rc_dec_last\(Obj \*o, const TypeInfo \*ty\) \{" runtime/rt.c; then
         echo "rc_dec_last (the release path) must be defined out of line in rt.c"
         exit 1
     fi
@@ -131,8 +131,8 @@ void probe_take(Obj *o);
 void probe(void) {
     rc_inc(&lit.hdr);
     probe_take(&lit.hdr);
-    rc_dec(&lit.hdr);
-    rc_dec(&lit.hdr);
+    rc_dec(&lit.hdr, &rt_str_type);
+    rc_dec(&lit.hdr, &rt_str_type);
 }
 PROBE
     for cc in gcc clang; do

@@ -1,8 +1,11 @@
 //! Instructions: one IR instruction to C, and the jumps between blocks.
 
-use super::types::{boxed_tag, emit_enum_slot_switch_on, from_slot, to_slot};
+use super::types::{
+    boxed_tag, elem_info, emit_enum_slot_switch_on, from_slot, object, release, retain, to_slot,
+    type_info, typed,
+};
 use super::*;
-use crate::middle::ir::BitCount;
+use crate::middle::ir::{BitCount, Rt};
 
 pub(super) fn emit_inst(
     o: &mut String,
@@ -134,7 +137,9 @@ pub(super) fn emit_inst(
                 _ => None,
             };
             if let Some((seq, index, val)) = stored {
-                if f.ty_of(val) == IrTy::Ref {
+                let t = f.ty_of(val);
+                if t.is_managed() {
+                    let val = object(&val.to_string(), t);
                     writeln!(o, "    rt_hw_store_elem({seq}, {index}, {val});").unwrap();
                 }
             }
@@ -144,17 +149,26 @@ pub(super) fn emit_inst(
             // Runtime helpers are already C names; user functions are IR
             // names and need escaping and the prefix.
             let callee = if func.starts_with("rt_") {
-                func.clone()
+                runtime_name(f, func, dst.as_ref(), args)
             } else {
                 c_name(func)
             };
             // The channel runtime is typed in terms of Chan *, and a slot is
             // 64 bits: the compiler knows the element type statically, so a
             // reference rides as its pointer with no tagging.
-            let a: Vec<String> = args
+            let mut a: Vec<String> = args
                 .iter()
                 .enumerate()
                 .map(|(i, v)| match (func.as_str(), i) {
+                    // These are told what the object is: its header does
+                    // not say (runtime/rt.h, struct Obj).
+                    ("rt_check_unique" | "rt_freeze_enter" | "rt_snapshot", 0) => {
+                        typed(types, &v.to_string(), f.ty_of(*v))
+                    }
+                    (
+                        "rt_freeze_leave" | "rt_hw_send" | "rt_hw_receive" | "rt_hw_forever",
+                        0,
+                    ) => object(&v.to_string(), f.ty_of(*v)),
                     ("rt_chan_send", 0) | ("rt_chan_recv", 0) | ("rt_chan_close", 0) => {
                         format!("(Chan *){v}")
                     }
@@ -178,14 +192,36 @@ pub(super) fn emit_inst(
                     | ("rt_map_get", 1)
                     | ("rt_map_has", 1)
                     | ("rt_map_remove", 1)
-                        if matches!(f.ty_of(*v), IrTy::Ref | IrTy::F64) =>
+                        if matches!(f.ty_of(*v), IrTy::Ref(_) | IrTy::F64) =>
                     {
                         to_slot(&v.to_string(), f.ty_of(*v))
                     }
                     _ => v.to_string(),
                 })
                 .collect();
+            // A collection names its elements' type, once for all of them.
+            if let Some(d) = dst {
+                match (func.as_str(), f.ty_of(*d)) {
+                    (
+                        "rt_array_new" | "rt_array_blank" | "rt_list_new" | "rt_list_repeat"
+                        | "rt_chan_new",
+                        t,
+                    ) => a.push(elem_info(types, t)),
+                    ("rt_map_new", IrTy::Ref(Rt::Map(m))) => {
+                        let kv = &types[m as usize].fields;
+                        a.push(type_info(types, kv[0].1));
+                        a.push(type_info(types, kv[1].1));
+                    }
+                    _ => {}
+                }
+            }
             match dst {
+                // A snapshot of an interface value is the same type's object.
+                Some(d) if func == "rt_snapshot" && matches!(f.ty_of(*d), IrTy::Iface(_)) => {
+                    let src = args[0];
+                    writeln!(o, "    {d}.o = {callee}({});", a.join(", ")).unwrap();
+                    writeln!(o, "    {d}.vt = {src}.vt;").unwrap();
+                }
                 Some(d)
                     if matches!(
                         func.as_str(),
@@ -195,7 +231,7 @@ pub(super) fn emit_inst(
                             | "rt_list_pop"
                             | "rt_list_remove_at"
                             | "rt_map_get"
-                    ) && matches!(f.ty_of(*d), IrTy::Ref | IrTy::F64) =>
+                    ) && matches!(f.ty_of(*d), IrTy::Ref(_) | IrTy::F64) =>
                 {
                     let call = format!("{callee}({})", a.join(", "));
                     writeln!(o, "    {d} = {};", from_slot(&call, f.ty_of(*d))).unwrap()
@@ -288,7 +324,9 @@ pub(super) fn emit_inst(
             }
             // Heap watch: each reference the new enum holds.
             for (k, a) in args.iter().enumerate() {
-                if f.ty_of(*a) == IrTy::Ref {
+                let t = f.ty_of(*a);
+                if t.is_managed() {
+                    let a = object(&a.to_string(), t);
                     writeln!(
                         o,
                         "    rt_hw_store_fresh({dst}, {a}, offsetof(T{tid}, u.v{tag}.p{k}));"
@@ -348,7 +386,7 @@ pub(super) fn emit_inst(
                 // and copying the whole of it copies that.
                 writeln!(o, "    ((T{tid} *){dst})->u = ((T{tid} *){src})->u;").unwrap();
             }
-            emit_enum_slot_switch_on(o, t, dst, *tid, "rc_inc({p});");
+            emit_enum_slot_switch_on(o, t, dst, *tid, |p, _, ty| format!("{};", retain(p, ty)));
             // Heap watch: the clone holds what the original did.
             writeln!(o, "    rt_hw_fresh({dst});").unwrap();
         }
@@ -361,7 +399,11 @@ pub(super) fn emit_inst(
                 "    rt_hw_unstore({obj}, offsetof(T{tid}, u.v{tag}.p{idx}));"
             )
             .unwrap();
-            writeln!(o, "    ((T{tid} *){obj})->u.v{tag}.p{idx} = NULL;").unwrap();
+            let slot = object(
+                &format!("((T{tid} *){obj})->u.v{tag}.p{idx}"),
+                types[*tid as usize].variants[*tag as usize].payload[*idx as usize],
+            );
+            writeln!(o, "    {slot} = NULL;").unwrap();
         }
         Inst::LoadField { dst, obj, tid, idx } => {
             let name = c_ident(&types[*tid as usize].fields[*idx as usize].0);
@@ -373,7 +415,8 @@ pub(super) fn emit_inst(
             // Heap watch's store hook (rt.h, rt_hw_store): a reference
             // field's holder, value and slot, for trace and epoch close --
             // trace's alone into an object just made (emit_func).
-            if *fty == IrTy::Ref {
+            if fty.is_managed() {
+                let val = object(&val.to_string(), *fty);
                 let hook = if hw.into_fresh {
                     "rt_hw_store_fresh"
                 } else {
@@ -382,6 +425,14 @@ pub(super) fn emit_inst(
                 writeln!(o, "    {hook}({obj}, {val}, offsetof(T{tid}, f_{name}));").unwrap();
             }
             writeln!(o, "    ((T{tid} *){obj})->f_{name} = {val};").unwrap();
+        }
+        // The method table of the source's type beside the object.
+        Inst::ToIface { dst, src } => {
+            let IrTy::Ref(Rt::User(tid)) = f.ty_of(*src) else {
+                unreachable!("only a declared type has methods");
+            };
+            writeln!(o, "    {dst}.o = {src};").unwrap();
+            writeln!(o, "    {dst}.vt = &vt_T{tid}.h;").unwrap();
         }
         Inst::CallIface {
             dst,
@@ -397,11 +448,16 @@ pub(super) fn emit_inst(
                 Some(t) => t.c_name(),
                 None => "void".to_string(),
             };
-            let ptypes: Vec<String> = args.iter().map(|a| f.ty_of(*a).c_name()).collect();
-            let a: Vec<String> = args.iter().map(|v| v.to_string()).collect();
-            let recv = &a[0];
+            // The method itself takes the object, as `this` does.
+            let mut ptypes: Vec<String> = args.iter().map(|a| f.ty_of(*a).c_name()).collect();
+            ptypes[0] = "Obj *".to_string();
+            let mut a: Vec<String> = args.iter().map(|v| v.to_string()).collect();
+            let recv = std::mem::replace(&mut a[0], format!("{}.o", args[0]));
             let cast = format!("({rty} (*)({}))", ptypes.join(", "));
-            let call = format!("({cast}{recv}->ty->vtable[{slot}])({})", a.join(", "));
+            let call = format!(
+                "({cast}((const ProgVt *){recv}.vt)->fn[{slot}])({})",
+                a.join(", ")
+            );
             match dst {
                 Some(d) => writeln!(o, "    {d} = {call}; /* .{name} */").unwrap(),
                 None => writeln!(o, "    {call}; /* .{name} */").unwrap(),
@@ -427,16 +483,55 @@ pub(super) fn emit_inst(
         // (`emit_value_enums`, docs/value-enums.md §7).
         Inst::RcInc { val } => match f.ty_of(*val) {
             IrTy::Val(t) => writeln!(o, "    rcv_inc_T{t}({val});").unwrap(),
-            _ => writeln!(o, "    rc_inc({val});").unwrap(),
+            t => writeln!(o, "    {};", retain(&val.to_string(), t)).unwrap(),
         },
         Inst::RcDec { val } => match f.ty_of(*val) {
             IrTy::Val(t) => writeln!(o, "    rcv_dec_T{t}({val});").unwrap(),
-            _ => writeln!(o, "    rc_dec({val});").unwrap(),
+            t => writeln!(o, "    {};", release(types, &val.to_string(), t)).unwrap(),
         },
         // Read by emit_func, which passes the line on as `loc`.
         Inst::Site { .. } => {}
     }
     let _ = f;
+}
+
+/// The runtime function behind the IR's name for an operation. The IR says
+/// `rt_index_get` of any sequence; the runtime has one for an Array and one
+/// for a List, and, for elements that are interface values, one of each that
+/// moves two slots, whose name ends in 2 (runtime/rt.h, Arr).
+fn runtime_name(
+    f: &crate::middle::ir::Func,
+    func: &str,
+    dst: Option<&Value>,
+    args: &[Value],
+) -> String {
+    let pair = |v: &Value| matches!(f.ty_of(*v), IrTy::Iface(_));
+    let two = match func {
+        "rt_index_get" | "rt_index_get_at" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get"
+        | "rt_chan_recv" => dst.is_some_and(pair),
+        "rt_index_set" | "rt_index_set_at" | "rt_list_push" | "rt_list_insert"
+        | "rt_list_repeat" | "rt_array_new" | "rt_array_put" | "rt_map_set" | "rt_chan_send" => {
+            args.last().is_some_and(pair)
+        }
+        _ => false,
+    };
+    let kind = || match f.ty_of(args[0]) {
+        IrTy::Ref(Rt::List(_)) => "lst",
+        IrTy::Ref(Rt::Array(_)) => "arr",
+        t => unreachable!("{func} of a {t:?}"),
+    };
+    let name = match func {
+        "rt_index_get" => format!("rt_{}_get", kind()),
+        "rt_index_set" => format!("rt_{}_set", kind()),
+        "rt_len_of" => format!("rt_{}_len", kind()),
+        "rt_seq_data_addr" => format!("rt_{}_data_addr", kind()),
+        _ => func.to_string(),
+    };
+    if two {
+        name + "2"
+    } else {
+        name
+    }
 }
 
 /// Emit a jump, moving block arguments into the target's parameters.

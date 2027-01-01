@@ -34,8 +34,8 @@ static int layout(void) {
     CHECK(lit.hdr.tag == 7);
     CHECK(!rt_is_mutable(&lit.hdr));
     rc_inc(&lit.hdr);
-    rc_dec(&lit.hdr);
-    rc_dec(&lit.hdr);
+    rc_dec(&lit.hdr, &rt_str_type);
+    rc_dec(&lit.hdr, &rt_str_type);
     CHECK(lit.hdr.rc == 0);
 
     /* Counting leaves the other parts alone. */
@@ -45,9 +45,9 @@ static int layout(void) {
     s->spare = 0xFFFF;
     for (int i = 0; i < 1000; i++) rc_inc(s);
     CHECK(s->rc == 1001 && s->flags == 0 && s->tag == 0xFF && s->spare == 0xFFFF);
-    for (int i = 0; i < 1000; i++) rc_dec(s);
+    for (int i = 0; i < 1000; i++) rc_dec(s, &rt_str_type);
     CHECK(s->rc == 1);
-    rc_dec(s);
+    rc_dec(s, &rt_str_type);
     return 0;
 }
 

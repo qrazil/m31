@@ -159,11 +159,15 @@
 /* The TypeInfo emitted code allocates a user type with: the site's own
  * record, which differs from the type's only in its `site` and `loc`. */
 #define RT_HW_TI(site, type) (&(site))
+/* The one a copy of `o` is allocated with: the original's site. */
+#define RT_HW_COPY_TI(o, type) (rt_hw_ty(o))
 #else
 #define RT_HW_TI(site, type) (&(type))
+#define RT_HW_COPY_TI(o, type) (&(type))
 #endif
 
 typedef struct Obj Obj;
+typedef struct TypeInfo TypeInfo;
 
 /* Called when a refcount reaches zero, BEFORE the block is freed, to release
  * whatever references the object holds. NULL means "holds none, just free" --
@@ -177,21 +181,42 @@ typedef void (*DropFn)(Obj *);
  * A separate function from DropFn because the two differ: drop releases and
  * is allowed to free, walk only reports. NULL means the type holds no
  * references -- a string, or a struct of ints. Emitted code generates one per
- * user type that has reference-typed fields. */
-typedef void (*VisitFn)(void *ctx, Obj *child);
+ * user type that has reference-typed fields.
+ *
+ * An object does not say what it is (struct Obj below), so whoever reports a
+ * reference says it: `ty` is the child's own type, and for an interface
+ * value that of the object in it. */
+typedef void (*VisitFn)(void *ctx, Obj *child, const TypeInfo *ty);
 typedef void (*WalkFn)(Obj *o, VisitFn visit, void *ctx);
 
 /* A vtable slot. Every entry is cast to its real signature at the call site,
  * which the compiler knows statically; only the indirection is dynamic. */
 typedef void (*AnyFn)(void);
 
-/* Per-type metadata, emitted once per concrete type.
+/* An interface value: an object, and the method table of its type. The table
+ * is the only thing that says what the object is, so it goes wherever the
+ * value goes: a field, a list's slot, a channel. Emitted code makes the pair
+ * where a concrete type is given for an interface.
  *
- * `vtable` is a POINTER rather than an inline array so that TypeInfo has a
- * fixed size here even though the slot count is decided per program. Slot
- * numbers are assigned by the compiler: one per distinct interface method
- * name in the program, NULL where a type does not have it.
- */
+ * A program's own tables begin with an RtVt and continue with its slots, one
+ * per distinct interface method name in the program, NULL where the type has
+ * no such method (src/back/emit_c/types.rs). The runtime reads only `ty`. */
+typedef struct {
+    const TypeInfo *ty;
+} RtVt;
+
+typedef struct {
+    Obj        *o;     /* never NULL in a value the program can see */
+    const RtVt *vt;
+} RtIface;
+
+/* An object and its type, where the runtime keeps a list of objects. */
+typedef struct {
+    Obj            *o;
+    const TypeInfo *ty;
+} RtTyped;
+
+/* Per-type metadata, emitted once per concrete type. */
 /* Deep-copy one object for a `const` snapshot (rt_snapshot): allocate the
  * copy, register it with rt_copy_register BEFORE copying any child -- which
  * is what lets a cycle close back onto the copy instead of recursing
@@ -204,10 +229,10 @@ typedef Obj *(*CopyFn)(Obj *o, void *ctx);
  * reserved name the way `drop` above already is.
  *
  * `sort` needs an ordering and a Map keyed on a user type needs a hash and
- * an equality, and in all three cases the runtime is holding the object: it
- * has the header, so it has the TypeInfo, so a pointer stored here is
- * everything it is missing. They live in the TypeInfo rather than at fixed
- * indices at the head of the vtable (the shape docs/closures-decision.md
+ * an equality, and in all three cases the runtime is holding the collection,
+ * which names its elements' TypeInfo, so a pointer stored here is everything
+ * it is missing. They live in the TypeInfo rather than at fixed indices at
+ * the head of the vtable (the shape docs/closures-decision.md
  * sketched) for two reasons: a field has a real prototype, so the C compiler
  * checks the signature at every call instead of a hard-coded slot number
  * having to agree between src/middle/lower.rs and this file; and a program with no
@@ -231,9 +256,8 @@ typedef struct {
     int32_t     tag;
 } RtField;
 
-typedef struct TypeInfo {
+struct TypeInfo {
     DropFn       drop;
-    const AnyFn *vtable;
     WalkFn       walk;
     CopyFn       copy;
     /* The type's name as the program spells it, if the type declares a
@@ -250,9 +274,9 @@ typedef struct TypeInfo {
     /* Heap watch (docs/heap-watch-design.md, "The ledger"); read only in a
      * heap watch build, and static data otherwise. In that build every
      * allocation site of a user type has a TypeInfo of its own: a copy of
-     * the type's, with the same functions and vtable, plus where it was
-     * made -- so an object of a user type may have a `ty` that is not its
-     * type's own record. Nothing compares a user type's record by address
+     * the type's, with the same functions, plus where it was
+     * made -- so an object of a user type may have a record (rt_hw_ty) that is not
+     * its type's own. Nothing compares a user type's record by address
      * (the runtime's own types, which it does compare, are never copied).
      * `canon` points at the type's own record; a canonical record points at
      * itself.
@@ -270,26 +294,50 @@ typedef struct TypeInfo {
     const char  *name;
     const RtField *fields;
     uint32_t     nfields;
-} TypeInfo;
+};
 
 /* Every heap object starts with this: the header word described at
- * RC_OVERFLOW above, and a pointer to the type. */
+ * RC_OVERFLOW above, and nothing else. It does not say what the object is.
+ * Whoever holds a reference knows: the compiler by the static type, a
+ * collection by its element's TypeInfo (`elem` in Arr and Lst, `key_ty` and
+ * `val_ty` in Map), an interface value by its method table. So every
+ * function that may release, walk or copy an object takes its type as well.
+ *
+ * A heap watch build keeps the type in `hw`, and one that is also built with
+ * -DRC_DEBUG checks it against the type each release was given
+ * (RT_CHECK_TY). */
 struct Obj {
-    uint32_t        rc;
-    uint8_t         flags;
-    uint8_t         tag;
-    uint16_t        spare;
-    const TypeInfo *ty;
+    uint32_t rc;
+    uint8_t  flags;
+    uint8_t  tag;      /* an enum's variant; RT_TAG_LIST on a List */
+    uint16_t spare;
 #if RT_HEAPWATCH
-    uint64_t        hw;
+    uint64_t hw;
 #endif
 };
 
 /* The header of a static object, as an initialiser. */
 #if RT_HEAPWATCH
-#define RT_STATIC_HDR(tag, ti) { 0, RC_F_IMMORTAL | RC_F_FROZEN, (tag), 0, (ti), (uint64_t)(uintptr_t)(ti) }
+#define RT_STATIC_HDR(tag, ti) { 0, RC_F_IMMORTAL | RC_F_FROZEN, (tag), 0, (uint64_t)(uintptr_t)(ti) }
+
+/* The type record an object was allocated with. */
+static inline const TypeInfo *rt_hw_ty(const Obj *o) {
+    return (const TypeInfo *)(uintptr_t)(o->hw & RT_HW_TY_MASK);
+}
 #else
-#define RT_STATIC_HDR(tag, ti) { 0, RC_F_IMMORTAL | RC_F_FROZEN, (tag), 0, (ti) }
+#define RT_STATIC_HDR(tag, ti) { 0, RC_F_IMMORTAL | RC_F_FROZEN, (tag), 0 }
+#endif
+
+/* `o` really is a `type`: the check that emitted code and the runtime pass
+ * the right record around, in a build that has both of them to compare. */
+#if RT_HEAPWATCH && defined(RC_DEBUG)
+__attribute__((cold)) _Noreturn void rt_ty_trap(const TypeInfo *is, const TypeInfo *said);
+#define RT_CHECK_TY(o, type)                                                        \
+    do {                                                                            \
+        if (rt_hw_ty(o)->canon != (type)->canon) rt_ty_trap(rt_hw_ty(o), (type));   \
+    } while (0)
+#else
+#define RT_CHECK_TY(o, type) ((void)0)
 #endif
 
 /* A destructor body runs at a count of 1 and must leave it there; the
@@ -344,24 +392,25 @@ typedef struct {
  * no decrement goes below zero.
  *
  * A channel is the one immortal object with a real count: its header says
- * RC_F_IMMORTAL and its count is a separate atomic field of the Chan, so the
- * uncounted branch checks the type and calls rt_chan_retain/rt_chan_release
- * (rt.c, out of line: the last release frees). They are cold: every inlined
- * rc_inc/rc_dec carries a call to one, and without the mark gcc kept those
- * calls in the hot code and sha1 measured 1-8% slower
- * (bench/json/results/jf1.md, "Fix round").
+ * RC_F_IMMORTAL and its count is a separate atomic field of the Chan. These
+ * two leave it alone; whoever counts a channel calls rt_chan_retain and
+ * rt_chan_release instead (rt.c, out of line: the last release frees).
+ * Emitted code knows by the static type, the runtime by a collection's
+ * element type.
+ *
+ * rc_dec is given the type of the object, for the release that may follow.
  *
  * -DRT_COUNT_OPS counts every call, the immortal early return included
  * (runtime/rc_debug.h), through one out-of-line call: the counters live in
  * rt.c, and the counted build is never timed. */
 extern const TypeInfo rt_chan_type;
-__attribute__((cold)) void rt_chan_retain(Obj *o);
-__attribute__((cold)) void rt_chan_release(Obj *o);
+void rt_chan_retain(Obj *o);
+void rt_chan_release(Obj *o);
 /* At most one reference is left: check, decrement, release at zero (rt.c,
  * the -DRC_DEBUG path). */
-void rc_dec_last(Obj *o);
+void rc_dec_last(Obj *o, const TypeInfo *ty);
 /* The count of `o` has just reached zero: release it (rt.c). */
-void rc_release_last(Obj *o);
+void rc_release_last(Obj *o, const TypeInfo *ty);
 #ifdef RT_COUNT_OPS
 void rt_count_rc(bool dec);
 #define RT_COUNT_RC(dec) rt_count_rc(dec)
@@ -374,27 +423,22 @@ __attribute__((cold)) _Noreturn void rt_count_overflow(void);
 
 static inline void rc_inc(Obj *o) {
     RT_COUNT_RC(false);
-    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
-        if (__builtin_expect(o->ty == &rt_chan_type, 0)) rt_chan_retain(o);
-        return;
-    }
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) return;
     if (__builtin_expect((++o->rc & RC_OVERFLOW) != 0, 0)) rt_count_overflow();
 }
 
-static inline void rc_dec(Obj *o) {
+static inline void rc_dec(Obj *o, const TypeInfo *ty) {
     RT_COUNT_RC(true);
-    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
-        if (__builtin_expect(o->ty == &rt_chan_type, 0)) rt_chan_release(o);
-        return;
-    }
+    RT_CHECK_TY(o, ty);
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) return;
 #ifdef RC_DEBUG
     if (o->rc > 1) {
         o->rc--;
         return;
     }
-    rc_dec_last(o);
+    rc_dec_last(o, ty);
 #else
-    if (__builtin_expect(--o->rc == 0, 0)) rc_release_last(o);
+    if (__builtin_expect(--o->rc == 0, 0)) rc_release_last(o, ty);
 #endif
 }
 
@@ -403,7 +447,7 @@ static inline void rc_dec(Obj *o) {
  * declares one beside the destructor call and passes it to the two functions
  * below; no field of it means anything outside rt.c. */
 typedef struct {
-    Obj  **q;
+    RtTyped *q;
     size_t cap;
     size_t head;
     size_t tail;
@@ -428,12 +472,12 @@ void rt_drop_leave(RcDrain *save);
  * Parts frozen for good, and every str, are shared rather than copied: they
  * cannot change. A part a `const` block froze (RC_F_HELD) is copied like a
  * mutable one, because it thaws when the block ends. */
-Obj *rt_snapshot(Obj *o);
+Obj *rt_snapshot(Obj *o, const TypeInfo *ty);
 
 /* For emitted CopyFns only -- see CopyFn above. rt_copy_child returns a +1
  * on the child's copy (or on the child itself, where it is shared). */
 void rt_copy_register(void *ctx, Obj *old, Obj *copy);
-Obj *rt_copy_child(void *ctx, Obj *child);
+Obj *rt_copy_child(void *ctx, Obj *child, const TypeInfo *ty);
 
 /* Cold as well as _Noreturn: without it gcc counted the call against the
  * size of every function that stores a field, and stopped inlining small
@@ -495,7 +539,7 @@ RT_ACCESSOR bool rt_is_mutable(Obj *o) {
  * The list holds no reference: every object in it is reachable from `o`
  * through objects the block froze, so none of them can be dropped before the
  * block ends, and `o` is held by the local or parameter the block names. */
-int64_t rt_freeze_enter(Obj *o);
+int64_t rt_freeze_enter(Obj *o, const TypeInfo *ty);
 void rt_freeze_leave(Obj *o, int64_t took);
 
 /* Allocate `size` bytes of object, refcount 1, with the given drop function
@@ -849,41 +893,62 @@ static inline double rt_i2f(int64_t n) {
  * statically, so an int rides in the slot and a reference rides as its
  * pointer -- no tagging, exactly as for channels.
  *
- * Whether the elements are references is baked into the TypeInfo at
- * construction, because only the drop function needs to know.
+ * `elem` is the elements' TypeInfo, once for all of them: NULL when they are
+ * values, and &rt_iface_type when they are interface values, each of which
+ * has a type of its own. Only what releases, walks or copies elements reads
+ * it.
+ *
+ * An interface value is two words (RtIface), so a collection of them keeps
+ * two slots for each, the object and then its table. `len` and `cap` count
+ * elements, not slots. Such a collection is reached through the functions
+ * whose names end in 2; everything that only moves elements about takes
+ * either kind.
+ *
+ * The compiler knows an Array from a List, and calls rt_arr_* or rt_lst_*.
+ * What serves both, out of line, tells them apart by RT_TAG_LIST in the
+ * header's tag byte.
  */
+#define RT_TAG_LIST 1
+
 typedef struct {
-    Obj     hdr;
-    int64_t len;
-    int64_t data[];   /* inline: one allocation for header and elements */
+    Obj             hdr;
+    const TypeInfo *elem;
+    int64_t         len;
+    int64_t         data[];   /* inline: one allocation for header and elements */
 } Arr;
 
 typedef struct {
     Obj      hdr;
+    const TypeInfo *elem;
     int64_t  len;
     int64_t  cap;
     int64_t *data;    /* separate buffer, so it can grow */
 } Lst;
 
 /* An Array's and a List's two TypeInfos each -- elements that are values,
- * elements that are references. Exported only because a module constant is emitted as
- * static data and has to carry the same TypeInfo the runtime would have
- * given it: the runtime tells a list from an array, and a reference from a
- * value, by which of these the header points at. */
+ * elements that are references: what emitted code passes for a value of such
+ * a type. A collection of values has no `walk`, so a thread crossing or a
+ * snapshot knows it for a leaf. */
 extern const TypeInfo rt_arr_val_type;
 extern const TypeInfo rt_arr_ref_type;
 extern const TypeInfo rt_lst_val_type;
 extern const TypeInfo rt_lst_ref_type;
+/* Never an object's type: the `elem` of a collection of interface values. */
+extern const TypeInfo rt_iface_type;
 
 /* `fill` is the initial value of every element. There is no null in the
  * language, so an array cannot start with empty slots: the caller must say
  * what an unset element is. For references the fill is retained once per
  * element. */
-Obj *rt_array_new(int64_t len, int64_t fill, bool elems_are_refs);
-Obj *rt_list_new(bool elems_are_refs);
-Obj *rt_list_repeat(int64_t n, int64_t fill, bool elems_are_refs);
-Obj *rt_array_blank(int64_t len, bool elems_are_refs);
+Obj *rt_array_new(int64_t len, int64_t fill, const TypeInfo *elem);
+Obj *rt_list_new(const TypeInfo *elem);
+Obj *rt_list_repeat(int64_t n, int64_t fill, const TypeInfo *elem);
+Obj *rt_array_blank(int64_t len, const TypeInfo *elem);
 void rt_array_put(Obj *o, int64_t i, int64_t v);
+/* The same for interface values. */
+Obj *rt_array_new2(int64_t len, RtIface fill, const TypeInfo *elem);
+Obj *rt_list_repeat2(int64_t n, RtIface fill, const TypeInfo *elem);
+void rt_array_put2(Obj *o, int64_t i, RtIface v);
 
 /* Forward declaration: the full comment is with the checked arithmetic
  * further down, which traps the same way. Needed here, attribute and all,
@@ -906,45 +971,60 @@ __attribute__((cold)) _Noreturn void rt_trap(const char *msg);
  * nothing traps -- the only one that runs in a tight loop -- is a handful of
  * straight-line instructions with no call in it.
  *
- * Array and List share a layout up to `len` (see the comment above), so one
- * pair of accessors serves both; the compiler that emits the call already
- * knows which it has, but the runtime does not need to -- it only needs to
- * find the elements. */
-RT_ACCESSOR int64_t rt_len_of(Obj *o) {
-    bool is_list = o->ty == &rt_lst_val_type || o->ty == &rt_lst_ref_type;
-    return is_list ? ((Lst *)o)->len : ((Arr *)o)->len;
+ * One set for an Array and one for a List: the compiler knows which it has,
+ * so nothing is tested at run time.
+ *
+ * The data pointer is read `restrict`: an element is never stored anywhere
+ * the header's own fields live, so a write through this pointer is never the
+ * write that changes `len`. True, and worth saying, but NOT enough on its
+ * own to make gcc/clang hoist the length and this pointer across a loop that
+ * also stores into the same object: measured present at both -O2 and -O3
+ * (which adds loop unswitching), gcc and clang, with `restrict` in place,
+ * reduced to a header-plus-inline-array C repro with no runtime involved at
+ * all. `int64_t` is `int64_t`, and that is apparently enough doubt for the
+ * alias oracle even when the regions provably do not overlap.
+ * src/middle/hoist.rs is what actually hoists these two across such a loop,
+ * in the IR, where the object's SSA identity makes the invariance exact
+ * rather than inferred -- see its file comment for the measurement (~13%, on
+ * top of inlining this accessor in the first place). */
+#define RT_SEQ_ACCESSORS(kind, Seq)                                              \
+    RT_ACCESSOR int64_t rt_##kind##_len(Obj *o) { return ((Seq *)o)->len; }      \
+    RT_ACCESSOR int64_t rt_##kind##_data_addr(Obj *o) {                          \
+        return (int64_t)(intptr_t)((Seq *)o)->data;                              \
+    }                                                                            \
+    RT_ACCESSOR int64_t rt_##kind##_get(Obj *o, int64_t i) {                     \
+        if (i < 0 || i >= ((Seq *)o)->len) rt_trap("index out of range");        \
+        int64_t *restrict data = ((Seq *)o)->data;                               \
+        return data[i];                                                          \
+    }                                                                            \
+    RT_ACCESSOR void rt_##kind##_set(Obj *o, int64_t i, int64_t v) {             \
+        rt_check_mutable(o);                                                     \
+        if (i < 0 || i >= ((Seq *)o)->len) rt_trap("index out of range");        \
+        int64_t *restrict data = ((Seq *)o)->data;                               \
+        data[i] = v;                                                             \
+    }                                                                            \
+    RT_ACCESSOR RtIface rt_##kind##_get2(Obj *o, int64_t i) {                    \
+        if (i < 0 || i >= ((Seq *)o)->len) rt_trap("index out of range");        \
+        return rt_pair_get(((Seq *)o)->data + 2 * i);                            \
+    }                                                                            \
+    RT_ACCESSOR void rt_##kind##_set2(Obj *o, int64_t i, RtIface v) {            \
+        rt_check_mutable(o);                                                     \
+        if (i < 0 || i >= ((Seq *)o)->len) rt_trap("index out of range");        \
+        rt_pair_set(((Seq *)o)->data + 2 * i, v);                                \
+    }
+
+/* An interface value in two slots. */
+RT_ACCESSOR RtIface rt_pair_get(const int64_t *p) {
+    return (RtIface){ (Obj *)(intptr_t)p[0], (const RtVt *)(intptr_t)p[1] };
 }
 
-RT_ACCESSOR int64_t rt_index_get(Obj *o, int64_t i) {
-    bool is_list = o->ty == &rt_lst_val_type || o->ty == &rt_lst_ref_type;
-    int64_t n = is_list ? ((Lst *)o)->len : ((Arr *)o)->len;
-    if (i < 0 || i >= n) rt_trap("index out of range");
-    /* `restrict`: an element is never stored anywhere the header's own
-     * fields live, so a write through this pointer is never the write that
-     * changes `len` or `ty`. True, and worth saying, but NOT enough on its
-     * own to make gcc/clang hoist `n` and this pointer across a loop that
-     * also calls rt_index_set on the same object: measured present at both
-     * -O2 and -O3 (which adds loop unswitching), gcc and clang, with
-     * `restrict` in place, reduced to a header-plus-inline-array C
-     * repro with no runtime involved at all. `int64_t` is `int64_t`, and
-     * that is apparently enough doubt for the alias oracle even when the
-     * regions provably do not overlap. src/middle/hoist.rs is what actually
-     * hoists these two across such a loop, in the IR, where the object's
-     * SSA identity makes the invariance exact rather than inferred -- see
-     * its file comment for the measurement (~13%, on top of inlining this
-     * accessor in the first place). */
-    int64_t *restrict data = is_list ? ((Lst *)o)->data : ((Arr *)o)->data;
-    return data[i];
+RT_ACCESSOR void rt_pair_set(int64_t *p, RtIface v) {
+    p[0] = (int64_t)(intptr_t)v.o;
+    p[1] = (int64_t)(intptr_t)v.vt;
 }
 
-RT_ACCESSOR void rt_index_set(Obj *o, int64_t i, int64_t v) {
-    rt_check_mutable(o);
-    bool is_list = o->ty == &rt_lst_val_type || o->ty == &rt_lst_ref_type;
-    int64_t n = is_list ? ((Lst *)o)->len : ((Arr *)o)->len;
-    if (i < 0 || i >= n) rt_trap("index out of range");
-    int64_t *restrict data = is_list ? ((Lst *)o)->data : ((Arr *)o)->data;
-    data[i] = v;
-}
+RT_SEQ_ACCESSORS(arr, Arr)
+RT_SEQ_ACCESSORS(lst, Lst)
 
 /* The other half of "hoist the metadata" (src/middle/hoist.rs): a fixed pointer and
  * length, read ONCE outside a loop the pass proved safe, rather than
@@ -958,12 +1038,6 @@ RT_ACCESSOR void rt_index_set(Obj *o, int64_t i, int64_t v) {
  * this pass hoists (a `const` block can freeze the object partway through
  * the loop, docs/const-decision.md's check-hoisting barrier), so it stays a
  * per-store check exactly as it is in rt_index_set. */
-RT_ACCESSOR int64_t rt_seq_data_addr(Obj *o) {
-    bool is_list = o->ty == &rt_lst_val_type || o->ty == &rt_lst_ref_type;
-    int64_t *data = is_list ? ((Lst *)o)->data : ((Arr *)o)->data;
-    return (int64_t)(intptr_t)data;
-}
-
 RT_ACCESSOR int64_t rt_index_get_at(int64_t ptr, int64_t len, int64_t i) {
     if (i < 0 || i >= len) rt_trap("index out of range");
     return ((int64_t *)(intptr_t)ptr)[i];
@@ -975,6 +1049,18 @@ RT_ACCESSOR void rt_index_set_at(Obj *o, int64_t ptr, int64_t len, int64_t i, in
     ((int64_t *)(intptr_t)ptr)[i] = v;
 }
 
+RT_ACCESSOR RtIface rt_index_get_at2(int64_t ptr, int64_t len, int64_t i) {
+    if (i < 0 || i >= len) rt_trap("index out of range");
+    return rt_pair_get((int64_t *)(intptr_t)ptr + 2 * i);
+}
+
+RT_ACCESSOR void rt_index_set_at2(Obj *o, int64_t ptr, int64_t len, int64_t i, RtIface v) {
+    rt_check_mutable(o);
+    if (i < 0 || i >= len) rt_trap("index out of range");
+    rt_pair_set((int64_t *)(intptr_t)ptr + 2 * i, v);
+}
+
+void    rt_list_push2(Obj *o, RtIface v);
 void    rt_list_push(Obj *o, int64_t v);
 Obj    *rt_seq_clone(Obj *o);         /* shallow copy of an array or list */
 Obj    *rt_seq_slice(Obj *o, int64_t from, int64_t to);  /* the same, of a range */
@@ -1049,7 +1135,7 @@ RT_ACCESSOR void rt_bytes_set(Obj *o, int64_t i, int64_t v) {
 }
 
 /* The `bytes` half of src/middle/hoist.rs's "hoist the metadata" -- see
- * rt_seq_data_addr/rt_index_get_at/rt_index_set_at above, same idea, one
+ * rt_arr_data_addr/rt_index_get_at/rt_index_set_at above, same idea, one
  * octet at a time instead of one word. */
 RT_ACCESSOR int64_t rt_bytes_data_addr(Obj *o) {
     return (int64_t)(intptr_t)((Bytes *)o)->data;
@@ -1138,10 +1224,14 @@ Obj    *rt_str_to_bytes(Obj *s);
  * through a check. `has` is there for the check. */
 enum { SLOT_EMPTY = 0, SLOT_FULL = 1, SLOT_DEAD = 2 };
 
+/* `vt` is the method table of a value that is an interface value, and 0
+ * otherwise. It shares the word with `state`: a table is static data of the
+ * program, whose address has no bits above 55 on any target. */
 typedef struct {
-    int64_t k;
-    int64_t v;
-    uint8_t state;
+    int64_t  k;
+    int64_t  v;
+    uint64_t state : 8;
+    uint64_t vt : 56;
 } MapSlot;
 
 /* What a key is, which decides how it is hashed and compared. Three cases
@@ -1162,17 +1252,19 @@ typedef struct {
     int64_t  cap;
     int64_t  len;      /* live entries */
     int64_t  used;     /* live + tombstones, for the load factor */
+    const TypeInfo *key_ty;  /* NULL: keys that are values */
+    const TypeInfo *val_ty;  /* NULL: values that are; &rt_iface_type: see Arr */
     uint8_t  key;      /* a MapKey */
-    bool     key_is_ref;
-    bool     val_is_ref;
 } Map;
 
 extern const TypeInfo rt_map_type;
 
-Obj    *rt_map_new(int64_t key, bool key_is_ref, bool val_is_ref);
+Obj    *rt_map_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
 Obj    *rt_map_clone(Obj *o);         /* shallow, like rt_seq_clone */
 void    rt_map_set(Obj *o, int64_t k, int64_t v);
+void    rt_map_set2(Obj *o, int64_t k, RtIface v);
 int64_t rt_map_get(Obj *o, int64_t k);
+RtIface rt_map_get2(Obj *o, int64_t k);
 bool    rt_map_has(Obj *o, int64_t k);
 void    rt_map_remove(Obj *o, int64_t k);
 int64_t rt_map_len(Obj *o);
@@ -1182,7 +1274,10 @@ void    rt_map_clear(Obj *o);
 int64_t rt_list_pop(Obj *o);
 void    rt_list_insert(Obj *o, int64_t i, int64_t v);
 int64_t rt_list_remove_at(Obj *o, int64_t i);
-void    rt_list_clear(Obj *o, bool elems_are_refs);
+RtIface rt_list_pop2(Obj *o);
+void    rt_list_insert2(Obj *o, int64_t i, RtIface v);
+RtIface rt_list_remove_at2(Obj *o, int64_t i);
+void    rt_list_clear(Obj *o);
 void    rt_seq_reverse(Obj *o);
 void    rt_sort_int(Obj *o);
 void    rt_sort_str(Obj *o);
@@ -1215,13 +1310,15 @@ int64_t rt_seq_index_of(Obj *o, int64_t v, int kind);
  * The channel itself is shared, and is the one object with an ATOMIC count:
  * its header says RC_F_IMMORTAL and the count lives in the Chan (rt.c,
  * rt_chan_new). It is freed with its last reference, and releases what is
- * still queued in it when it is -- `holds_refs` says whether a slot is an
- * object. */
+ * still queued in it when it is -- `elem` is the values' TypeInfo, as in an
+ * Arr, and a channel of interface values keeps two slots for each. */
 typedef struct Chan Chan;
 
-Chan *rt_chan_new(int64_t capacity, bool holds_refs);
+Chan *rt_chan_new(int64_t capacity, const TypeInfo *elem);
 void  rt_chan_send(Chan *c, int64_t slot);
 int64_t rt_chan_recv(Chan *c);
+void  rt_chan_send2(Chan *c, RtIface v);
+RtIface rt_chan_recv2(Chan *c);
 void  rt_chan_close(Chan *c);
 void  rt_chan_drop(Chan *c);
 
@@ -1260,7 +1357,7 @@ __attribute__((cold)) _Noreturn void rt_trap(const char *msg);
  * moved-not-shared design exists to prevent. The compiler refuses the cases
  * it can see; this catches the ones it cannot, such as a local that was
  * aliased earlier. Immortal objects pass: nothing ever counts them. */
-void rt_check_unique(Obj *o);
+void rt_check_unique(Obj *o, const TypeInfo *ty);
 
 /* ---- green threads, Phase 1: the compiler-emitted stack probe ----------
  *
@@ -1563,11 +1660,6 @@ static inline int64_t rt_unsigned_mul_high(int64_t a, int64_t b) {
  * and in any other build, the same names as macros that are nothing: */
 
 #if RT_HEAPWATCH
-
-/* The type record an object was allocated with. */
-static inline const TypeInfo *rt_hw_ty(const Obj *o) {
-    return (const TypeInfo *)(uintptr_t)(o->hw & RT_HW_TY_MASK);
-}
 
 /* One source line of the program: a site's file and line. */
 typedef struct {

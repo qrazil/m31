@@ -228,7 +228,7 @@ impl Lowerer {
         // for, and making them methods on a builtin would need no less code.
         if a.ty == Ty::Str && b.ty == Ty::Str {
             if op == Add {
-                let d = self.new_val(IrTy::Ref);
+                let d = self.new_val(IrTy::Ref(Rt::Str));
                 self.push(Inst::Call {
                     dst: Some(d),
                     func: "rt_concat".to_string(),

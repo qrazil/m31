@@ -159,20 +159,22 @@ The idea is to keep the books, not count the objects. The runtime never looks
 at objects. It keeps **counters**, and every allocation and every free updates
 them. The counters alone answer every question.
 
-### What each object carries: nothing new
+### What each object carries: one word, in a heap watch build only
 
-The header stays two words (`runtime/rt.h`). Since 0.10.0's deep freeze added
-`RC_HELD`, the count word has 59 bits below its flags, and no program needs
-anywhere near that many. A heap watch build takes eight of them:
+The header is one word in the default build (`runtime/rt.h`): the count, the
+flags and an enum's tag. It has no room for heap watch and does not say what
+type the object is, so a heap watch build adds a second word to it, `hw`:
 
 ```
- 63    62      61..60   59    58     57..52    51        50..0
-[sign][FROZEN][BUSY x2][HELD][NOTE][EPOCH 6][SAMPLED][COUNT 51 bits]
+ 63    62       61..56    55..0
+[NOTE][SAMPLED][EPOCH 6][const TypeInfo *]
 ```
 
-- **COUNT**, 51 bits: 2^51 references would need 2^54 bytes of references,
-  so, like the 59-bit count of the default build, it cannot overflow, and
-  `rc_inc` does not check.
+(Until the one-word header these were eight bits of a 64-bit count word, and
+the type was a pointer in every build.)
+
+- **The type record** the object was allocated with, for the site and for
+  trace. Static data has no address bits above 55 on any target.
 - **NOTE**: the object's release has something to tell heap watch -- it is
   sampled, counted by epoch close, or named by one of trace's edges. Every
   other release tests this bit and nothing more.
@@ -184,22 +186,21 @@ anywhere near that many. A heap watch build takes eight of them:
 - **SAMPLED**: the ledger sampled this object (below); its site and birth
   minute are in the table of samples, keyed by its address.
 
-`rc_dec`, the uniqueness check, the snapshot and the emitted destructor
-read the count through a mask, `RC_COUNT`; nothing reads or writes the count
-word raw (`rt_rc_count`, `rt_rc_set_count`), and a runtime test checks that
-a retain and a release leave every bit above the count alone. In the
-default build `RC_COUNT` is everything below the flags, as before.
+A runtime test checks that a retain and a release leave the word alone.
+Having the type also makes this the build that can check the one thing the
+default build takes on trust: with `-DRC_DEBUG` every release compares the
+type it was given with the object's own (`RT_CHECK_TY`).
 
 The allocation site, meaning the file and line of the constructor or the
-collection literal, comes from the type pointer for a user type. **Each
+collection literal, comes from the type record for a user type. **Each
 allocation site of a user type gets its own `TypeInfo`** -- in a heap watch
 build; the default build's code names the type's own. It is a copy of the
-type's record with the same drop, walk and method table, plus a site id and
+type's record with the same drop and walk, plus a site id and
 a `canon` pointer to the real type. That costs static data only, about
 100 B per site and nothing per object. Nothing compares a user type's
 record by address, so nothing else changes. The runtime's own types --
-the ones it does compare by address, `o->ty == &rt_lst_ref_type` -- are
-never copied, and their objects' `ty` is always the type's own record.
+the ones it does compare by address, `ty == &rt_str_type` -- are never
+copied, and their objects' record is always the type's own.
 
 As built:
 
@@ -237,7 +238,7 @@ own objects' `ty` for per-line copies. That cost every build a check in
 `rc_inc` (the count was 33 bits), a load in every type test (`o->ty->canon`)
 and the hooks themselves; revision 7 removed all three.
 
-**Per-object memory cost: 0 bytes**; a sampled object has a 24-byte entry
+**Per-object memory cost: 8 bytes in a heap watch build, 0 in any other**; a sampled object has a 24-byte entry
 in the table of samples.
 
 ### What the runtime counts
@@ -782,8 +783,8 @@ while (running) {
 
 - **Nothing in a default build.** A program built without `-DRT_HEAPWATCH`
   runs the code it ran before heap watch.
-- **0 bytes per object.** All the state is in counters, a header that is
-  already there, and a table of the sampled objects.
+- **No bytes per object in a default build**, 8 in a heap watch build. The
+  other state is in counters and a table of the sampled objects.
 - **No heap walk and no collection.** The cost per operation is bounded, with
   no pauses and no dependence on heap size.
 - **Survives crashes and redeploys.** A memory-mapped ledger plus an
@@ -934,7 +935,7 @@ what a default build is.
 
 | Item | Measured |
 |---|---|
-| per object | **0 B** in the default build and in a heap watch build: spare bits in the count word |
+| per object | **0 B** in the default build; 8 B in a heap watch build, the `hw` word |
 | per sampled object | a 24 B entry in the table of samples, which stays at most half full |
 | per allocation site, static | in a heap watch build, one 104 B TypeInfo copy per user-type site, and a site's line is 16 B in the line table: about 50 KB for an HTTP server program (341 user-type sites, 735 lines). In every build, a TypeInfo's name and field table: +0.7 KB on `bench/trees` |
 | runtime code | a heap watch build: +41 KB of text (`examples/tour` 93 KB -> 135 KB) and +100 KB of zeroed data (scratch tables), untouched until used; the default build: none |

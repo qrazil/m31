@@ -102,7 +102,7 @@ pub(super) fn emit_field_table(o: &mut String, i: usize, t: &TypeDef) -> usize {
     if t.is_enum {
         for (tag, v) in t.variants.iter().enumerate() {
             for (k, p) in v.payload.iter().enumerate() {
-                if *p == IrTy::Ref {
+                if p.is_managed() {
                     entries.push(format!(
                         "{{ \"{}.{k}\", offsetof(T{i}, u.v{tag}.p{k}), {tag} }}",
                         v.name
@@ -112,7 +112,7 @@ pub(super) fn emit_field_table(o: &mut String, i: usize, t: &TypeDef) -> usize {
         }
     }
     for (fname, fty) in &t.fields {
-        if *fty == IrTy::Ref {
+        if fty.is_managed() {
             entries.push(format!(
                 "{{ \"{}\", offsetof(T{i}, f_{}), -1 }}",
                 fname.replace('$', "_"),

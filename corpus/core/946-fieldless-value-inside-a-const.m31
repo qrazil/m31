@@ -4,7 +4,7 @@
 // The immortal is never frozen and never copied, and neither has to be
 // special-cased: `reach_add` returns immediately for an immortal and
 // `rt_copy_child` hands a frozen child straight back (runtime/rt.c), and
-// RC_IMMORTAL is all bits set, so it already reads as frozen. The object
+// a static object is flagged frozen, so it already reads as frozen. The object
 // around it is frozen or copied exactly as before.
 type Point { int x; int y; }
 interface Less { int cmp(Point a, Point b); }

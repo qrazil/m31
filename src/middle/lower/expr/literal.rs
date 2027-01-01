@@ -40,14 +40,14 @@ impl Lowerer {
             self.building_literal = false;
             let m = m?;
             for (ke, ve) in items {
-                let kv = self.lower_expr_as(ke, k)?;
-                if !self.assignable(kv.ty, k) {
+                let mut kv = self.lower_expr_as(ke, k)?;
+                if !self.accept(&mut kv, k) {
                     return Err(Diag::new(ke.span(), self.mismatch(k, kv.ty)));
                 }
                 // The map retains the key only once the value is lowered.
                 let kv = self.hold(ke, kv, self.may_run_code(ve, true));
-                let vv = self.lower_expr_as(ve, v)?;
-                if !self.assignable(vv.ty, v) {
+                let mut vv = self.lower_expr_as(ve, v)?;
+                if !self.accept(&mut vv, v) {
                     return Err(Diag::new(ve.span(), self.mismatch(v, vv.ty)));
                 }
                 self.push(Inst::Call {
@@ -83,8 +83,8 @@ impl Lowerer {
         // pushed until it was killed; one call checks `n` the way an Array
         // does, and sizes the buffer once.
         if let Expr::RepeatLit(ve, ne, _) = e {
-            let v = self.lower_expr_as(ve, elem)?;
-            if !self.assignable(v.ty, elem) {
+            let mut v = self.lower_expr_as(ve, elem)?;
+            if !self.accept(&mut v, elem) {
                 return Err(Diag::new(ve.span(), self.mismatch(elem, v.ty)));
             }
             // The runtime retains the fill only once the length is lowered.
@@ -93,7 +93,7 @@ impl Lowerer {
             if self.underlying(n.ty) != Ty::Int {
                 return Err(Diag::new(ne.span(), self.mismatch(Ty::Int, n.ty)));
             }
-            return Ok(self.build_repeat(want, elem, v, n.val(), is_list));
+            return Ok(self.build_repeat(want, v, n.val(), is_list));
         }
 
         let Expr::SeqLit(items, _) = e else {
@@ -103,8 +103,8 @@ impl Lowerer {
         let later = self.later_in(items);
         let mut vals = Vec::new();
         for (it, later) in items.iter().zip(later) {
-            let v = self.lower_expr_as(it, elem)?;
-            if !self.assignable(v.ty, elem) {
+            let mut v = self.lower_expr_as(it, elem)?;
+            if !self.accept(&mut v, elem) {
                 return Err(Diag::new(it.span(), self.mismatch(elem, v.ty)));
             }
             vals.push(self.hold(it, v, later));
@@ -159,21 +159,8 @@ impl Lowerer {
 
     /// A List or an Array of `n` copies of `fill`, straight from the
     /// runtime, which retains a reference fill once per slot.
-    pub(super) fn build_repeat(
-        &mut self,
-        ty: Ty,
-        elem: Ty,
-        fill: Val,
-        n: Value,
-        is_list: bool,
-    ) -> Val {
-        let flag = self.new_val(IrTy::I1);
-        let refs = self.is_ref(elem);
-        self.push(Inst::BConst {
-            dst: flag,
-            val: refs,
-        });
-        let d = self.new_val(IrTy::Ref);
+    pub(super) fn build_repeat(&mut self, ty: Ty, fill: Val, n: Value, is_list: bool) -> Val {
+        let d = self.new_val(self.irty(ty));
         self.push(Inst::Call {
             dst: Some(d),
             func: if is_list {
@@ -182,7 +169,7 @@ impl Lowerer {
                 "rt_array_new"
             }
             .to_string(),
-            args: vec![n, fill.val(), flag],
+            args: vec![n, fill.val()],
         });
         self.stmt_temps.push(d);
         Val::new(d, ty, true)
@@ -198,17 +185,12 @@ impl Lowerer {
         span: Span,
     ) -> Result<Val, Diag> {
         let refs = self.is_ref(elem);
-        let d = self.new_val(IrTy::Ref);
+        let d = self.new_val(self.irty(ty));
         if is_list {
-            let flag = self.new_val(IrTy::I1);
-            self.push(Inst::BConst {
-                dst: flag,
-                val: refs,
-            });
             self.push(Inst::Call {
                 dst: Some(d),
                 func: "rt_list_new".to_string(),
-                args: vec![flag],
+                args: vec![],
             });
         } else {
             // An array is allocated at its length with no fill to retain,
@@ -218,15 +200,10 @@ impl Lowerer {
                 dst: n,
                 val: vals.len() as i64,
             });
-            let flag = self.new_val(IrTy::I1);
-            self.push(Inst::BConst {
-                dst: flag,
-                val: refs,
-            });
             self.push(Inst::Call {
                 dst: Some(d),
                 func: "rt_array_blank".to_string(),
-                args: vec![n, flag],
+                args: vec![n],
             });
         }
         self.stmt_temps.push(d);
@@ -335,7 +312,7 @@ impl Lowerer {
             // evaluated twice.
         }
         if tname.starts_with("Map$") {
-            let (k, v) = self.map_kv(ty).expect("a map has a key and a value");
+            let (k, _) = self.map_kv(ty).expect("a map has a key and a value");
             // The key type is checked BEFORE the spelling, and on the `{}`
             // path too: a bad key type must be caught either way, and it is
             // the more useful of the two things to be told.
@@ -352,20 +329,14 @@ impl Lowerer {
             if !args.pos.is_empty() || !args.named.is_empty() {
                 return Err(Diag::new(span, "a map takes no arguments"));
             }
-            // `MapKey`, then the two refcount flags (runtime/rt.h).
+            // `MapKey` (runtime/rt.h).
             let kv = self.new_val(IrTy::I64);
             self.push(Inst::IConst { dst: kv, val: kind });
-            let mut flags = vec![kv];
-            for b in [self.is_ref(k), self.is_ref(v)] {
-                let f = self.new_val(IrTy::I1);
-                self.push(Inst::BConst { dst: f, val: b });
-                flags.push(f);
-            }
-            let d = self.new_val(IrTy::Ref);
+            let d = self.new_val(self.irty(ty));
             self.push(Inst::Call {
                 dst: Some(d),
                 func: "rt_map_new".to_string(),
-                args: flags,
+                args: vec![kv],
             });
             self.stmt_temps.push(d);
             return Ok(Val::new(d, ty, true));
@@ -385,7 +356,6 @@ impl Lowerer {
         }
         if tname.starts_with("Array$") || tname.starts_with("List$") {
             let elem = self.seq_elem(ty).expect("collection has an element type");
-            let refs = self.is_ref(elem);
             let is_lst = tname.starts_with("List$");
             let want = if is_lst { 0 } else { 2 };
             if args.pos.len() != want || !args.named.is_empty() {
@@ -406,8 +376,8 @@ impl Lowerer {
                 if self.underlying(n.ty) != Ty::Int {
                     return Err(Diag::new(args.pos[0].span(), self.mismatch(Ty::Int, n.ty)));
                 }
-                let fill = self.lower_expr(&args.pos[1])?;
-                if !self.assignable(fill.ty, elem) {
+                let mut fill = self.lower_expr(&args.pos[1])?;
+                if !self.accept(&mut fill, elem) {
                     return Err(Diag::new(args.pos[1].span(), self.mismatch(elem, fill.ty)));
                 }
                 // The array retains the fill once per element, in the
@@ -416,13 +386,7 @@ impl Lowerer {
                 a.push(n.val());
                 a.push(fill.val());
             }
-            let flag = self.new_val(IrTy::I1);
-            self.push(Inst::BConst {
-                dst: flag,
-                val: refs,
-            });
-            a.push(flag);
-            let d = self.new_val(IrTy::Ref);
+            let d = self.new_val(self.irty(ty));
             self.push(Inst::Call {
                 dst: Some(d),
                 func: if is_lst {
@@ -451,19 +415,11 @@ impl Lowerer {
                     self.mismatch(Ty::Int, cap.ty),
                 ));
             }
-            // Whether a slot holds an object: a channel freed with values
-            // still queued releases them (runtime/rt.c, chan_free).
-            let elem = self.chan_elem(ty).expect("a channel type has an element");
-            let flag = self.new_val(IrTy::I1);
-            self.push(Inst::BConst {
-                dst: flag,
-                val: self.irty(elem) == IrTy::Ref,
-            });
-            let d = self.new_val(IrTy::Ref);
+            let d = self.new_val(self.irty(ty));
             self.push(Inst::Call {
                 dst: Some(d),
                 func: "rt_chan_new".to_string(),
-                args: vec![cap.val(), flag],
+                args: vec![cap.val()],
             });
             self.stmt_temps.push(d);
             return Ok(Val::new(d, ty, true));
@@ -484,8 +440,8 @@ impl Lowerer {
             // is an expression lowered here, at each construction, so a
             // literal default builds a fresh collection for every object
             // rather than one shared by all of them.
-            let v = self.lower_slot(e, f, &module)?;
-            if !self.assignable(v.ty, f.ty) {
+            let mut v = self.lower_slot(e, f, &module)?;
+            if !self.accept(&mut v, f.ty) {
                 return Err(Diag::new(
                     e.span(),
                     format!(
@@ -500,7 +456,7 @@ impl Lowerer {
             given.push(Some(v));
         }
 
-        let obj = self.new_val(IrTy::Ref);
+        let obj = self.new_val(IrTy::Ref(Rt::User(tid)));
         self.push(Inst::Alloc { dst: obj, tid });
         for (i, g) in given.into_iter().enumerate() {
             let v = g.unwrap();
@@ -526,7 +482,7 @@ impl Lowerer {
         // -- `Money(c, rates)` while `rates` is still a mutable local -- is
         // deep-copied and the copy frozen. It takes the +1 and returns one.
         if self.is_const_type(ty) {
-            let d = self.new_val(IrTy::Ref);
+            let d = self.new_val(IrTy::Ref(Rt::User(tid)));
             self.push(Inst::Call {
                 dst: Some(d),
                 func: "rt_snapshot".to_string(),

@@ -279,8 +279,8 @@ easy to satisfy and easy to verify; the traffic is not easy to win back.
 
 ### 5.4 Literals are immortal
 
-`sconst` yields an object with `rc == RC_IMMORTAL`. `rc_inc` and `rc_dec`
-both early-return on it.
+`sconst` yields an object with the `RC_F_IMMORTAL` flag in its header.
+`rc_inc` and `rc_dec` both early-return on it.
 
 The alternative — teaching the refcount pass that literals are special — was
 rejected. **`rc_dec` is emitted uniformly and the runtime decides.** One way to
@@ -388,7 +388,7 @@ warns
 ```
 
 because it inlines `rc_dec`, sees the argument is a static literal, and
-cannot prove the `RC_IMMORTAL` guard makes the `free` unreachable. Marking
+cannot prove the `RC_F_IMMORTAL` guard makes the `free` unreachable. Marking
 the slow path `noinline` does **not** help — gcc's interprocedural constprop
 just clones a specialised `rc_release_slow.constprop` and warns there
 instead. Moving the runtime into its own translation unit hides the static
@@ -404,14 +404,14 @@ that function -- and the release queue, drop functions and `free()` behind
 it -- can free. Under `-DRC_DEBUG` `rc_dec` calls `rc_dec_last` instead at a
 count of one or less, which asserts that no decrement goes below zero and
 then releases the same way. A channel's atomic count is `rt_chan_retain`/`rt_chan_release`,
-reached from the immortal branch and also out of line in `rt.c`
+called instead of the pair where the static type is a channel, and also out
+of line in `rt.c`
 (`feat/json-fast` JF1 inlined the same fast path independently. The merge of
 `perf/c-parity` first kept F2's shape -- read the word once, call
 `rc_dec_last` at a count of one -- but that measured 3-10% slower on the
 JSON traverse walk, so `rc_dec` is JF1's again: unlikely immortal tests,
 decrement in place, call `rc_release_last` at zero. It keeps F2's
-`RT_COUNT_OPS` counters, and JF1's channel branch, its `cold` marks and
-its check that `rt.h`'s code never calls `free` or `realloc`;
+`RT_COUNT_OPS` counters and JF1's check that `rt.h`'s code never calls `free` or `realloc`;
 bench/json/results/jm.md has the numbers). The
 emitted code's TU therefore still never contains a path from a static
 literal to `free()`, and the warning stays gone: gates.sh "runtime stays
@@ -432,26 +432,31 @@ The shape now, inline fast path in `rt.h` and the release in `rt.c`:
 
 ```c
 /* rt.h — included by emitted code */
-#define RC_IMMORTAL (-1)
-typedef struct Obj { long rc; const TypeInfo *ty; } Obj;
-void rc_release_last(Obj *o);              /* rt.c: may free */
+typedef struct Obj { uint32_t rc; uint8_t flags, tag; uint16_t spare; } Obj;
+void rc_release_last(Obj *o, const TypeInfo *ty);   /* rt.c: may free */
 static inline void rc_inc(Obj *o) {
-    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) return;
-    o->rc++;
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) return;
+    if (__builtin_expect((++o->rc & RC_OVERFLOW) != 0, 0)) rt_count_overflow();
 }
-static inline void rc_dec(Obj *o) {
-    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) return;
-    if (__builtin_expect((--o->rc & RC_COUNT) == 0, 0))
-        rc_release_last(o);                /* last reference: out of line */
+static inline void rc_dec(Obj *o, const TypeInfo *ty) {
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) return;
+    if (__builtin_expect(--o->rc == 0, 0))
+        rc_release_last(o, ty);            /* last reference: out of line */
 }
 
 /* rt.c — its own translation unit */
-void rc_release_last(Obj *o) {
+void rc_release_last(Obj *o, const TypeInfo *ty) {
     /* busy trap, drop, RC_TRACK_FREE(), free */
 }
 ```
 
-The sketch leaves out the flags (`RC_FROZEN`, `RC_BUSY`, ...) and the
+An object does not say what type it is, so `rc_dec` is told: the emitter
+takes it from the value's `IrTy`, which for a reference names what it refers
+to (`IrTy::Ref(Rt)`), and for an interface value from the method table beside
+the object (`IrTy::Iface`, made by `iface`). `Module::verify` checks that
+every value has the type of the place it goes to.
+
+The sketch leaves out the other flags (`RC_F_FROZEN`, `RC_F_BUSY`, ...) and the
 release queue; `runtime/rt.h` and `runtime/rt.c` have them.
 
 The before/after timings of the inline fast path are in the F2 commit
@@ -528,7 +533,7 @@ Note what is *absent*: no `rc_inc` before the call, no `rc_dec` inside
 Emitted C:
 
 ```c
-static Obj str_hello = { RC_IMMORTAL, 5, "hello" };
+static Str str_hello = { RT_STATIC_HDR(0, &rt_str_type), 5, "hello" };
 
 int64_t take(Obj *s) {
     int64_t v0 = rt_len(s);

@@ -1,6 +1,7 @@
 //! Whole functions: prototypes, spawn trampolines, bodies and terminators.
 
 use super::inst::{emit_inst, emit_jump};
+use super::types::{object, release};
 use super::*;
 
 pub(super) fn check_unique_c_names(m: &Module) {
@@ -78,8 +79,10 @@ pub(super) fn emit_spawn_trampolines(o: &mut String, m: &Module) {
         )
         .unwrap();
         for (i, p) in target.params.iter().enumerate() {
-            if target.ty_of(*p) == IrTy::Ref {
-                writeln!(o, "    rt_hw_receive(a->a{i});").unwrap();
+            let t = target.ty_of(*p);
+            if t.is_managed() {
+                let v = object(&format!("a->a{i}"), t);
+                writeln!(o, "    rt_hw_receive({v});").unwrap();
             }
         }
         let passed: Vec<String> = (0..target.params.len())
@@ -91,8 +94,10 @@ pub(super) fn emit_spawn_trampolines(o: &mut String, m: &Module) {
         // borrowed inside the callee (docs/ir-v0.md §5.1), so nobody there
         // will release them: the trampoline is where the transfer ends.
         for (i, p) in target.params.iter().enumerate() {
-            if target.ty_of(*p) == IrTy::Ref {
-                writeln!(o, "    rc_dec(a->a{i});").unwrap();
+            let t = target.ty_of(*p);
+            if t.is_managed() {
+                let gone = release(&m.types, &format!("a->a{i}"), t);
+                writeln!(o, "    {gone};").unwrap();
             }
         }
         writeln!(o, "    free(a);").unwrap();
@@ -214,7 +219,7 @@ pub(super) fn emit_func(
                 | Inst::EnumTake { obj, .. } => {
                     read.insert(*obj);
                 }
-                Inst::EnumClone { src, .. } => {
+                Inst::EnumClone { src, .. } | Inst::ToIface { src, .. } => {
                     read.insert(*src);
                 }
                 Inst::StoreField { obj, val, .. } => {
@@ -269,11 +274,11 @@ pub(super) fn emit_func(
             IrTy::I64 => "0",
             IrTy::F64 => "0.0",
             IrTy::I1 => "false",
-            IrTy::Ref => "NULL",
+            IrTy::Ref(_) => "NULL",
             // A struct, so a brace initialiser. `{0}` is the one form both
             // gcc and clang accept without -Wmissing-field-initializers,
             // which -Wextra turns on and run.sh reads as a failure.
-            IrTy::Simd | IrTy::Val(_) => "{0}",
+            IrTy::Simd | IrTy::Val(_) | IrTy::Iface(_) => "{0}",
         };
         let attr = if block_params.contains(&v) || !read.contains(&v) {
             "__attribute__((unused)) "

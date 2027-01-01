@@ -28,12 +28,12 @@ fn a_lambda_with_no_captures_never_allocates() {
     // Which T<i> is the lambda: the one whose vtable holds its method.
     let vt = c
         .lines()
-        .find(|l| l.contains("static const AnyFn vt_T") && l.contains("__lam"))
+        .find(|l| l.contains("static const ProgVt vt_T") && l.contains("__lam"))
         .unwrap_or_else(|| panic!("no vtable for a lambda type:\n{c}"));
     let i = vt
         .split("vt_T")
         .nth(1)
-        .and_then(|s| s.split('[').next())
+        .and_then(|s| s.split(' ').next())
         .expect("a type number");
     assert!(
         c.contains(&format!("static T{i} imm_T{i} ")),

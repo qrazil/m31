@@ -91,8 +91,8 @@ impl Lowerer {
 
         let mut vals = Vec::new();
         for (a, w) in args.pos.iter().zip(want.iter()) {
-            let v = self.lower_expr_as(a, *w)?;
-            if !self.assignable(v.ty, *w) {
+            let mut v = self.lower_expr_as(a, *w)?;
+            if !self.accept(&mut v, *w) {
                 return Err(Diag::new(a.span(), self.mismatch(*w, v.ty)));
             }
             // The enum holds the payload, exactly as a field would: an owned

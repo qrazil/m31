@@ -591,8 +591,12 @@ it before it was written — the interface was added to `io` without touching
 memory, and why a type declared in another program is a stream as soon as it
 has the methods.
 
-Dispatch goes through a vtable in the object header. An interface value is a
-single pointer, not a pair — the Java model, not Go's (`docs/types.md` §4).
+An interface value is a pair: the object, and the method table of its type
+(`docs/types.md` §8). The pair is made where a value of a concrete type is
+given for the interface, and dispatch goes through the table. An object
+itself does not say what type it is — its header is one 8-byte word, the
+reference count with a few flags and an enum's tag — so a collection of
+interface values keeps two words for each element where any other keeps one.
 A slot is keyed by a method's **name and its shape**, so two interfaces
 declaring `m` with different signatures take different slots rather than
 sharing one that each call site would cast its own way.
@@ -603,7 +607,7 @@ dispatch works rather than by policy:
   - a **static** method, which has no receiver to dispatch on — its
     signature is one argument short of what the slot is cast to;
   - a method on a **distinct** type, which is erased before the IR and so has
-    no object header of its own to carry a vtable. Dispatch would always find
+    no method table of its own. Dispatch would always find
     the base type's method.
 
 ### 3.5 Embedding

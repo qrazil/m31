@@ -18,7 +18,7 @@ mod types;
 
 use std::fmt::Write;
 
-use crate::middle::ir::{ArithOp, Inst, IrTy, Module, Term, TypeDef, Value};
+use crate::middle::ir::{ArithOp, Inst, IrTy, Module, Rt, Term, TypeDef, Value};
 
 pub fn emit(m: &Module) -> String {
     blocking::warn_unannotated_foreign_calls_from_spawn(m);

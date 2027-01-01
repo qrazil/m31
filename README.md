@@ -533,7 +533,7 @@ and the layout itself is pinned by hand-written fixtures in `corpus/fmt/`
 
 **The runtime is a separate translation unit, and `-flto` is off.** Either
 change lets the C compiler see a `free()` whose argument is a static string
-literal object, and it warns with `-Wfree-nonheap-object`. The `RC_IMMORTAL`
+literal object, and it warns with `-Wfree-nonheap-object`. The `RC_F_IMMORTAL`
 guard makes that path unreachable at runtime, but the compiler cannot prove
 it. `gates.sh` enforces both. Full reasoning in `docs/ir-v0.md` §7.1.
 
