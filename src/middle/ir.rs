@@ -311,6 +311,13 @@ impl TypeDef {
         self.is_interface || self.is_chan || self.is_distinct || self.is_value
     }
 
+    /// Whether this boxed enum's tag is the 8-bit tag of the object header
+    /// (runtime/rt.h). An enum with more than 256 variants keeps a tag word
+    /// of its own in front of its payload.
+    pub fn tag_in_header(&self) -> bool {
+        self.is_enum && !self.is_value && self.variants.len() <= 256
+    }
+
     /// Whether this is a value enum some variant of which carries a
     /// reference: refcounted through that payload (`RcInc`/`RcDec` on it
     /// retain and release the payload its tag selects), and never stored in
@@ -345,7 +352,7 @@ impl TypeDef {
     /// A type with no fields has nothing to tell two of its values apart:
     /// the object is a bare header, and the header is the same for every
     /// instance. So the emitter writes ONE static instance with
-    /// `RC_IMMORTAL` and every construction yields it, instead of a
+    /// `RC_F_IMMORTAL` and every construction yields it, instead of a
     /// `rt_alloc` per construction (docs/closures-decision.md, "A callback
     /// with no captures is a static, immortal object"). Nothing observable
     /// changes: `==` on a user type is its `eq` method and never identity,
@@ -777,9 +784,9 @@ pub enum StaticSlot {
 }
 
 /// A module constant's collection, laid out exactly as the runtime lays out
-/// the same collection built at run time (runtime/rt.h), with a count of
-/// RC_IMMORTAL. The runtime cannot tell one from the other except by that
-/// count, which is the point: every read path is the ordinary one.
+/// the same collection built at run time (runtime/rt.h), with
+/// RC_F_IMMORTAL set. The runtime cannot tell one from the other except by that
+/// flag, which is the point: every read path is the ordinary one.
 #[derive(Debug, Clone)]
 pub enum StaticObj {
     /// An `Arr`. `refs` picks the TypeInfo, as `rt_array_new` would.

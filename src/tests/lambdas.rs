@@ -45,7 +45,7 @@ fn a_lambda_with_no_captures_never_allocates() {
     );
     // One `rt_alloc` of this type exists in the file and it is the generated
     // `copy_T`, which every type gets and which this one never reaches: a
-    // snapshot hands a frozen object straight back, and RC_IMMORTAL is all
+    // snapshot hands a frozen object straight back, and RC_F_IMMORTAL is all
     // bits set. Nothing on any path the program runs allocates it.
     assert_eq!(
         c.matches(&format!("rt_alloc(sizeof(T{i})")).count(),

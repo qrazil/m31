@@ -43,19 +43,53 @@
 #endif
 #endif
 
-#define RC_IMMORTAL (-1)
+/* The header word, eight bytes at the start of every object (struct Obj):
+ *
+ *   bits  0..31  count   references; bit 31 is the overflow bit
+ *   bits 32..39  flags   RC_F_*, below
+ *   bits 40..47  tag     an enum's variant; 0 for everything else
+ *   bits 48..63  spare   0 today; an arena object's distance to its chunk
+ *
+ * The parts are separate fields rather than shifts of one 64-bit word. Each
+ * is read and written at its own width, so no load is ever wider than the
+ * store before it (which would stall on every x86 and arm core), and the
+ * test and the update are one instruction each, without a 64-bit mask. The
+ * bit numbers above are what a little-endian machine, which every target
+ * is, sees when it loads the whole word.
+ *
+ * THE COUNT is 31 bits with the overflow bit directly above them. A retain
+ * that sets it traps (rt_count_overflow) in every build: 2^31 references
+ * are 16 GB of slots, which a program can reach, and wrapping to zero would
+ * free an object that is still in use.
+ *
+ * Counting tests RC_F_UNCOUNTED, one mask of three flags: */
+#define RC_OVERFLOW (UINT32_C(1) << 31)
+
+/* Static data, or a channel: never counted here and never freed by a
+ * release. A channel's count is a separate atomic field (rt.c, rt_chan_new).
+ * Always set together with RC_F_FROZEN: a module constant may not change. */
+#define RC_F_IMMORTAL 0x01u
+/* Reserved: the object is in an arena, which holds the count. */
+#define RC_F_ARENA 0x02u
+/* Reserved: the object is in a stack frame or a flat list: not counted. */
+#define RC_F_STACK 0x04u
+#define RC_F_UNCOUNTED (RC_F_IMMORTAL | RC_F_ARENA | RC_F_STACK)
+
+/* Reserved: a read-only piece of another object. Next to the flags every
+ * mutation path tests, so that it can join them (RC_F_LOCKED). */
+#define RC_F_PIECE 0x08u
 
 /* A frozen object: bound to a `const`, so nothing may change it again
- * (docs/const-decision.md). The flag is the highest bit of the count below
- * the sign, rather than a field of its own, so the header stays two words:
- * the count uses the bits below it, a retain or release carries on counting
- * underneath, and only the zero test in rc_dec has to look past it.
- *
- * RC_IMMORTAL is -1, every bit set, so an immortal object reads as frozen
- * too -- which is right for a module constant's static data, and harmless
- * for the other immortals, string literals (immutable anyway) and channels
- * (never passed to a mutation path). */
-#define RC_FROZEN (LONG_MAX / 2 + 1)
+ * (docs/const-decision.md). A retain or release carries on counting. */
+#define RC_F_FROZEN 0x10u
+
+/* Frozen by a `const` BLOCK, and so frozen only until that block ends
+ * (rt_freeze_enter below). Always set together with RC_F_FROZEN, never
+ * alone. What it adds is the difference between a freeze that will be undone
+ * and one that will not, which is the one thing rt_snapshot has to know --
+ * it may share a part frozen for good, and must copy a part that a block
+ * froze and will thaw (docs/const-decision.md, "The third decision"). */
+#define RC_F_HELD 0x20u
 
 /* The runtime is in the middle of an operation on this collection that calls
  * back into the PROGRAM -- a `cmp` while sorting it, a `hash` or an `eq`
@@ -66,30 +100,16 @@
  *
  * Two bits and not one so the trap can name the operation without a
  * thread-local to hold the reason, which nested operations would get wrong.
- * They sit directly below RC_FROZEN, so the count still has 60 bits and
- * every check that wants the count alone masks RC_FLAGS off.
  *
- * An immortal object is never marked: RC_IMMORTAL is every bit set, so the
- * bits cannot be cleared again afterwards, and it does not need them -- it
+ * An immortal object is never marked: it may be in read-only memory, and it
  * reads as frozen, so every mutation path already refuses it. */
-#define RC_SORTING (LONG_MAX / 4 + 1)
-#define RC_PROBING (LONG_MAX / 8 + 1)
-#define RC_BUSY    (RC_SORTING | RC_PROBING)
-
-/* Frozen by a `const` BLOCK, and so frozen only until that block ends
- * (rt_freeze_enter below). Always set together with RC_FROZEN, never alone:
- * every mutation path tests RC_FROZEN and needs no second test. What it adds
- * is the difference between a freeze that will be undone and one that will
- * not, which is the one thing rt_snapshot has to know -- it may share a part
- * frozen for good, and must copy a part that a block froze and will thaw
- * (docs/const-decision.md, "The third decision"). An immortal object has
- * this bit set too, as it has every bit; rt.c's rc_permanent tests for
- * RC_IMMORTAL first. */
-#define RC_HELD (LONG_MAX / 16 + 1)
+#define RC_F_SORTING 0x40u
+#define RC_F_PROBING 0x80u
+#define RC_F_BUSY    (RC_F_SORTING | RC_F_PROBING)
 
 /* The bits every mutation path tests: frozen, held by a `const` block, or
  * being sorted or probed. rt_check_mutable traps on any of them. */
-#define RC_FLAGS (RC_FROZEN | RC_HELD | RC_BUSY)
+#define RC_F_LOCKED (RC_F_FROZEN | RC_F_HELD | RC_F_BUSY)
 
 /* Heap watch (docs/heap-watch-design.md) is compiled in only when the
  * program AND the runtime are built with -DRT_HEAPWATCH -- `./build.sh
@@ -104,43 +124,42 @@
 #endif
 
 #if RT_HEAPWATCH
-/* In a heap watch build the count word has three more fields, below the
- * flags (runtime/heapwatch.c):
+/* A heap watch build adds one word to the header, `hw`: the object's type
+ * record in the low 56 bits -- the record of the SITE that made it, for a
+ * user type (TypeInfo, below) -- and heap watch's own byte above it
+ * (runtime/heapwatch.c):
  *
- *    63    62      61..60   59    58     57..52    51        50..0
- *   [sign][FROZEN][BUSY x2][HELD][NOTE][EPOCH 6][SAMPLED][COUNT 51 bits]
+ *     63    62       61..56   55..0
+ *   [NOTE][SAMPLED][EPOCH 6][const TypeInfo *]
  *
  *   NOTE     its release has something to tell heap watch: it is sampled,
  *            counted by epoch close, or named by one of trace's edges.
  *            Every other object's release tests this bit and nothing else.
+ *   SAMPLED  the ledger sampled this object when it was made: its site and
+ *            birth minute are in heap watch's table of samples, and its
+ *            release takes them out.
  *   EPOCH    which unit of work the object is counted against, when epoch
  *            close is on (M31_HEAPWATCH=full; 0 otherwise): 62 - depth for
  *            an object of an open epoch at `depth`, so an object that
  *            outlives more epochs has a HIGHER value and a store only has
  *            to compare two numbers (rt_hw_store below); 63 for one counted
- *            against none (made outside any task -- and every immortal,
- *            which has every bit set); 0 for one crossing between tasks.
- *   SAMPLED  the ledger sampled this object when it was made: its site and
- *            birth minute are in heap watch's table of samples, and its
- *            release takes them out.
- *   COUNT    the reference count: 2^51 references would need 2^54 bytes
- *            of references, so like the 59-bit count without heap watch it
- *            cannot overflow and rc_inc does not check.
+ *            against none (made outside any task); 0 for one crossing
+ *            between tasks. An immortal object is counted nowhere and has
+ *            none of these bits: test RC_F_IMMORTAL first.
  *
- * Every check that wants the count alone masks with RC_COUNT. */
-#define RC_COUNT ((1L << 51) - 1)
-#define RC_HW_SAMPLED (1L << 51)
-#define RC_EPOCH_SHIFT 52
-#define RC_EPOCH (63L << RC_EPOCH_SHIFT)
+ * A type record is static data of the program or the runtime, whose address
+ * has no bits above 55 on any target. */
+#define RT_HW_TY_MASK ((UINT64_C(1) << 56) - 1)
+#define RC_EPOCH_SHIFT 56
+#define RC_EPOCH (UINT64_C(63) << RC_EPOCH_SHIFT)
 #define RC_EPOCH_NONE 63
 #define RC_EPOCH_TRANSIT 0
-#define RC_HW_NOTE (1L << 58)
+#define RC_HW_SAMPLED (UINT64_C(1) << 62)
+#define RC_HW_NOTE (UINT64_C(1) << 63)
 /* The TypeInfo emitted code allocates a user type with: the site's own
  * record, which differs from the type's only in its `site` and `loc`. */
 #define RT_HW_TI(site, type) (&(site))
 #else
-/* Without heap watch the count is everything below the flags. */
-#define RC_COUNT (~RC_FLAGS)
 #define RT_HW_TI(site, type) (&(type))
 #endif
 
@@ -253,44 +272,38 @@ typedef struct TypeInfo {
     uint32_t     nfields;
 } TypeInfo;
 
-/* Every heap object starts with this. Two words: the count, and a pointer to
- * the type.
- *
- * Putting the type here rather than in a fat interface pointer is what keeps
- * `ref` the only reference shape in the IR -- an interface value is just an
- * `Obj *`, because the object knows what it is. Java's model. It costs one
- * extra load on dispatch against Go's fat pointer, using a word that was
- * already being spent on the drop function. */
+/* Every heap object starts with this: the header word described at
+ * RC_OVERFLOW above, and a pointer to the type. */
 struct Obj {
-    long            rc;
+    uint32_t        rc;
+    uint8_t         flags;
+    uint8_t         tag;
+    uint16_t        spare;
     const TypeInfo *ty;
+#if RT_HEAPWATCH
+    uint64_t        hw;
+#endif
 };
 
-/* A destructor body runs at a count of 1 and must leave it there; the
- * emitted drop function sets and checks the count through these, so the
- * birth minute and epoch beside it survive (src/back/emit_c/types.rs). */
+/* The header of a static object, as an initialiser. */
 #if RT_HEAPWATCH
-static inline void rt_rc_set_count(Obj *o, long n) {
-    o->rc = (o->rc & ~RC_COUNT) | n;
-}
-
-static inline long rt_rc_count(const Obj *o) {
-    return o->rc & RC_COUNT;
-}
+#define RT_STATIC_HDR(tag, ti) { 0, RC_F_IMMORTAL | RC_F_FROZEN, (tag), 0, (ti), (uint64_t)(uintptr_t)(ti) }
 #else
-/* Without heap watch the whole word is the count and the flags, and the
- * drop function is the same text, and so the same code at every -O, as
- * before heap watch. */
+#define RT_STATIC_HDR(tag, ti) { 0, RC_F_IMMORTAL | RC_F_FROZEN, (tag), 0, (ti) }
+#endif
+
+/* A destructor body runs at a count of 1 and must leave it there; the
+ * emitted drop function sets and checks the count through these
+ * (src/back/emit_c/types.rs). */
 #define rt_rc_set_count(o, n) ((o)->rc = (n))
 #define rt_rc_count(o) ((o)->rc)
-#endif
 
 /* Strings carry no methods and need no drop. */
 extern const TypeInfo rt_str_type;
 
 /* A string is allocated as one block -- header, then bytes -- with `data`
  * pointing just past the struct. One malloc, one free, good locality. A
- * literal is static storage with RC_IMMORTAL and `data` pointing at a C
+ * literal is static storage with RT_STATIC_HDR and `data` pointing at a C
  * string constant, so it is never freed and needs no drop. */
 typedef struct {
     Obj         hdr;
@@ -319,10 +332,10 @@ typedef struct {
  * Emitted code still says rc_inc/rc_dec and nothing else, so whether they
  * are atomic stays a choice made here, not in any backend.
  *
- * rc_dec decrements in place and tests the count bits alone (RC_COUNT masks
- * off the flags and heap watch's fields): when they reach zero,
- * rc_release_last releases the object. An immortal object has every bit
- * set, so it is tested for first. Both immortal tests are marked unlikely.
+ * Both test RC_F_UNCOUNTED first, marked unlikely: an object that is not
+ * counted here is left alone. rc_dec then decrements in place, and when the
+ * count reaches zero rc_release_last releases the object. rc_inc traps when
+ * its count reaches the overflow bit.
  * This is JF1's shape. perf/c-parity's F2 read the word once and called
  * rt.c at a count of one; after the merge that measured 3-10% slower on
  * the JSON traverse walk. Going back to this shape moved the parity
@@ -331,8 +344,8 @@ typedef struct {
  * no decrement goes below zero.
  *
  * A channel is the one immortal object with a real count: its header says
- * RC_IMMORTAL and its count is a separate atomic field of the Chan, so the
- * immortal branch checks the type and calls rt_chan_retain/rt_chan_release
+ * RC_F_IMMORTAL and its count is a separate atomic field of the Chan, so the
+ * uncounted branch checks the type and calls rt_chan_retain/rt_chan_release
  * (rt.c, out of line: the last release frees). They are cold: every inlined
  * rc_inc/rc_dec carries a call to one, and without the mark gcc kept those
  * calls in the hot code and sha1 measured 1-8% slower
@@ -356,29 +369,32 @@ void rt_count_rc(bool dec);
 #define RT_COUNT_RC(dec) ((void)0)
 #endif
 
+/* A count reached the overflow bit. */
+__attribute__((cold)) _Noreturn void rt_count_overflow(void);
+
 static inline void rc_inc(Obj *o) {
     RT_COUNT_RC(false);
-    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) {
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
         if (__builtin_expect(o->ty == &rt_chan_type, 0)) rt_chan_retain(o);
         return;
     }
-    o->rc++;
+    if (__builtin_expect((++o->rc & RC_OVERFLOW) != 0, 0)) rt_count_overflow();
 }
 
 static inline void rc_dec(Obj *o) {
     RT_COUNT_RC(true);
-    if (__builtin_expect(o->rc == RC_IMMORTAL, 0)) {
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
         if (__builtin_expect(o->ty == &rt_chan_type, 0)) rt_chan_release(o);
         return;
     }
 #ifdef RC_DEBUG
-    if ((o->rc & RC_COUNT) > 1) {
+    if (o->rc > 1) {
         o->rc--;
         return;
     }
     rc_dec_last(o);
 #else
-    if (__builtin_expect((--o->rc & RC_COUNT) == 0, 0)) rc_release_last(o);
+    if (__builtin_expect(--o->rc == 0, 0)) rc_release_last(o);
 #endif
 }
 
@@ -410,7 +426,7 @@ void rt_drop_leave(RcDrain *save);
  *   - otherwise: a deep copy of `o`, frozen, and `o` released. The original
  *     stays mutable and later changes to it do not reach the snapshot.
  * Parts frozen for good, and every str, are shared rather than copied: they
- * cannot change. A part a `const` block froze (RC_HELD) is copied like a
+ * cannot change. A part a `const` block froze (RC_F_HELD) is copied like a
  * mutable one, because it thaws when the block ends. */
 Obj *rt_snapshot(Obj *o);
 
@@ -422,16 +438,16 @@ Obj *rt_copy_child(void *ctx, Obj *child);
 /* Cold as well as _Noreturn: without it gcc counted the call against the
  * size of every function that stores a field, and stopped inlining small
  * methods -- a 70% slowdown on a store-heavy loop, measured, that was the
- * lost inlining and not the check. Takes the header word and picks the
+ * lost inlining and not the check. Takes the flags and picks the
  * message from it: frozen, being sorted, being probed. */
-__attribute__((cold)) _Noreturn void rt_frozen_trap(long rc);
+__attribute__((cold)) _Noreturn void rt_frozen_trap(unsigned flags);
 
 /* Every path that changes an object checks this first: the runtime's own
  * collection and bytes mutators, and the compiler before every field store
  * that is not initialising a new object. It is what catches a change the
  * compiler cannot see -- a frozen value reached through a parameter, since
  * there is no read-only parameter type -- and a change made from inside a
- * `cmp`, `hash` or `eq` the runtime is in the middle of calling (RC_BUSY).
+ * `cmp`, `hash` or `eq` the runtime is in the middle of calling (RC_F_BUSY).
  *
  * One test covers both, because both are bits of the same word: the guard
  * costs the reentrancy check nothing over the frozen check that was already
@@ -440,20 +456,20 @@ __attribute__((cold)) _Noreturn void rt_frozen_trap(long rc);
  * Inline, because a field store is one instruction and a call per store
  * would dominate it; the trap itself is out of line and cold. */
 RT_ACCESSOR void rt_check_mutable(Obj *o) {
-    if (__builtin_expect((o->rc & RC_FLAGS) != 0, 0)) rt_frozen_trap(o->rc);
+    if (__builtin_expect((o->flags & RC_F_LOCKED) != 0, 0)) rt_frozen_trap(o->flags);
 }
 
 /* Whether rt_check_mutable(o) would pass, without trapping: asked once
  * before a loop that cannot change the answer, so a copy of the loop
  * without the per-store check can run (src/middle/unswitch.rs). */
 RT_ACCESSOR bool rt_is_mutable(Obj *o) {
-    return (o->rc & RC_FLAGS) == 0;
+    return (o->flags & RC_F_LOCKED) == 0;
 }
 
 /* A `const` BLOCK's runtime half (docs/const-decision.md, "`const` is also a
  * block" and "The third decision"): freeze `o` and everything reachable from
  * it for a lexical region rather than for good. Every object this freezes
- * gets RC_FROZEN and RC_HELD, so rt_check_mutable traps on a change to any
+ * gets RC_F_FROZEN and RC_F_HELD, so rt_check_mutable traps on a change to any
  * of them, at any depth, and rt_snapshot knows not to share them.
  *
  * The walk stops at an object that is already frozen -- for good, or by an
@@ -1197,7 +1213,7 @@ int64_t rt_seq_index_of(Obj *o, int64_t v, int kind);
  * what keeps rc_inc/rc_dec non-atomic.
  *
  * The channel itself is shared, and is the one object with an ATOMIC count:
- * its header says RC_IMMORTAL and the count lives in the Chan (rt.c,
+ * its header says RC_F_IMMORTAL and the count lives in the Chan (rt.c,
  * rt_chan_new). It is freed with its last reference, and releases what is
  * still queued in it when it is -- `holds_refs` says whether a slot is an
  * object. */
@@ -1548,6 +1564,11 @@ static inline int64_t rt_unsigned_mul_high(int64_t a, int64_t b) {
 
 #if RT_HEAPWATCH
 
+/* The type record an object was allocated with. */
+static inline const TypeInfo *rt_hw_ty(const Obj *o) {
+    return (const TypeInfo *)(uintptr_t)(o->hw & RT_HW_TY_MASK);
+}
+
 /* One source line of the program: a site's file and line. */
 typedef struct {
     const char *file;
@@ -1608,9 +1629,9 @@ static inline bool rt_hw_store_needs(const Obj *h, const Obj *v) {
     unsigned w = __atomic_load_n(&rt_hw_watch, __ATOMIC_RELAXED);
     if (__builtin_expect(w == 0, 1)) return false;
     /* The EPOCH fields compared in place: a larger one outlives more. An
-     * immortal value has every bit set, so it never needs adopting. */
+     * immortal value never needs adopting. */
     return (w & RT_HW_WATCH_TRACE) != 0 ||
-           (unsigned long)(h->rc & RC_EPOCH) > (unsigned long)(v->rc & RC_EPOCH);
+           ((v->flags & RC_F_IMMORTAL) == 0 && (h->hw & RC_EPOCH) > (v->hw & RC_EPOCH));
 }
 
 static inline void rt_hw_store(Obj *h, Obj *v, uint32_t where) {

@@ -191,7 +191,7 @@ fn a_user_type_constant_is_static_data() {
                  print(LINE.head.x);\n");
     // Three structs and a list, all static and immortal, the parts first.
     assert!(out.contains("static const T"), "{out}");
-    assert!(out.contains("RC_IMMORTAL, &ti_T"), "{out}");
+    assert!(out.contains("RT_STATIC_HDR(0, &ti_T"), "{out}");
     assert!(out.contains("5.0000000000000000e-1"), "{out}");
     assert!(out.contains("-0.0000000000000000e0"), "{out}");
     assert!(out.contains("(Obj *)&str"), "{out}");

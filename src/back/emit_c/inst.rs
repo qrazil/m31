@@ -1,6 +1,6 @@
 //! Instructions: one IR instruction to C, and the jumps between blocks.
 
-use super::types::{emit_enum_slot_switch_on, from_slot, to_slot};
+use super::types::{boxed_tag, emit_enum_slot_switch_on, from_slot, to_slot};
 use super::*;
 use crate::middle::ir::BitCount;
 
@@ -39,7 +39,7 @@ pub(super) fn emit_inst(
         // The static is `const` -- it lives in read-only memory -- and an
         // `Obj *` is not. Casting the qualifier away is defined as long as
         // nothing writes through the pointer, and nothing does: the refcount
-        // operations return early on RC_IMMORTAL, and every runtime path that
+        // operations return early on RC_F_IMMORTAL, and every runtime path that
         // would change a collection traps on one first (runtime/rt.c,
         // `rt_check_mutable`).
         Inst::KConst { dst, idx } => {
@@ -276,7 +276,13 @@ pub(super) fn emit_inst(
             }
             let ti = hw.sites.ti(*tid, hw.loc);
             writeln!(o, "    {dst} = rt_alloc(sizeof(T{tid}), {ti});").unwrap();
-            writeln!(o, "    ((T{tid} *){dst})->tag = {tag};").unwrap();
+            let t = &types[*tid as usize];
+            writeln!(
+                o,
+                "    {} = {tag};",
+                boxed_tag(t, &format!("((T{tid} *){dst})"))
+            )
+            .unwrap();
             for (k, a) in args.iter().enumerate() {
                 writeln!(o, "    ((T{tid} *){dst})->u.v{tag}.p{k} = {a};").unwrap();
             }
@@ -299,7 +305,9 @@ pub(super) fn emit_inst(
                 writeln!(o, "    {dst} = {obj}.tag;").unwrap();
                 return;
             }
-            writeln!(o, "    {dst} = ((T{tid} *){obj})->tag;").unwrap();
+            let t = &types[*tid as usize];
+            let tag = boxed_tag(t, &format!("((T{tid} *){obj})"));
+            writeln!(o, "    {dst} = {tag};").unwrap();
         }
         Inst::EnumPayload {
             dst,
@@ -332,7 +340,9 @@ pub(super) fn emit_inst(
             let t = &types[*tid as usize];
             let ti = hw.sites.ti(*tid, hw.loc);
             writeln!(o, "    {dst} = rt_alloc(sizeof(T{tid}), {ti});").unwrap();
-            writeln!(o, "    ((T{tid} *){dst})->tag = ((T{tid} *){src})->tag;").unwrap();
+            let to = boxed_tag(t, &format!("((T{tid} *){dst})"));
+            let from = boxed_tag(t, &format!("((T{tid} *){src})"));
+            writeln!(o, "    {to} = {from};").unwrap();
             if t.variants.iter().any(|v| !v.payload.is_empty()) {
                 // One assignment: the union is whatever the tag says it is,
                 // and copying the whole of it copies that.

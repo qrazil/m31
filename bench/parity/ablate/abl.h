@@ -45,25 +45,9 @@ __attribute__((noipa)) static void abl_slowcall(void) { __asm__ volatile(""); }
 #define rt_stack_check() (rt_stack_check(), abl_slowcall(), abl_slowcall())
 #endif
 
-/* inline-rc: the non-atomic retain/release fast path inlined into the
- * caller, the shape F2 proposed. Since F2 landed (bb54db1) this knob
- * duplicates the static inline fast path in runtime/rt.h, and its rc_dec call
- * resolves to that rt.h inline (whose free path is rc_dec_last in rt.c). It
- * is kept so older ablation results stay reproducible. */
-#ifdef ABL_INLINE_RC
-static inline void abl_rc_inc(Obj *o) {
-    if (o->rc == RC_IMMORTAL) return;
-    o->rc++;
-}
-static inline void abl_rc_dec(Obj *o) {
-    long rc = o->rc;
-    if (rc == RC_IMMORTAL) return;
-    if (((rc - 1) & RC_COUNT) != 0) { o->rc = rc - 1; return; }
-    rc_dec(o);
-}
-#define rc_inc(o) abl_rc_inc(o)
-#define rc_dec(o) abl_rc_dec(o)
-#endif
+/* inline-rc: nothing. F2 (bb54db1) made runtime/rt.h's own rc_inc and rc_dec
+ * the inline fast path this knob used to add, so a run with it measures the
+ * same program twice. The knob stays so report.sh can read old results. */
 
 /* inline-strbyte: str.byte_at as an inline accessor in the emitted TU, with
  * the same bounds test and trap text as rt.c's rt_str_byte_at, instead of an

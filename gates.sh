@@ -126,7 +126,7 @@ run "runtime stays separate TU" bash -c '
     trap "rm -rf $w" EXIT
     cat > "$w/lit.c" <<"PROBE"
 #include "rt.h"
-static Str lit = { { RC_IMMORTAL, &rt_str_type }, 5, "hello" };
+static Str lit = { RT_STATIC_HDR(0, &rt_str_type), 5, "hello" };
 void probe_take(Obj *o);
 void probe(void) {
     rc_inc(&lit.hdr);
@@ -278,6 +278,7 @@ run "term read_keys escape wait" bash runtime/tests/term_keys_wait_test.sh
 # minute clock, exact and sampled, forever marks by type, site and object,
 # the ledger after `kill -9`, a clean exit leaving nothing, trace, epoch
 # close in each mode, and the count word's fields.
+run "object header" bash runtime/tests/header_test.sh
 run "heap watch" bash runtime/tests/heapwatch_test.sh
 
 # Child processes (docs/proc-decision.md): lib/proc.m31 over the sys layer's

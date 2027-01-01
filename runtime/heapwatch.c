@@ -616,7 +616,7 @@ static uint32_t hw_new_slot(const char *type, uint32_t loc) {
  * the bytes it allocates, and the object that takes the count below zero
  * is SAMPLED; the next countdown is drawn at random, uniformly between 0
  * and twice M31_HEAPWATCH_SAMPLE bytes (64 KiB by default), so no loop can
- * line up with it. A sampled object carries RC_HW_SAMPLED in its count word
+ * line up with it. A sampled object carries RC_HW_SAMPLED in its `hw` word
  * (rt.h), and its site, birth minute and WEIGHT -- how many objects of its
  * size it stands for, M31_HEAPWATCH_SAMPLE / size, at least 1 -- go in the
  * table below, keyed by its address. The ledger's counters add weights, so
@@ -626,12 +626,12 @@ static uint32_t hw_new_slot(const char *type, uint32_t loc) {
  * every object, and every count is exact (the tests' setting).
  *
  * What an object that is not sampled costs is the countdown when it is
- * made and one bit test when it is freed. Its count word and `ty` mean what
- * they mean without heap watch, so rc_inc, rc_dec and the runtime's type
+ * made and one bit test when it is freed. Its header word means what
+ * it means without heap watch, so rc_inc, rc_dec and the runtime's type
  * tests are the same code.
  *
  * Epoch close counts every object, and names the sites of the sampled
- * ones (below, "epoch close"). Trace does not sample: it works from `ty`,
+ * ones (below, "epoch close"). Trace does not sample: it works from the record in `hw`,
  * which names the site of every object of a user type (rt.h, TypeInfo) and
  * the kind of every object of the runtime's own types -- a List, a str --
  * each kind with a slot of its own (hw_kind_slot) that has no line. */
@@ -654,7 +654,7 @@ static inline uint32_t hw_site_of_ty(const TypeInfo *ty) {
 
 /* The same for an object: 0 for an immortal, which is never counted. */
 static inline uint32_t hw_site(const Obj *o) {
-    return o->rc == RC_IMMORTAL ? 0 : hw_site_of_ty(o->ty);
+    return (o->flags & RC_F_IMMORTAL) != 0 ? 0 : hw_site_of_ty(rt_hw_ty(o));
 }
 
 /* The slot of a SAMPLED object of the runtime's own type of column `kind`
@@ -769,7 +769,7 @@ static int64_t hw_next_budget(void) {
 /* The countdown ran out on `o`: sample it, setting RC_HW_SAMPLED and
  * RC_HW_NOTE, unless it is not counted after all. */
 __attribute__((noinline)) static void hw_sample(Obj *o, size_t size) {
-    const TypeInfo *ty = o->ty;
+    const TypeInfo *ty = rt_hw_ty(o);
     uint32_t site = ty->site;
     if (site == 0) site = hw_rt_site(ty->loc);
     if (site == 0) return;
@@ -780,7 +780,7 @@ __attribute__((noinline)) static void hw_sample(Obj *o, size_t size) {
     hw_sample_put(o, site, m, weight);
     pthread_mutex_unlock(&hw_sample_lock);
     hw_count(site, m, 1, weight);
-    o->rc |= RC_HW_SAMPLED | RC_HW_NOTE;
+    o->hw |= RC_HW_SAMPLED | RC_HW_NOTE;
     if (hw_epochs_on) hw_epoch_sample(o, site, 1);
 }
 
@@ -800,8 +800,8 @@ static void hw_unsample(Obj *o) {
  * which it is at least as old as. For trace's edges. */
 static uint32_t hw_birth(const Obj *o) {
     uint32_t b = hw_now();
-    if (o->rc == RC_IMMORTAL) return HW_BIRTH_FOREVER;
-    if ((o->rc & RC_HW_SAMPLED) == 0) return b;
+    if ((o->flags & RC_F_IMMORTAL) != 0) return HW_BIRTH_FOREVER;
+    if ((o->hw & RC_HW_SAMPLED) == 0) return b;
     pthread_mutex_lock(&hw_sample_lock);
     HwSample *e = hw_sample_find(o);
     if (e != NULL) b = e->birth;
@@ -822,8 +822,8 @@ void rt_hw_at(uint32_t loc) {
  * slot's forever count, and its release takes it from there; trace's edges
  * to it stop counting as old. Exempt from age, and from nothing else. */
 void rt_hw_forever(Obj *o) {
-    if (o == NULL || o->rc == RC_IMMORTAL || !hw_on) return;
-    if ((o->rc & RC_HW_SAMPLED) != 0) {
+    if (o == NULL || (o->flags & RC_F_IMMORTAL) != 0 || !hw_on) return;
+    if ((o->hw & RC_HW_SAMPLED) != 0) {
         pthread_mutex_lock(&hw_sample_lock);
         HwSample *e = hw_sample_find(o);
         HwSample got = { 0 };
@@ -1588,8 +1588,8 @@ static void hw_edge_add(Obj *h, Obj *v, uint32_t where) {
     x->birth = hw_birth(v);
     x->task = hw_current_task();
     /* Their releases must take this edge out again (rt.h, RC_HW_NOTE). */
-    if (h->rc != RC_IMMORTAL) h->rc |= RC_HW_NOTE;
-    if (v->rc != RC_IMMORTAL) v->rc |= RC_HW_NOTE;
+    if ((h->flags & RC_F_IMMORTAL) == 0) h->hw |= RC_HW_NOTE;
+    if ((v->flags & RC_F_IMMORTAL) == 0) v->hw |= RC_HW_NOTE;
     if (hw_edge_sites != NULL) {
         __atomic_store_n(&hw_edge_sites[hw_site(h)], 1, __ATOMIC_RELAXED);
         __atomic_store_n(&hw_edge_sites[hw_site(v)], 1, __ATOMIC_RELAXED);
@@ -1682,7 +1682,7 @@ static void hw_trace_slot(uint32_t s, uint8_t on) {
      * report could still print. */
     pthread_mutex_lock(&hw_trace_lock);
     for (uint32_t e = 0; e < hw_edges_used; e++) {
-        if (hw_edges[e].v != NULL && hw_site_of_ty(hw_edges[e].v->ty) == s) hw_edge_remove((int32_t)e);
+        if (hw_edges[e].v != NULL && hw_site_of_ty(rt_hw_ty(hw_edges[e].v)) == s) hw_edge_remove((int32_t)e);
     }
     pthread_mutex_unlock(&hw_trace_lock);
 }
@@ -1720,8 +1720,8 @@ void rt_hw_unstore(Obj *h, uint32_t where) {
  * `const` -- with no store the hook saw. Its references, field by field. */
 void rt_hw_fresh(Obj *o) {
     if (!hw_on || !__atomic_load_n(&rt_hw_tracing, __ATOMIC_RELAXED)) return;
-    const TypeInfo *ty = o->ty;
-    int64_t tag = ty->nfields > 0 && ty->fields[0].tag >= 0 ? *(int64_t *)(void *)(o + 1) : -1;
+    const TypeInfo *ty = rt_hw_ty(o);
+    int64_t tag = ty->nfields > 0 && ty->fields[0].tag >= 0 ? o->tag : -1;
     for (uint32_t i = 0; i < ty->nfields; i++) {
         const RtField *f = &ty->fields[i];
         if (f->tag >= 0 && f->tag != tag) continue;
@@ -1734,7 +1734,7 @@ void rt_hw_fresh(Obj *o) {
  * for a `const` -- holds its elements with no store the hook saw. */
 static void hw_fresh_collection(Obj *o) {
     if (!hw_on) return;
-    const TypeInfo *c = o->ty;
+    const TypeInfo *c = rt_hw_ty(o);
     if (c == &rt_arr_ref_type || c == &rt_lst_ref_type) {
         int64_t n = rt_len_of(o);
         int64_t *d = is_list(o) ? ((Lst *)o)->data : ((Arr *)o)->data;
@@ -1768,7 +1768,7 @@ static void hw_trace_write(const char *text) {
 
 /* "Session.conn", "List element", "Map value": the slot `where` of `h`. */
 static void hw_slot_name(char *buf, size_t cap, const Obj *h, uint32_t where) {
-    const TypeInfo *ty = h->ty;
+    const TypeInfo *ty = rt_hw_ty(h);
     const char *tn = ty->name != NULL ? ty->name : "?";
     if (where == HW_WHERE_ELEM) {
         snprintf(buf, cap, "%s element", tn);
@@ -1778,7 +1778,7 @@ static void hw_slot_name(char *buf, size_t cap, const Obj *h, uint32_t where) {
         snprintf(buf, cap, "%s value", tn);
     } else {
         int64_t tag = ty->nfields > 0 && ty->fields[0].tag >= 0
-                          ? *(const int64_t *)(const void *)(h + 1) : -1;
+                          ? h->tag : -1;
         for (uint32_t i = 0; i < ty->nfields; i++) {
             const RtField *f = &ty->fields[i];
             if (f->offset == where && (f->tag < 0 || f->tag == tag)) {
@@ -1792,14 +1792,14 @@ static void hw_slot_name(char *buf, size_t cap, const Obj *h, uint32_t where) {
 
 /* The slot a report names `o` by: its sample's, if it is sampled -- which
  * knows the line one of the runtime's own types was made at -- and its
- * type record's otherwise. It reads no count word: a report runs on any
+ * type record's otherwise. It reads no count: a report runs on any
  * thread, and `o` may be another's. */
 static uint32_t hw_report_slot(const Obj *o) {
     pthread_mutex_lock(&hw_sample_lock);
     HwSample *e = hw_sample_find(o);
     uint32_t s = e != NULL ? e->site : 0;
     pthread_mutex_unlock(&hw_sample_lock);
-    return s != 0 ? s : hw_site_of_ty(o->ty);
+    return s != 0 ? s : hw_site_of_ty(rt_hw_ty(o));
 }
 
 /* Where `o` was made: its line, for a user type or a sampled object;
@@ -1842,13 +1842,13 @@ static void hw_paths(char *out, size_t cap, size_t *len, Obj *v, Obj **path, int
                                  name, site, cycle ? "  <- cycle" : "");
         if (cycle || at + 1 >= HW_PATH_MAX) continue;
         if (!hw_is_traced(x->h)) {
-            if (at + 1 < depth && hw_site_of_ty(x->h->ty) != 0) {
+            if (at + 1 < depth && hw_site_of_ty(rt_hw_ty(x->h)) != 0) {
                 /* --depth: trace the holder's site from now on (turning a
                  * slot on takes no lock), so its own holders show next. */
-                hw_trace_slot(hw_site_of_ty(x->h->ty), 1);
+                hw_trace_slot(hw_site_of_ty(rt_hw_ty(x->h)), 1);
                 *len += (size_t)snprintf(out + *len, cap - *len,
                                          "  %*s(untraced holder: trace is now on for %s %s)\n",
-                                         2 * at + 2, "", x->h->ty->name, site);
+                                         2 * at + 2, "", rt_hw_ty(x->h)->name, site);
             } else {
                 *len += (size_t)snprintf(out + *len, cap - *len,
                                          "  %*s(untraced holder, past --depth)\n", 2 * at + 2, "");
@@ -1881,7 +1881,7 @@ static void hw_trace_report(uint32_t s, const char *header, HwPick pick, const v
     pthread_mutex_lock(&hw_trace_lock);
     for (uint32_t e = 0; e < hw_edges_used && objects < 100000; e++) {
         Obj *v = hw_edges[e].v;
-        if (v == NULL || (hw_site_of_ty(v->ty) != s && hw_report_slot(v) != s)) continue;
+        if (v == NULL || (hw_site_of_ty(rt_hw_ty(v)) != s && hw_report_slot(v) != s)) continue;
         /* Once per object: at the head of its list of holders. */
         if (hw_edges[e].vprev >= 0) continue;
         if (!pick(&hw_edges[e], arg)) continue;
@@ -2142,9 +2142,9 @@ _Thread_local void *rt_hw_task_slot;
 
 static bool hw_trap_on_leak;
 
-/* The EPOCH field of an object made now, in place in a count word. */
-static inline long hw_hot_bits(const HwHot *h) {
-    return (long)(62 - h->depth) << RC_EPOCH_SHIFT;
+/* The EPOCH field of an object made now, in place in an `hw` word. */
+static inline uint64_t hw_hot_bits(const HwHot *h) {
+    return (uint64_t)(62 - h->depth) << RC_EPOCH_SHIFT;
 }
 
 static HwTask *hw_task_new(HwHot *h) {
@@ -2211,11 +2211,11 @@ static inline void hw_row_add(HwRow *r, uint32_t site, int32_t d) {
 }
 
 static inline unsigned hw_epoch_bits(const Obj *o) {
-    return (unsigned)(((unsigned long)o->rc >> RC_EPOCH_SHIFT) & 63);
+    return (unsigned)(o->hw >> RC_EPOCH_SHIFT) & 63;
 }
 
 static inline void hw_set_epoch(Obj *o, unsigned e) {
-    o->rc = (o->rc & ~RC_EPOCH) | ((long)e << RC_EPOCH_SHIFT);
+    o->hw = (o->hw & ~RC_EPOCH) | ((uint64_t)e << RC_EPOCH_SHIFT);
 }
 
 /* The depth of EPOCH field `e`, if it is one of this task's open epochs;
@@ -2248,7 +2248,7 @@ static void hw_epoch_sample(const Obj *o, uint32_t site, int32_t d) {
 
 /* The slot a sampled object is counted in, for moving it between epochs. */
 static uint32_t hw_sample_site(const Obj *o) {
-    if ((o->rc & RC_HW_SAMPLED) == 0) return 0;
+    if ((o->hw & RC_HW_SAMPLED) == 0) return 0;
     pthread_mutex_lock(&hw_sample_lock);
     HwSample *e = hw_sample_find(o);
     uint32_t s = e != NULL ? e->site : 0;
@@ -2280,8 +2280,7 @@ static inline bool hw_countdown(size_t size) {
 __attribute__((noinline)) static Obj *hw_alloc_counted(size_t size, const TypeInfo *ty) {
     Obj *o = malloc(size);
     if (o == NULL) rt_trap("out of memory");
-    o->ty = ty;
-    o->rc = 1;
+    obj_init(o, 1, 0, ty);
     RC_TRACK_ALLOC();
     if (!hw_on) {
         hw_budget = INT64_MAX; /* rt_hw_program starts this thread's again */
@@ -2290,12 +2289,12 @@ __attribute__((noinline)) static Obj *hw_alloc_counted(size_t size, const TypeIn
     int64_t *countdown = &hw_budget;
     if (hw_epochs_on) {
         HwHot *h = rt_hw_task_slot;
-        long rc = 1 | RC_HW_NOTE | (long)RC_EPOCH_NONE << RC_EPOCH_SHIFT;
+        uint64_t bits = RC_HW_NOTE | (uint64_t)RC_EPOCH_NONE << RC_EPOCH_SHIFT;
         if (h != NULL) {
             h->live++;
-            rc = 1 | RC_HW_NOTE | hw_hot_bits(h);
+            bits = RC_HW_NOTE | hw_hot_bits(h);
         }
-        o->rc = rc;
+        o->hw |= bits;
         hw_budget = HW_ALWAYS;
         countdown = &hw_sample_left;
         int64_t left = hw_sample_left - (int64_t)size;
@@ -2316,7 +2315,7 @@ __attribute__((noinline)) static Obj *hw_alloc_counted(size_t size, const TypeIn
 /* Trace's and the sample table's part of a release. */
 static void hw_free_rest(Obj *o) {
     if (__atomic_load_n(&rt_hw_tracing, __ATOMIC_RELAXED)) hw_trace_free(o);
-    if ((o->rc & RC_HW_SAMPLED) != 0) hw_unsample(o);
+    if ((o->hw & RC_HW_SAMPLED) != 0) hw_unsample(o);
 }
 
 /* A release of an object with RC_HW_NOTE that is not the common case of
@@ -2330,10 +2329,10 @@ __attribute__((noinline)) static void hw_free_slow(Obj *o) {
 }
 
 static inline void hw_free(Obj *o) {
-    long rc = o->rc;
-    if (__builtin_expect((rc & RC_HW_NOTE) == 0, 1)) return;
+    uint64_t hw = o->hw;
+    if (__builtin_expect((hw & RC_HW_NOTE) == 0, 1)) return;
     HwHot *h = rt_hw_task_slot;
-    if (h != NULL && (rc & (RC_EPOCH | RC_HW_SAMPLED)) == hw_hot_bits(h) &&
+    if (h != NULL && (hw & (RC_EPOCH | RC_HW_SAMPLED)) == hw_hot_bits(h) &&
         __atomic_load_n(&rt_hw_tracing, __ATOMIC_RELAXED) == 0) {
         h->live--;
         return;
@@ -2371,7 +2370,7 @@ static void hw_spread_push(HwSpread *w, Obj *o) {
 
 static void hw_spread_visit(void *ctx, Obj *c) {
     HwSpread *w = ctx;
-    if (c != NULL && c->rc != RC_IMMORTAL && hw_epoch_bits(c) < w->target) hw_spread_push(w, c);
+    if (c != NULL && (c->flags & RC_F_IMMORTAL) == 0 && hw_epoch_bits(c) < w->target) hw_spread_push(w, c);
 }
 
 static void hw_adopt(Obj *v, unsigned target) {
@@ -2398,9 +2397,9 @@ static void hw_adopt(Obj *v, unsigned target) {
             hw_trace_owner(o, hw_current_task(), false);
         }
         hw_set_epoch(o, target);
-        o->rc |= RC_HW_NOTE;
+        o->hw |= RC_HW_NOTE;
         if (site != 0) hw_epoch_sample(o, site, 1);
-        if (o->ty->walk != NULL) o->ty->walk(o, hw_spread_visit, &w);
+        if (rt_hw_ty(o)->walk != NULL) rt_hw_ty(o)->walk(o, hw_spread_visit, &w);
     }
     if (w.todo != w.small) free(w.todo);
 }
@@ -2409,7 +2408,7 @@ static void hw_adopt(Obj *v, unsigned target) {
  * (a larger EPOCH field), `v` and what it reaches are adopted into `h`'s. */
 static void hw_epoch_store(Obj *h, Obj *v) {
     unsigned eh = hw_epoch_bits(h);
-    if (v->rc == RC_IMMORTAL || eh <= hw_epoch_bits(v)) return;
+    if ((v->flags & RC_F_IMMORTAL) != 0 || eh <= hw_epoch_bits(v)) return;
     hw_adopt(v, eh);
 }
 
@@ -2417,7 +2416,7 @@ static void hw_epoch_store(Obj *h, Obj *v) {
  * is counted, out of this task's books. Its uniqueness was just checked, so
  * nothing else here reaches any of it. */
 void rt_hw_send(Obj *v) {
-    if (!hw_epochs_on || v == NULL || v->rc == RC_IMMORTAL) return;
+    if (!hw_epochs_on || v == NULL || (v->flags & RC_F_IMMORTAL) != 0) return;
     HwHot *h = rt_hw_task_slot;
     HwSpread w;
     w.todo = w.small;
@@ -2434,7 +2433,7 @@ void rt_hw_send(Obj *v) {
         if (site != 0) hw_epoch_sample(o, site, -1);
         hw_set_epoch(o, RC_EPOCH_TRANSIT);
         if (__atomic_load_n(&rt_hw_tracing, __ATOMIC_RELAXED)) hw_trace_owner(o, NULL, false);
-        if (o->ty->walk != NULL) o->ty->walk(o, hw_spread_visit, &w);
+        if (rt_hw_ty(o)->walk != NULL) rt_hw_ty(o)->walk(o, hw_spread_visit, &w);
     }
     if (w.todo != w.small) free(w.todo);
 }
@@ -2443,7 +2442,7 @@ void rt_hw_send(Obj *v) {
  * argument: what is in transit is counted here from now on, against the
  * epoch the task is in. */
 void rt_hw_receive(Obj *v) {
-    if (!hw_epochs_on || v == NULL || v->rc == RC_IMMORTAL) return;
+    if (!hw_epochs_on || v == NULL || (v->flags & RC_F_IMMORTAL) != 0) return;
     HwHot *h = rt_hw_task_slot;
     if (h == NULL) return;
     hw_adopt(v, 62 - h->depth);

@@ -5,7 +5,7 @@
  * channel's (rt_chan_release) -- and do NOT build with -flto: either lets the
  * C compiler see a free() whose argument is a static string literal object,
  * and it warns -- correctly, as far as it can tell -- with
- * -Wfree-nonheap-object. The RC_IMMORTAL guard makes that path unreachable at
+ * -Wfree-nonheap-object. The RC_F_IMMORTAL guard makes that path unreachable at
  * runtime, but the compiler cannot prove it. Keeping the runtime in its own
  * translation unit is what hides the static objects from that analysis.
  * rc_inc and rc_dec's decrement are inline in rt.h: they never free.
@@ -124,9 +124,9 @@ static inline bool hw_watching(void) {
 #endif
 
 /* A channel is the one object several threads hold at once, so its header
- * says RC_IMMORTAL -- every walk, freeze, copy and uniqueness check already
+ * says RC_F_IMMORTAL -- every walk, freeze, copy and uniqueness check already
  * treats it as shared and leaves its header alone -- and its real count is a
- * separate ATOMIC field of the Chan (rt_chan_new). Only the immortal branch
+ * separate ATOMIC field of the Chan (rt_chan_new). Only the uncounted branch
  * of rc_inc/rc_dec looks at the type, so an ordinary object pays nothing.
  *
  * rc_inc and rc_dec are static inline in rt.h; this file keeps only what
@@ -268,8 +268,8 @@ static void rc_enqueue(Obj *o) {
 
 /* The last reference to a collection went while the runtime was using it.
  * Cold and out of line, like rt_frozen_trap and for the same reason. */
-__attribute__((cold)) static _Noreturn void rt_busy_gone_trap(long rc) {
-    if ((rc & RC_SORTING) != 0) {
+__attribute__((cold)) static _Noreturn void rt_busy_gone_trap(unsigned flags) {
+    if ((flags & RC_F_SORTING) != 0) {
         rt_trap("the last reference to the list went while it was being sorted: "
                 "`cmp` dropped the very list `sort` was called on");
     }
@@ -285,13 +285,15 @@ __attribute__((cold)) static _Noreturn void rt_busy_gone_trap(long rc) {
  * above zero, decrements and releases at zero. rc_release_last is the zero
  * case alone, which the plain rc_dec calls once its decrement reached zero. */
 void rc_dec_last(Obj *o) {
-    if (o->rc == RC_IMMORTAL) return;
-    RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
-    /* The flags and heap watch's fields sit above the count (rt.h), so the
-     * count is the low bits alone: a frozen object is freed like any other
-     * when its last reference goes. */
-    if ((--o->rc & RC_COUNT) != 0) return;
+    RC_ASSERT(o->rc > 0, "decrement below zero");
+    /* The flags are not part of the count (rt.h): a frozen object is freed
+     * like any other when its last reference goes. */
+    if (--o->rc != 0) return;
     rc_release_last(o);
+}
+
+_Noreturn void rt_count_overflow(void) {
+    rt_trap("an object has more than 2147483647 references");
 }
 
 void rc_release_last(Obj *o) {
@@ -299,7 +301,7 @@ void rc_release_last(Obj *o) {
      * middle of sorting or probing would free the buffer under it. The
      * callback that did it -- dropping the field the receiver was read from,
      * say -- is the same bug as changing it, and gets the same answer. */
-    if (__builtin_expect((o->rc & RC_BUSY) != 0, 0)) rt_busy_gone_trap(o->rc);
+    if (__builtin_expect((o->flags & RC_F_BUSY) != 0, 0)) rt_busy_gone_trap(o->flags);
     if (rc_releasing) {
         rc_enqueue(o);
         return;
@@ -364,7 +366,7 @@ void rt_drop_leave(RcDrain *save) {
  * for the length of the operation the receiver is marked, and every path
  * that changes an object refuses a marked one (rt.h, rt_check_mutable).
  *
- * The mark is a bit of the header word the frozen check already loads, so
+ * The mark is a bit of the flags the frozen check already loads, so
  * the common case -- no callback at all, or one that touches nothing -- pays
  * two stores per whole operation and nothing per element: measured below 1%
  * on a 1 000 000-element sort, at the noise floor.
@@ -379,19 +381,18 @@ void rt_drop_leave(RcDrain *save) {
  * nested read of the same receiver -- `m.get(k)` inside that map's own `eq`
  * -- does not clear the outer mark when it returns.
  *
- * An immortal object is never marked: the bits could not be cleared again
- * (RC_IMMORTAL is every bit set), and it does not need them -- it reads as
- * frozen, so sorting it already traps, and a module-constant map's keys can
+ * An immortal object is never marked: it may be in read-only memory, and it
+ * does not need the mark -- it reads as frozen, so sorting it already traps, and a module-constant map's keys can
  * only be ints or strs, which run no program code.
  */
-static bool rc_guard_take(Obj *o, long bit) {
-    if (o->rc == RC_IMMORTAL || (o->rc & bit) != 0) return false;
-    o->rc |= bit;
+static bool rc_guard_take(Obj *o, unsigned flag) {
+    if ((o->flags & (RC_F_IMMORTAL | flag)) != 0) return false;
+    o->flags |= (uint8_t)flag;
     return true;
 }
 
-static void rc_guard_drop(Obj *o, long bit, bool took) {
-    if (took) o->rc &= ~bit;
+static void rc_guard_drop(Obj *o, unsigned flag, bool took) {
+    if (took) o->flags &= (uint8_t)~flag;
 }
 
 /* A `const` block's runtime half (docs/const-decision.md, "`const` is also a
@@ -410,11 +411,11 @@ typedef struct {
     Obj    *objs[];
 } Held;
 
-#define RC_HELD_BITS (RC_FROZEN | RC_HELD)
+#define RC_HELD_BITS (RC_F_FROZEN | RC_F_HELD)
 
 static void held_visit(void *ctx, Obj *c) {
     Held **hp = (Held **)ctx;
-    if (c == NULL || (c->rc & RC_FROZEN) != 0 || c->ty == &rt_str_type) return;
+    if (c == NULL || (c->flags & RC_F_FROZEN) != 0 || c->ty == &rt_str_type) return;
     Held *h = *hp;
     if (h->len == h->cap) {
         int64_t cap = h->cap * 2;
@@ -423,14 +424,14 @@ static void held_visit(void *ctx, Obj *c) {
         h->cap = cap;
         *hp = h;
     }
-    c->rc |= RC_HELD_BITS;
+    c->flags |= RC_HELD_BITS;
     h->objs[h->len++] = c;
 }
 
 int64_t rt_freeze_enter(Obj *o) {
-    /* RC_IMMORTAL has every bit set, so an immortal object is frozen here. */
-    if ((o->rc & RC_FROZEN) != 0 || o->ty == &rt_str_type) return 0;
-    o->rc |= RC_HELD_BITS;
+    /* An immortal object always has RC_F_FROZEN set too. */
+    if ((o->flags & RC_F_FROZEN) != 0 || o->ty == &rt_str_type) return 0;
+    o->flags |= RC_HELD_BITS;
     if (o->ty == NULL || o->ty->walk == NULL) return 1;
     Held *h = malloc(sizeof(Held) + 16 * sizeof(Obj *));
     if (h == NULL) rt_trap("out of memory");
@@ -451,22 +452,27 @@ int64_t rt_freeze_enter(Obj *o) {
 void rt_freeze_leave(Obj *o, int64_t took) {
     if (took == 0) return;
     if (took == 1) {
-        o->rc &= ~RC_HELD_BITS;
+        o->flags &= (uint8_t)~RC_HELD_BITS;
         return;
     }
     Held *h = (Held *)(intptr_t)took;
-    for (int64_t i = 0; i < h->len; i++) h->objs[i]->rc &= ~RC_HELD_BITS;
+    for (int64_t i = 0; i < h->len; i++) h->objs[i]->flags &= (uint8_t)~RC_HELD_BITS;
     free(h);
 }
 
 const TypeInfo rt_str_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                                 &rt_str_type, 0, 1, "str", NULL, 0 };
 
+/* The header of a new object, in one store. */
+static inline void obj_init(Obj *o, uint32_t rc, unsigned flags, const TypeInfo *ty) {
+    *o = (Obj){ .rc = rc, .flags = (uint8_t)flags, .ty = ty };
+    HW_ONLY(o->hw = (uint64_t)(uintptr_t)ty;)
+}
+
 Obj *rt_alloc_immortal(size_t size, const TypeInfo *ty) {
     Obj *o = malloc(size);
     if (o == NULL) rt_trap("out of memory");
-    o->rc = RC_IMMORTAL;
-    o->ty = ty;
+    obj_init(o, 0, RC_F_IMMORTAL | RC_F_FROZEN, ty);
     return o;
 }
 
@@ -477,8 +483,7 @@ Obj *rt_alloc(size_t size, const TypeInfo *ty) {
     HW_ONLY(if (hw_countdown(size)) return hw_alloc_counted(size, ty);)
     Obj *o = malloc(size);
     if (o == NULL) rt_trap("out of memory");
-    o->rc = 1;
-    o->ty = ty;
+    obj_init(o, 1, 0, ty);
     RC_TRACK_ALLOC();
     return o;
 }
@@ -1471,7 +1476,7 @@ static void rt_sort_with(Obj *o, SortCmp cmp) {
      * it a trap instead of a reallocated buffer or a freed element. The
      * mark is set for every sort, not only the ones that can call back:
      * two stores, and one rule is easier to state than two. */
-    bool guard = rc_guard_take(o, RC_SORTING);
+    bool guard = rc_guard_take(o, RC_F_SORTING);
     int64_t *d = slots(o);
 
     int64_t *tmp = malloc(slot_bytes(0, n));
@@ -1489,7 +1494,7 @@ static void rt_sort_with(Obj *o, SortCmp cmp) {
         }
     }
     free(tmp);
-    rc_guard_drop(o, RC_SORTING, guard);
+    rc_guard_drop(o, RC_F_SORTING, guard);
 }
 
 void rt_sort_int(Obj *o) {
@@ -2123,7 +2128,7 @@ static int64_t grown(int64_t cap) {
  * index across program code exactly as `set` does. */
 void rt_map_set(Obj *o, int64_t k, int64_t v) {
     rt_check_mutable(o);
-    bool guard = rc_guard_take(o, RC_PROBING);
+    bool guard = rc_guard_take(o, RC_F_PROBING);
     Map *m = (Map *)o;
     /* Rehash before probing, so a full table can never spin forever. Double
      * only when live entries are what fills it; when the load is mostly
@@ -2149,7 +2154,7 @@ void rt_map_set(Obj *o, int64_t k, int64_t v) {
             hw_let_go(o, (int64_t)(intptr_t)old, HW_WHERE_VALUE);
             hw_hold(o, v, HW_WHERE_VALUE);
         })
-        rc_guard_drop(o, RC_PROBING, guard);
+        rc_guard_drop(o, RC_F_PROBING, guard);
         /* The mark comes off before the release: the value being replaced
          * may be the last of its kind, and its destructor is program code
          * that has every right to change this map. The slot already holds
@@ -2168,28 +2173,28 @@ void rt_map_set(Obj *o, int64_t k, int64_t v) {
     if (m->val_is_ref) rc_inc((Obj *)(intptr_t)v);
     HW_ONLY(if (hw_watching() && m->key_is_ref) hw_hold(o, k, HW_WHERE_KEY);)
     HW_ONLY(if (hw_watching() && m->val_is_ref) hw_hold(o, v, HW_WHERE_VALUE);)
-    rc_guard_drop(o, RC_PROBING, guard);
+    rc_guard_drop(o, RC_F_PROBING, guard);
 }
 
 int64_t rt_map_get(Obj *o, int64_t k) {
     Map *m = (Map *)o;
     if (m->cap == 0) rt_trap("key not in map");
-    bool guard = rc_guard_take(o, RC_PROBING);
+    bool guard = rc_guard_take(o, RC_F_PROBING);
     bool found;
     int64_t i = map_probe(m, k, &found);
     if (!found) rt_trap("key not in map");
     int64_t v = m->slots[i].v;
-    rc_guard_drop(o, RC_PROBING, guard);
+    rc_guard_drop(o, RC_F_PROBING, guard);
     return v;
 }
 
 bool rt_map_has(Obj *o, int64_t k) {
     Map *m = (Map *)o;
     if (m->cap == 0) return false;
-    bool guard = rc_guard_take(o, RC_PROBING);
+    bool guard = rc_guard_take(o, RC_F_PROBING);
     bool found;
     map_probe(m, k, &found);
-    rc_guard_drop(o, RC_PROBING, guard);
+    rc_guard_drop(o, RC_F_PROBING, guard);
     return found;
 }
 
@@ -2197,11 +2202,11 @@ void rt_map_remove(Obj *o, int64_t k) {
     rt_check_mutable(o);
     Map *m = (Map *)o;
     if (m->cap == 0) return;
-    bool guard = rc_guard_take(o, RC_PROBING);
+    bool guard = rc_guard_take(o, RC_F_PROBING);
     bool found;
     int64_t i = map_probe(m, k, &found);
     if (!found) {
-        rc_guard_drop(o, RC_PROBING, guard);
+        rc_guard_drop(o, RC_F_PROBING, guard);
         return;
     }
     Obj *dk = (Obj *)(intptr_t)m->slots[i].k;
@@ -2223,7 +2228,7 @@ void rt_map_remove(Obj *o, int64_t k) {
      * destructor is program code and may look at this map, which must
      * already read as one entry shorter, and may change it, which the mark
      * must no longer refuse. */
-    rc_guard_drop(o, RC_PROBING, guard);
+    rc_guard_drop(o, RC_F_PROBING, guard);
     if (key_is_ref) rc_dec(dk);
     if (val_is_ref) rc_dec(dv);
 }
@@ -2491,7 +2496,7 @@ static rt_chan_waiter_t *wq_drain(rt_chan_wqueue_t *q) {
 }
 
 struct Chan {
-    Obj              hdr;      /* rc is RC_IMMORTAL; `refs` is the count */
+    Obj              hdr;      /* RC_F_IMMORTAL; `refs` is the count */
     int64_t          refs;     /* atomic: every thread holding it counts */
     bool             holds_refs; /* a slot is an object pointer, not a word */
     pthread_mutex_t  lock;
@@ -2553,7 +2558,7 @@ void rt_chan_release(Obj *o) {
 }
 
 /* No drop function: rc_release never sees a channel, whose header count is
- * RC_IMMORTAL; chan_free is its release. */
+ * RC_F_IMMORTAL; chan_free is its release. */
 const TypeInfo rt_chan_type = { NULL, NULL, NULL, NULL, NULL,
                                 NULL, NULL, NULL,
                                 &rt_chan_type, 0, 0, "Chan", NULL, 0 };
@@ -2565,7 +2570,7 @@ Chan *rt_chan_new(int64_t capacity, bool holds_refs) {
      * at once -- that is its whole job -- so it is exempt from the move rule
      * that keeps everything else single-threaded, and its count would race
      * if it were the ordinary non-atomic one. So the header keeps
-     * RC_IMMORTAL, which every walk, copy, freeze and uniqueness check
+     * RC_F_IMMORTAL, which every walk, copy, freeze and uniqueness check
      * already skips, and the real count is `refs`, changed atomically by
      * rc_inc/rc_dec (rt_chan_retain, rt_chan_release above). The last reference
      * frees it (chan_free). Until 0.14 a channel was never freed at all. */
@@ -2807,11 +2812,9 @@ typedef struct {
 static void reach_add(Reach *r, Obj *o);
 
 /* Frozen for good: immortal, or frozen by a snapshot -- not by a `const`
- * block, which sets RC_HELD beside RC_FROZEN and will clear both (rt.h).
- * RC_IMMORTAL has RC_HELD set too, as it has every bit, so it is tested
- * first. */
+ * block, which sets RC_F_HELD beside RC_F_FROZEN and will clear both (rt.h). */
 static inline bool rc_permanent(const Obj *o) {
-    return o->rc == RC_IMMORTAL || (o->rc & (RC_FROZEN | RC_HELD)) == RC_FROZEN;
+    return (o->flags & (RC_F_FROZEN | RC_F_HELD)) == RC_F_FROZEN;
 }
 
 static void reach_grow(Reach *r) {
@@ -2841,7 +2844,7 @@ static void reach_grow(Reach *r) {
 
 /* Record one reference into `o`, and queue it for walking the first time. */
 static void reach_add(Reach *r, Obj *o) {
-    if (o == NULL || o->rc == RC_IMMORTAL) return;
+    if (o == NULL || (o->flags & RC_F_IMMORTAL) != 0) return;
     if (r->freezing && (rc_permanent(o) || o->ty == &rt_str_type)) return;
     if (r->cap == 0 || (r->len + 1) * 10 >= r->cap * 7) reach_grow(r);
 
@@ -2887,7 +2890,7 @@ static bool reach_private(Reach *r, Obj *o) {
     }
     for (int64_t i = 0; i < r->cap; i++) {
         if (r->keys[i] == NULL) continue;
-        if ((r->keys[i]->rc & RC_COUNT) != r->cnt[i]) return false;
+        if (r->keys[i]->rc != r->cnt[i]) return false;
     }
     return true;
 }
@@ -2899,14 +2902,14 @@ static void reach_free(Reach *r) {
 }
 
 void rt_check_unique(Obj *o) {
-    if (o->rc == RC_IMMORTAL) return;
+    if ((o->flags & RC_F_IMMORTAL) != 0) return;
 
     /* The common case by far: a leaf the mover alone holds. Answer it
      * without allocating anything. The frozen flag is not part of the count
      * (rt.h): a frozen value crosses under the same rule as any other,
      * because its count is still not atomic. */
     if (o->ty == NULL || o->ty->walk == NULL) {
-        if ((o->rc & RC_COUNT) != 1) {
+        if (o->rc != 1) {
             rt_trap("value crossing a thread boundary is still referenced "
                     "elsewhere; clone() it, or drop the other reference first");
         }
@@ -3116,15 +3119,9 @@ Obj *rt_snapshot(Obj *o) {
     if (rc_permanent(o) || o->ty == &rt_str_type) return o;
     if (o->ty == NULL || o->ty->walk == NULL) {
         refuse_resource(o);
-        /* A leaf a block froze reads as more than 1 here, its flags being
-         * above the count, so it takes the copy below. Heap watch's fields
-         * are not flags and do not count (rt.h). */
-#if RT_HEAPWATCH
-        if ((o->rc & (RC_COUNT | RC_FLAGS)) == 1) {
-#else
-        if (o->rc == 1) {
-#endif
-            o->rc |= RC_FROZEN;
+        /* A leaf a block froze takes the copy below. */
+        if (o->rc == 1 && (o->flags & RC_F_LOCKED) == 0) {
+            o->flags |= RC_F_FROZEN;
             return o;
         }
     } else {
@@ -3136,11 +3133,11 @@ Obj *rt_snapshot(Obj *o) {
             /* Something a `const` block froze: copy, see above. It is
              * reachable from the block's own name, so the counts would
              * nearly always say "shared" anyway; this makes it always. */
-            if ((r.keys[i]->rc & RC_HELD) != 0) private = false;
+            if ((r.keys[i]->flags & RC_F_HELD) != 0) private = false;
         }
         if (private) {
             for (int64_t i = 0; i < r.cap; i++) {
-                if (r.keys[i] != NULL) r.keys[i]->rc |= RC_FROZEN;
+                if (r.keys[i] != NULL) r.keys[i]->flags |= RC_F_FROZEN;
             }
         }
         reach_free(&r);
@@ -3151,7 +3148,7 @@ Obj *rt_snapshot(Obj *o) {
     CopyMap m = { NULL, NULL, 0, 0 };
     Obj *snap = copy_obj(&m, o);
     for (int64_t i = 0; i < m.cap; i++) {
-        if (m.old[i] != NULL) m.copy[i]->rc |= RC_FROZEN;
+        if (m.old[i] != NULL) m.copy[i]->flags |= RC_F_FROZEN;
     }
     free(m.old);
     free(m.copy);
@@ -3159,14 +3156,12 @@ Obj *rt_snapshot(Obj *o) {
     return snap;
 }
 
-/* One trap for every bit of the header that forbids a change (rt.h,
- * RC_FLAGS). Frozen first, because an immortal object has every bit set and
- * a constant is what it is. */
-_Noreturn void rt_frozen_trap(long rc) {
-    if ((rc & RC_FROZEN) != 0) {
+/* One trap for every flag that forbids a change (rt.h, RC_F_LOCKED). */
+_Noreturn void rt_frozen_trap(unsigned flags) {
+    if ((flags & RC_F_FROZEN) != 0) {
         rt_trap("cannot modify a constant; clone() it for a copy that can be changed");
     }
-    if ((rc & RC_SORTING) != 0) {
+    if ((flags & RC_F_SORTING) != 0) {
         rt_trap("the list changed while it was being sorted: `cmp` may read the "
                 "list being sorted, but not change it");
     }

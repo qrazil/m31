@@ -31,8 +31,7 @@ pub(super) fn emit_type_structs(o: &mut String, m: &Module) {
         writeln!(o, "typedef struct {{").unwrap();
         writeln!(o, "    Obj hdr;").unwrap();
         if t.is_enum {
-            // The same tag and union a value enum has -- the ONLY difference
-            // between the two is the header above and the heap below.
+            // The same union a value enum has; the tag is in the header.
             emit_enum_body(o, t);
         }
         for (fname, fty) in &t.fields {
@@ -82,9 +81,8 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
             // under whoever holds it. That is a bug with no safe
             // continuation, so it traps (docs/destructors-decision.md).
             //
-            // Only the count is set (rt_rc_set_count): heap watch's birth
-            // minute and epoch beside it must survive, because the release
-            // that follows reads them. The frozen bit is never set here
+            // Only the count is set (rt_rc_set_count); the flags and the tag
+            // beside it stay as they are. The frozen flag is never set here
             // anyway: a value that owns a resource can never be
             // frozen for good -- the compiler refuses the `const` and
             // rt_snapshot traps on what it cannot see -- and a `const` block
@@ -184,6 +182,7 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
         )
         .unwrap();
         writeln!(o, "    Obj hdr = n->hdr;").unwrap();
+        writeln!(o, "    hdr.tag = p->hdr.tag;").unwrap();
         writeln!(o, "    *n = *p;").unwrap();
         writeln!(o, "    n->hdr = hdr;").unwrap();
         writeln!(o, "    rt_copy_register(ctx, o, (Obj *)n);").unwrap();
@@ -364,9 +363,18 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
     }
 }
 
-/// An enum's tag and payload union -- the same for a value enum and a boxed
-/// one, which is the point: the only difference between the two is the `Obj`
-/// header a boxed one carries and the heap it lives on.
+/// The C expression for the tag of the boxed enum object `obj`, a pointer to
+/// its `T{tid}` struct.
+pub(super) fn boxed_tag(t: &TypeDef, obj: &str) -> String {
+    if t.tag_in_header() {
+        format!("{obj}->hdr.tag")
+    } else {
+        format!("{obj}->tag")
+    }
+}
+
+/// An enum's tag and payload union. A boxed one's tag is in its object header
+/// (`TypeDef::tag_in_header`); the union is the same for both.
 ///
 /// The payload members are TYPED and per variant, rather than the
 /// machine-word slots shared between variants that boxed enums used to have.
@@ -375,7 +383,9 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
 /// drags `Error` back onto the heap with it. It also spares a `float` payload
 /// the `rt_f2i` round trip a shared slot cost.
 pub(super) fn emit_enum_body(o: &mut String, t: &TypeDef) {
-    writeln!(o, "    int64_t tag;").unwrap();
+    if !t.tag_in_header() {
+        writeln!(o, "    int64_t tag;").unwrap();
+    }
     // The OS-errno variant (`TypeDef::os_errno_variant`) contributes no
     // union member at all: its payload lives inside the tag word itself,
     // packed there by `Inst::EnumPack` and read back by `Inst::EnumPayload`.
@@ -432,7 +442,7 @@ pub(super) fn emit_enum_slot_switch(o: &mut String, t: &TypeDef, action: &str) {
     if !any {
         return;
     }
-    writeln!(o, "    switch (p->tag) {{").unwrap();
+    writeln!(o, "    switch ({}) {{", boxed_tag(t, "p")).unwrap();
     for (tag, v) in t.variants.iter().enumerate() {
         if !v.payload.contains(&IrTy::Ref) {
             continue;
