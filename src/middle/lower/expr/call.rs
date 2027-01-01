@@ -1102,8 +1102,11 @@ impl Lowerer {
             match crate::front::ast::bare(name) {
                 // Text a `bytes` takes without a `str` in between is written
                 // by the language itself (lib/__floatfmt.m31).
-                "__float_append" => format!("{}#append", crate::resolve::stdlib::FLOATFMT),
-                "__int_append" => format!("{}#append_int", crate::resolve::stdlib::FLOATFMT),
+                "__put_float" => format!("{}#put", crate::resolve::stdlib::FLOATFMT),
+                "__put_int" => format!("{}#put_int", crate::resolve::stdlib::FLOATFMT),
+                "__put_small_int" => {
+                    format!("{}#put_small_int", crate::resolve::stdlib::FLOATFMT)
+                }
                 // And a scanned decimal becomes a float there too.
                 "__float_from_decimal" => {
                     format!("{}#from_decimal", crate::resolve::stdlib::FLOATFMT)
@@ -1133,7 +1136,11 @@ impl Lowerer {
                 args: vals,
             });
             // Returns are owned (§5.2).
-            let owned = self.is_ref(ret);
+            // Two of the library's own give what they read where it is, as
+            // an element is (hold.rs, `is_lent`).
+            let part =
+                sig_is_prim && matches!(crate::front::ast::bare(name), "__entry_at" | "__key_at");
+            let owned = self.is_ref(ret) && !part;
             if owned {
                 self.stmt_temps.push(d);
             }

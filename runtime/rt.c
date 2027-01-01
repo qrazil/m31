@@ -1594,7 +1594,16 @@ static inline void lst_grow(Lst *l, int64_t per) {
     l->cap = cap;
 }
 
-void rt_list_push(Obj *o, int64_t v) {
+void rt_list_room(Obj *o, int64_t n) {
+    rt_check_mutable(o);
+    Lst *l = (Lst *)o;
+    if (n <= l->cap) return;
+    if (n > INT64_MAX / 16) rt_trap("out of memory");
+    l->data = buf_grow(&l->hdr, l->data, slot_bytes(0, l->cap, 1), slot_bytes(0, n, 1));
+    l->cap = n;
+}
+
+void rt_list_push_ref(Obj *o, int64_t v) {
     rt_check_mutable(o);
     Lst *l = (Lst *)o;
     lst_grow(l, 1);
@@ -2689,6 +2698,48 @@ bool rt_bytes_utf8(Obj *o, Obj **out) {
     return true;
 }
 
+void rt_bytes_room(Obj *o, int64_t size) {
+    rt_check_mutable(o);
+    Bytes *b = (Bytes *)o;
+    bytes_reserve(b, size);
+    b->len = b->cap;
+}
+
+/* The bytes from RT_TEXT_HEAD to `to` as a str, and `o` is empty. They are
+ * text because the library wrote them: nothing looks at them again. The room
+ * before them is for the header, so that a long text keeps the buffer it was
+ * written into. lib/encoding/json.m31 knows the number (TEXT_START). */
+#define RT_TEXT_HEAD 32
+_Static_assert(sizeof(Str) <= RT_TEXT_HEAD, "a str's header fits before the text");
+
+Obj *rt_bytes_to_text(Obj *o, int64_t to) {
+    rt_check_mutable(o);
+    Bytes *b = (Bytes *)o;
+    if (to < RT_TEXT_HEAD || to >= b->len) rt_trap("index out of range");
+    int64_t n = to - RT_TEXT_HEAD;
+    b->len = 0;
+    /* A heap watch build counts every object where it is made. */
+    if (RT_HEAPWATCH || n < 1024 || (o->flags & RC_F_ARENA) != 0) {
+        return str_new((const char *)b->data + RT_TEXT_HEAD, n);
+    }
+    Str *s = (Str *)(void *)b->data;
+    size_t size = (size_t)to + 1;
+    if ((size_t)b->cap - size > size / 8) {
+        void *less = realloc(s, size);
+        if (less != NULL) s = less;
+    }
+    b->data = rt_buf_alloc(8);
+    if (b->data == NULL) rt_trap("out of memory");
+    b->cap = 8;
+    RT_COUNT(alloc);
+    RC_TRACK_ALLOC();
+    s->hdr = (Obj){ .rc = 1 };
+    s->len = n;
+    s->data = (char *)s + RT_TEXT_HEAD;
+    ((char *)s)[to] = '\0';
+    return &s->hdr;
+}
+
 /* ---- map --------------------------------------------------------------
  *
  * Open addressing with linear probing and a 70% load factor. One allocation
@@ -3044,10 +3095,6 @@ void rt_map_remove(Obj *o, int64_t k) {
         return;
     }
     map_cut(o, i, guard);
-}
-
-int64_t rt_map_len(Obj *o) {
-    return ((Map *)o)->len;
 }
 
 /* Keys and values come out as a List, rather than the map being iterable

@@ -57,6 +57,13 @@ use super::{Lowerer, Val, DESTRUCTOR};
 use crate::front::ast::*;
 use crate::middle::ir::Inst;
 
+/// A call of one of the two `prim`s of lib/encoding/json.m31 that read an
+/// entry where it is. Nothing is counted for what they give: json.stringify
+/// runs no code of the program and changes no container while it walks one.
+pub(super) fn is_lent(e: &Expr) -> bool {
+    matches!(e, Expr::Call(name, ..) if matches!(bare(name), "__entry_at" | "__key_at"))
+}
+
 impl Lowerer {
     /// Hold `v`, the value `e` evaluated to, if it is borrowed from a place
     /// and `later` says something evaluated after it may run user code. See
@@ -131,7 +138,7 @@ impl Lowerer {
                         && self.recv_is_frozen())
             }
             Expr::Field(..) | Expr::Index(..) => self.immortal_place(e) || self.frozen_place(e),
-            _ => false,
+            _ => is_lent(e),
         }
     }
 
