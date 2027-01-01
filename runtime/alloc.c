@@ -1,17 +1,21 @@
-/* The allocator for small blocks: 1 to 256 bytes (docs/allocator.md).
+/* The allocator (docs/allocator.md).
  *
- * CLASSES. A size is rounded up to 8 bytes, which gives 32 classes; class c
- * holds blocks of 8 * c bytes.
+ * CLASSES. A size of up to 256 bytes is rounded up to 8 bytes, which gives
+ * 32 classes; class c holds blocks of 8 * c bytes. Above that, up to 32 KB,
+ * there are 14 more, two for each power of two: 384, 512, 768, 1024 and so
+ * on. A larger block is not in a class (LARGE BLOCKS, below).
  *
- * PAGES. Blocks live in pages of 4 KB, and a page holds blocks of one class.
- * The page's record is its first 64 bytes, so a block finds it by clearing
- * the low 12 bits of its address, and no block needs a header. 64 is also
- * what keeps a block of 16 * k bytes aligned to 16, as malloc's are.
+ * PAGES. Blocks live in pages, and a page holds blocks of one class: 4 KB
+ * for the first 32 classes, 64 KB for the others. The page's record is its
+ * first 64 bytes, so a block finds it by clearing the low bits of its
+ * address, and no block needs a header. 64 is also what keeps a block of
+ * 16 * k bytes aligned to 16, as malloc's are. A page is cut into blocks up
+ * to 4 KB at a time, so the rest of a large one is not touched early.
  *
  * HEAPS. Each OS thread has a heap: for every class the pages that have a
- * free block, and a list of spare pages, which are empty and may be given to
- * any class. Only its own thread touches a heap, so nothing in the usual
- * path is atomic. In practice the threads are the carriers. Any other
+ * free block, and spare pages, which are empty and may be given to any class
+ * of that page size. Only its own thread touches a heap, so nothing in the
+ * usual path is atomic. In practice the threads are the carriers. Any other
  * thread that allocates gets a heap the same way, on its first allocation;
  * the heap of a thread that ended goes to the next thread that needs one.
  *
@@ -19,14 +23,19 @@
  * good. A thread that frees a block of someone else's page pushes it on the
  * page's `returned` list, which is atomic. The push that finds the list
  * empty also puts the page on its heap's `returned` list, and that is how
- * the heap learns of it. The heap looks there when a class has no free block
- * left, before it takes a new page. Until then the block counts as used, so
- * a page with returned blocks is never empty and never reused under the
- * thread that is returning one.
+ * the heap learns of it. The heap looks there each time a class uses up a
+ * page. Until then the block counts as used, so a page with returned blocks
+ * is never empty and never reused under the thread that is returning one.
  *
- * FROM THE SYSTEM. Memory comes in blocks of 2 MB, one mmap each, cut into
- * pages from the start: a page nobody asked for yet is never touched, so it
- * costs no memory. Nothing is given back yet.
+ * FROM THE SYSTEM AND BACK. Memory for pages comes in blocks of 2 MB, one
+ * mmap each, cut into pages from the start: a page nobody asked for yet is
+ * never touched, so it costs no memory. When a heap has more than 1 MB of
+ * spare pages it gives some back (mem_give_back). The addresses stay its
+ * own, and it uses those pages again before it cuts new ones.
+ *
+ * LARGE BLOCKS. Above 32 KB a block is a mapping of its own, unmapped when it
+ * is freed. Its size is in the 64 bytes before it. On Linux it grows by
+ * mremap, which moves the pages and copies nothing.
  *
  * PARKING. A green thread may continue on another carrier after a park, so a
  * function that can park must not keep a heap. None does: no function here
@@ -38,14 +47,24 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #define RT_MEM_OUTLINE __attribute__((noinline))
 
 #if !RT_ALLOC_GLIBC
 
-#define MEM_PAGE  ((size_t)4096)
 #define MEM_HEAD  ((size_t)64)
 #define MEM_BLOCK ((size_t)2 << 20)
+#define MEM_CUT   ((size_t)4096)
+
+/* Spare pages: above MAX bytes a heap gives back until KEEP are left. The
+ * distance saves a heap at the limit from a system call for every page. With
+ * the empty first page each class keeps, at most 1 MB in all, a heap without
+ * live blocks holds 2 MB. */
+#define MEM_SPARE_MAX  ((size_t)1 << 20)
+#define MEM_SPARE_KEEP ((size_t)3 << 18)
+
+#define MEM_SMALL_CLASSES 33 /* classes below this one have 4 KB pages */
 
 /* A free block. Its memory was an object of some other type. */
 typedef struct MemFree {
@@ -63,9 +82,29 @@ typedef struct MemPage {
     struct MemPage *next, *prev;   /* in that list, or the spare list (next) */
     MemFree        *returned;      /* atomic: freed by other threads */
     struct MemPage *returned_next; /* in the heap's list of such pages */
+    uint32_t        cut;           /* bytes cut into blocks, the record included */
 } MemPage;
 
 _Static_assert(sizeof(MemPage) <= MEM_HEAD, "a page's record fits before its blocks");
+
+/* The pages whose memory was given back, which cannot hold a list of
+ * themselves: their addresses, kept in a spare page. That page counts as
+ * spare, and is used like any other once the list is empty. */
+#define MEM_GONE 510
+typedef struct MemGone {
+    struct MemGone *next;
+    size_t          n;
+    MemPage        *page[MEM_GONE];
+} MemGone;
+
+_Static_assert(sizeof(MemGone) <= 4096, "the list fits in a page");
+
+/* Where a heap's empty pages of one size come from, in this order. */
+typedef struct {
+    MemPage *spare;
+    MemGone *gone;
+    char    *fresh, *fresh_end; /* the part of the last 2 MB not cut yet */
+} MemPages;
 
 /* `page[c]` is where class c allocates: the first page of its list. Every
  * other page of the list has a free block; the first may be used up, and it
@@ -73,15 +112,15 @@ _Static_assert(sizeof(MemPage) <= MEM_HEAD, "a page's record fits before its blo
  * from taking and giving up a page each time. */
 struct MemHeap {
     MemPage *page[RT_MEM_CLASSES];
-    MemPage *spare;
-    char    *fresh, *fresh_end;    /* the part of the last 2 MB not cut yet */
+    MemPages small, middle;
+    size_t   spare_bytes;          /* of both; atomic for the report */
     MemPage *returned;             /* atomic */
     MemHeap *idle_next;            /* when its thread has ended */
 #if RT_HEAPWATCH
     /* For the report, which reads them on another thread: written by this
      * heap's thread alone. `live` counts what this thread allocated less
      * what it freed, whoever's page it was, so only the sum over all heaps
-     * means anything. Class 0 of `pages` is the spare list. */
+     * means anything. */
     MemHeap *all_next;
     int64_t  pages[RT_MEM_CLASSES];
     int64_t  live[RT_MEM_CLASSES];
@@ -91,12 +130,7 @@ struct MemHeap {
 /* A class without pages points at this page, and a thread without a heap at
  * this heap: both look used up, so the usual path has no case for them. */
 static MemPage mem_no_page;
-#define NP &mem_no_page
-static MemHeap mem_no_heap = {
-    .page = { NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP,
-              NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP, NP },
-};
-#undef NP
+static MemHeap mem_no_heap = { .page = { [0 ... RT_MEM_CLASSES - 1] = &mem_no_page } };
 
 static _Thread_local MemHeap *mem_heap = &mem_no_heap;
 
@@ -104,53 +138,92 @@ static pthread_mutex_t mem_lock = PTHREAD_MUTEX_INITIALIZER;
 static MemHeap        *mem_idle; /* under mem_lock */
 static pthread_once_t  mem_once = PTHREAD_ONCE_INIT;
 static pthread_key_t   mem_key;
+static size_t          mem_system_page;
 
-#if RT_HEAPWATCH
-static MemHeap *mem_all; /* under mem_lock */
 /* Plain loads and stores, as heapwatch.c's hw_add. */
-#define MEM_COUNT(p, d) \
+#define MEM_ADD(p, d) \
     __atomic_store_n((p), __atomic_load_n((p), __ATOMIC_RELAXED) + (d), __ATOMIC_RELAXED)
+#if RT_HEAPWATCH
+static MemHeap *mem_all;   /* under mem_lock */
+static int64_t  mem_large; /* atomic: bytes of all large blocks */
+#define MEM_COUNT(p, d) MEM_ADD(p, d)
+#define MEM_COUNT_LARGE(d) ((void)__atomic_fetch_add(&mem_large, (int64_t)(d), __ATOMIC_RELAXED))
 #else
 #define MEM_COUNT(p, d) ((void)0)
+#define MEM_COUNT_LARGE(d) ((void)0)
 #endif
 
-/* ---- a thread's heap ----------------------------------------------------- */
+/* ---- classes --------------------------------------------------------------- */
 
-static void mem_heap_leave(void *heap) {
-    MemHeap *h = heap;
-    mem_heap = &mem_no_heap;
-    pthread_mutex_lock(&mem_lock);
-    h->idle_next = mem_idle;
-    mem_idle = h;
-    pthread_mutex_unlock(&mem_lock);
+static inline size_t mem_page_size(unsigned c) {
+    return c < MEM_SMALL_CLASSES ? 4096 : 65536;
 }
 
-static void mem_init(void) {
-    /* Without a key a thread that ends keeps its heap: memory lost, no more. */
-    (void)pthread_key_create(&mem_key, mem_heap_leave);
+static size_t mem_class_size(unsigned c) {
+    if (c < MEM_SMALL_CLASSES) return (size_t)c * 8;
+    unsigned k = c - MEM_SMALL_CLASSES;
+    return ((size_t)RT_SMALL_MAX << (k / 2)) / 2 * (k % 2 == 0 ? 3 : 4);
 }
 
-static MemHeap *mem_heap_join(void) {
-    pthread_once(&mem_once, mem_init);
-    pthread_mutex_lock(&mem_lock);
-    MemHeap *h = mem_idle;
-    if (h != NULL) {
-        mem_idle = h->idle_next;
-    } else if ((h = calloc(1, sizeof *h)) != NULL) {
-        for (unsigned c = 0; c < RT_MEM_CLASSES; c++) h->page[c] = &mem_no_page;
-#if RT_HEAPWATCH
-        h->all_next = mem_all;
-        mem_all = h;
-#endif
-    }
-    pthread_mutex_unlock(&mem_lock);
-    if (h == NULL) return NULL;
-    mem_heap = h;
-    (void)pthread_setspecific(mem_key, h);
-    return h;
+static inline unsigned mem_small_class(size_t n) {
+    return (unsigned)((n + 7) / 8);
+}
+
+/* For RT_SMALL_MAX < n <= RT_MIDDLE_MAX: 2^top < n <= 2^(top + 1). */
+static inline unsigned mem_middle_class(size_t n) {
+    unsigned top = 63u - (unsigned)__builtin_clzll((unsigned long long)n - 1);
+    return MEM_SMALL_CLASSES + 2 * (top - 8) + (n > (size_t)3 << (top - 1));
 }
 
 /* ---- pages ---------------------------------------------------------------- */
+
+static inline MemPages *mem_pages(MemHeap *h, unsigned c) {
+    return c < MEM_SMALL_CLASSES ? &h->small : &h->middle;
+}
+
+/* Let the system have the memory from `lo` to `hi`, in whole pages of its
+ * own, which may be larger than ours. */
+static void mem_discard(char *lo, char *hi) {
+    uintptr_t mask = mem_system_page - 1;
+    uintptr_t a = ((uintptr_t)lo + mask) & ~mask, b = (uintptr_t)hi & ~mask;
+    if (a >= b) return;
+#ifdef __APPLE__
+    (void)madvise((void *)a, b - a, MADV_FREE);
+#else
+    (void)madvise((void *)a, b - a, MADV_DONTNEED);
+#endif
+}
+
+/* Give back spare pages of `size` bytes until the heap has `keep` bytes of
+ * spare pages or none of these. Pages that lie together, as pages emptied
+ * one after another often do, take one system call. */
+static void mem_give_back(MemHeap *h, MemPages *s, size_t size, size_t keep) {
+    char *lo = NULL, *hi = NULL;
+    while (h->spare_bytes > keep && s->spare != NULL) {
+        MemPage *p = s->spare;
+        s->spare = p->next;
+        if (s->gone == NULL || s->gone->n == MEM_GONE) {
+            MemGone *g = (MemGone *)(void *)p;
+            g->next = s->gone;
+            g->n = 0;
+            s->gone = g;
+            continue;
+        }
+        s->gone->page[s->gone->n++] = p;
+        MEM_ADD(&h->spare_bytes, -size);
+        char *at = (char *)p;
+        if (at + size == lo) {
+            lo = at;
+        } else if (at == hi) {
+            hi = at + size;
+        } else {
+            mem_discard(lo, hi);
+            lo = at;
+            hi = at + size;
+        }
+    }
+    mem_discard(lo, hi);
+}
 
 /* A used up page has a free block again. It goes second, so the page the
  * class allocates from stays the same. */
@@ -181,15 +254,20 @@ RT_MEM_OUTLINE static void mem_freed(MemHeap *h, MemPage *p) {
         p->listed = false;
     }
     MEM_COUNT(&h->pages[p->cls], -1);
-    MEM_COUNT(&h->pages[0], 1);
-    p->next = h->spare;
-    h->spare = p;
+    MemPages *s = mem_pages(h, p->cls);
+    MEM_ADD(&h->spare_bytes, mem_page_size(p->cls));
+    p->next = s->spare;
+    s->spare = p;
+    if (h->spare_bytes > MEM_SPARE_MAX) {
+        mem_give_back(h, &h->middle, mem_page_size(MEM_SMALL_CLASSES), MEM_SPARE_KEEP);
+        mem_give_back(h, &h->small, mem_page_size(0), MEM_SPARE_KEEP);
+    }
 }
 
-/* Take back what other threads freed. False when there was nothing. */
-static bool mem_collect(MemHeap *h) {
+/* Take back what other threads freed. */
+static void mem_collect(MemHeap *h) {
+    if (__atomic_load_n(&h->returned, __ATOMIC_RELAXED) == NULL) return;
     MemPage *p = __atomic_exchange_n(&h->returned, NULL, __ATOMIC_ACQUIRE);
-    if (p == NULL) return false;
     while (p != NULL) {
         /* Read first: once `returned` is empty the page may be put on the
          * heap's list again. The exchange is also a release, and the push in
@@ -202,43 +280,99 @@ static bool mem_collect(MemHeap *h) {
         last->next = p->free;
         p->free = list;
         p->used -= n;
-        mem_freed(h, p);
+        if (p->used == 0 || !p->listed) mem_freed(h, p);
         p = next;
     }
-    return true;
 }
 
-/* A page for class `c`, which has none: a spare one, else a new one. */
+/* An empty page for class `c`. NULL when out of memory. */
 static MemPage *mem_page(MemHeap *h, unsigned c) {
-    MemPage *p = h->spare;
-    if (p != NULL) {
-        h->spare = p->next;
-        MEM_COUNT(&h->pages[0], -1);
+    size_t size = mem_page_size(c);
+    MemPages *s = mem_pages(h, c);
+    MemPage *p;
+    if (s->spare != NULL) {
+        p = s->spare;
+        s->spare = p->next;
+        MEM_ADD(&h->spare_bytes, -size);
+    } else if (s->gone != NULL && s->gone->n > 0) {
+        p = s->gone->page[--s->gone->n];
+    } else if (s->gone != NULL) {
+        p = (MemPage *)(void *)s->gone;
+        s->gone = s->gone->next;
+        MEM_ADD(&h->spare_bytes, -size);
     } else {
-        if (h->fresh == h->fresh_end) {
-            void *m = mmap(NULL, MEM_BLOCK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (s->fresh == s->fresh_end) {
+            char *m = mmap(NULL, MEM_BLOCK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
             if (m == MAP_FAILED) return NULL;
-            h->fresh = m;
-            h->fresh_end = h->fresh + MEM_BLOCK;
+            /* Only whole pages at multiples of their size: the ends of a
+             * block that does not start at one are never touched. */
+            s->fresh = m + (-(uintptr_t)m & (size - 1));
+            s->fresh_end = m + MEM_BLOCK - ((uintptr_t)m & (size - 1));
         }
-        p = (MemPage *)(void *)h->fresh;
-        h->fresh += MEM_PAGE;
-        p->heap = h;
+        p = (MemPage *)(void *)s->fresh;
+        s->fresh += size;
     }
+    *p = (MemPage){ .heap = h, .cls = (uint16_t)c, .cut = (uint32_t)MEM_HEAD };
     MEM_COUNT(&h->pages[c], 1);
-    size_t size = (size_t)c * 8;
-    char *at = (char *)p + MEM_HEAD;
-    char *last = at + ((MEM_PAGE - MEM_HEAD) / size - 1) * size;
-    p->free = (MemFree *)(void *)at;
-    for (; at < last; at += size) ((MemFree *)(void *)at)->next = (MemFree *)(void *)(at + size);
-    ((MemFree *)(void *)last)->next = NULL;
-    p->used = 0;
-    p->cls = (uint16_t)c;
     mem_list(h, p);
     return p;
 }
 
-/* ---- blocks --------------------------------------------------------------- */
+/* Cut more blocks from `p`, which has no free one. False when all are. */
+static bool mem_cut(MemPage *p) {
+    size_t size = mem_class_size(p->cls);
+    size_t left = (mem_page_size(p->cls) - p->cut) / size;
+    size_t n = size >= MEM_CUT ? 1 : MEM_CUT / size;
+    if (n > left) n = left;
+    if (n == 0) return false;
+    char *at = (char *)p + p->cut;
+    char *last = at + (n - 1) * size;
+    p->cut += (uint32_t)(n * size);
+    p->free = (MemFree *)(void *)at;
+    for (; at < last; at += size) ((MemFree *)(void *)at)->next = (MemFree *)(void *)(at + size);
+    ((MemFree *)(void *)last)->next = NULL;
+    return true;
+}
+
+/* ---- a thread's heap ----------------------------------------------------- */
+
+static void mem_heap_leave(void *heap) {
+    MemHeap *h = heap;
+    mem_heap = &mem_no_heap;
+    mem_collect(h);
+    pthread_mutex_lock(&mem_lock);
+    h->idle_next = mem_idle;
+    mem_idle = h;
+    pthread_mutex_unlock(&mem_lock);
+}
+
+static void mem_init(void) {
+    mem_system_page = (size_t)sysconf(_SC_PAGESIZE);
+    /* Without a key a thread that ends keeps its heap: memory lost, no more. */
+    (void)pthread_key_create(&mem_key, mem_heap_leave);
+}
+
+static MemHeap *mem_heap_join(void) {
+    pthread_once(&mem_once, mem_init);
+    pthread_mutex_lock(&mem_lock);
+    MemHeap *h = mem_idle;
+    if (h != NULL) {
+        mem_idle = h->idle_next;
+    } else if ((h = calloc(1, sizeof *h)) != NULL) {
+        for (unsigned c = 0; c < RT_MEM_CLASSES; c++) h->page[c] = &mem_no_page;
+#if RT_HEAPWATCH
+        h->all_next = mem_all;
+        mem_all = h;
+#endif
+    }
+    pthread_mutex_unlock(&mem_lock);
+    if (h == NULL) return NULL;
+    mem_heap = h;
+    (void)pthread_setspecific(mem_key, h);
+    return h;
+}
+
+/* ---- blocks in pages ------------------------------------------------------ */
 
 static inline void *mem_take(MemHeap *h, MemPage *p, unsigned c) {
     MemFree *b = p->free;
@@ -250,27 +384,24 @@ static inline void *mem_take(MemHeap *h, MemPage *p, unsigned c) {
     return b;
 }
 
-/* The page class `c` allocates from is used up. NULL when out of memory. */
+/* The page class `c` allocates from has no free block. NULL when out of
+ * memory. */
 RT_MEM_OUTLINE static void *mem_take_slow(unsigned c) {
     MemHeap *h = mem_heap;
     if (h == &mem_no_heap && (h = mem_heap_join()) == NULL) return NULL;
-    MemPage *p = h->page[c];
-    if (p->free == NULL && p != &mem_no_page) {
-        /* It leaves the list until a block of it is freed. */
+    mem_collect(h);
+    for (;;) {
+        MemPage *p = h->page[c];
+        if (p == &mem_no_page && (p = mem_page(h, c)) == NULL) return NULL;
+        if (p->free != NULL || mem_cut(p)) return mem_take(h, p, c);
+        /* Used up: it leaves the list until a block of it is freed. */
         p->listed = false;
-        p = p->next;
-        if (p != NULL) p->prev = NULL;
-        else p = &mem_no_page;
-        h->page[c] = p;
+        h->page[c] = p->next != NULL ? p->next : &mem_no_page;
+        if (p->next != NULL) p->next->prev = NULL;
     }
-    if (p == &mem_no_page && mem_collect(h)) p = h->page[c];
-    if (p == &mem_no_page && (p = mem_page(h, c)) == NULL) return NULL;
-    return mem_take(h, p, c);
 }
 
-/* A block of `n` bytes, 1 to RT_SMALL_MAX. NULL when out of memory. */
-static inline void *rt_small_alloc(size_t n) {
-    unsigned c = (unsigned)((n + 7) / 8);
+static inline void *mem_alloc_class(unsigned c) {
     MemHeap *h = mem_heap;
     MemPage *p = h->page[c];
     if (__builtin_expect(p->free == NULL, 0)) return mem_take_slow(c);
@@ -297,9 +428,10 @@ RT_MEM_OUTLINE static void mem_return(MemPage *p, MemFree *b) {
                                           __ATOMIC_RELAXED));
 }
 
-static inline void rt_small_free(void *block) {
+/* `page` is the size of the pages such a block is in. */
+static inline void mem_free_in(void *block, size_t page) {
     MemFree *b = block;
-    MemPage *p = (MemPage *)((uintptr_t)block & ~(uintptr_t)(MEM_PAGE - 1));
+    MemPage *p = (MemPage *)((uintptr_t)block & ~(uintptr_t)(page - 1));
     MemHeap *h = mem_heap;
     if (__builtin_expect(p->heap != h, 0)) {
         mem_return(p, b);
@@ -315,42 +447,112 @@ static inline void rt_small_free(void *block) {
     }
 }
 
+/* ---- large blocks ---------------------------------------------------------- */
+
+/* The first MEM_HEAD bytes of a large block's mapping. */
+typedef struct {
+    size_t mapped;
+} MemLarge;
+
+static void *mem_large_alloc(size_t n) {
+    if (n > SIZE_MAX / 2) return NULL;
+    size_t size = n + MEM_HEAD;
+    MemLarge *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (m == MAP_FAILED) return NULL;
+    m->mapped = size;
+    MEM_COUNT_LARGE(size);
+    return (char *)m + MEM_HEAD;
+}
+
+static void mem_large_free(void *block) {
+    MemLarge *m = (MemLarge *)(void *)((char *)block - MEM_HEAD);
+    MEM_COUNT_LARGE(-m->mapped);
+    (void)munmap(m, m->mapped);
+}
+
+#ifdef __linux__
+/* <sys/mman.h> has it only with _GNU_SOURCE, which is too late to define
+ * here (sys_libc.c has the same). glibc and musl both export it. */
+extern void *mremap(void *old, size_t old_size, size_t new_size, int flags, ...);
+#define MEM_MAYMOVE 1
+
+static void *mem_large_resize(void *block, size_t n) {
+    if (n > SIZE_MAX / 2) return NULL;
+    MemLarge *m = (MemLarge *)(void *)((char *)block - MEM_HEAD);
+    size_t old = m->mapped, size = n + MEM_HEAD;
+    m = mremap(m, old, size, MEM_MAYMOVE);
+    if (m == MAP_FAILED) return NULL;
+    m->mapped = size;
+    MEM_COUNT_LARGE((int64_t)size - (int64_t)old);
+    return (char *)m + MEM_HEAD;
+}
+#endif
+
+/* ---- by kind ---------------------------------------------------------------- */
+
+/* A block of `n` bytes, which is of kind `kind`. NULL when out of memory. */
+static inline void *rt_mem_alloc(size_t n, unsigned kind) {
+    if (__builtin_expect(kind == RT_SPARE_SMALL, 1)) return mem_alloc_class(mem_small_class(n));
+    if (kind == RT_SPARE_MIDDLE) return mem_alloc_class(mem_middle_class(n));
+    return mem_large_alloc(n);
+}
+
+static inline void rt_mem_free(void *block, unsigned kind) {
+    if (__builtin_expect(kind == RT_SPARE_SMALL, 1)) {
+        mem_free_in(block, 4096);
+    } else if (kind == RT_SPARE_MIDDLE) {
+        mem_free_in(block, 65536);
+    } else {
+        mem_large_free(block);
+    }
+}
+
 #if RT_HEAPWATCH
-/* What every class holds now, added over the heaps; class 0 is the spare
- * pages, all of them unused. Called on any thread. A block another thread
- * returned counts as unused at once. */
-static void rt_mem_use(RtMemUse use[RT_MEM_CLASSES]) {
+/* What every class holds now, added over the heaps. Called on any thread. A
+ * block another thread returned counts as unused at once. */
+static void rt_mem_use(RtMemUse use[RT_MEM_USES]) {
     int64_t pages[RT_MEM_CLASSES] = { 0 }, live[RT_MEM_CLASSES];
+    uint64_t spare = 0;
     for (unsigned c = 0; c < RT_MEM_CLASSES; c++) {
         live[c] = __atomic_load_n(&mem_no_heap.live[c], __ATOMIC_RELAXED);
     }
     pthread_mutex_lock(&mem_lock);
     for (MemHeap *h = mem_all; h != NULL; h = h->all_next) {
+        spare += __atomic_load_n(&h->spare_bytes, __ATOMIC_RELAXED);
         for (unsigned c = 0; c < RT_MEM_CLASSES; c++) {
             pages[c] += __atomic_load_n(&h->pages[c], __ATOMIC_RELAXED);
             live[c] += __atomic_load_n(&h->live[c], __ATOMIC_RELAXED);
         }
     }
     pthread_mutex_unlock(&mem_lock);
-    for (unsigned c = 0; c < RT_MEM_CLASSES; c++) {
+    for (unsigned c = 1; c < RT_MEM_CLASSES; c++) {
         /* The counts move while they are added up. */
-        int64_t held = pages[c] > 0 ? pages[c] * (int64_t)MEM_PAGE : 0;
-        int64_t used = live[c] > 0 ? live[c] * (int64_t)c * 8 : 0;
+        int64_t held = pages[c] > 0 ? pages[c] * (int64_t)mem_page_size(c) : 0;
+        int64_t used = live[c] > 0 ? live[c] * (int64_t)mem_class_size(c) : 0;
         use[c].held = (uint64_t)held;
         use[c].unused = (uint64_t)(held > used ? held - used : 0);
     }
+    use[0] = (RtMemUse){ spare, spare };
+    int64_t large = __atomic_load_n(&mem_large, __ATOMIC_RELAXED);
+    use[RT_MEM_LARGE] = (RtMemUse){ large > 0 ? (uint64_t)large : 0, 0 };
 }
 #endif
 
 #else /* glibc for everything */
 
-/* rt_is_small is never true, so neither is ever called. */
-static inline void *rt_small_alloc(size_t n) { return malloc(n); }
-static inline void rt_small_free(void *block) { free(block); }
+static inline void *rt_mem_alloc(size_t n, unsigned kind) {
+    (void)kind;
+    return malloc(n);
+}
+
+static inline void rt_mem_free(void *block, unsigned kind) {
+    (void)kind;
+    free(block);
+}
 
 #if RT_HEAPWATCH
-static void rt_mem_use(RtMemUse use[RT_MEM_CLASSES]) {
-    memset(use, 0, RT_MEM_CLASSES * sizeof *use);
+static void rt_mem_use(RtMemUse use[RT_MEM_USES]) {
+    memset(use, 0, RT_MEM_USES * sizeof *use);
 }
 #endif
 
@@ -361,32 +563,39 @@ static void rt_mem_use(RtMemUse use[RT_MEM_CLASSES]) {
 /* `n` is at least 1, and the size a buffer is freed or resized with is the
  * one it was made with. NULL when out of memory. */
 RT_MEM_OUTLINE static void *rt_buf_alloc(size_t n) {
-    return rt_is_small(n) ? rt_small_alloc(n) : malloc(n);
+    return rt_mem_alloc(n, rt_mem_kind(n));
 }
 
 RT_MEM_OUTLINE static void *rt_buf_zeroed(size_t n) {
-    if (!rt_is_small(n)) return calloc(1, n);
-    void *p = rt_small_alloc(n);
-    if (p != NULL) memset(p, 0, n);
+    unsigned kind = rt_mem_kind(n);
+    if (kind == RT_SPARE_GLIBC) return calloc(1, n);
+    void *p = rt_mem_alloc(n, kind);
+    /* A new mapping is zero already. */
+    if (p != NULL && kind != RT_SPARE_LARGE) memset(p, 0, n);
     return p;
 }
 
 /* `p` may be NULL. */
 RT_MEM_OUTLINE static void rt_buf_free(void *p, size_t n) {
-    if (rt_is_small(n)) {
-        if (p != NULL) rt_small_free(p);
-    } else {
-        free(p);
-    }
+    if (p != NULL) rt_mem_free(p, rt_mem_kind(n));
 }
 
 /* `p` may be NULL, with `old` 0. On failure the old buffer stays. */
 static void *rt_buf_resize(void *p, size_t old, size_t n) {
     if (p == NULL) return rt_buf_alloc(n);
-    if (!rt_is_small(old) && !rt_is_small(n)) return realloc(p, n);
+#if RT_ALLOC_GLIBC
+    (void)old;
+    return realloc(p, n);
+#else
+#ifdef __linux__
+    if (rt_mem_kind(old) == RT_SPARE_LARGE && rt_mem_kind(n) == RT_SPARE_LARGE) {
+        return mem_large_resize(p, n);
+    }
+#endif
     void *q = rt_buf_alloc(n);
     if (q == NULL) return NULL;
     memcpy(q, p, old < n ? old : n);
     rt_buf_free(p, old);
     return q;
+#endif
 }

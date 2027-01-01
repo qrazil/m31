@@ -458,7 +458,7 @@ src/                   the compiler, one folder per pipeline stage
 runtime/
   rt.h rt.c            the runtime — a SEPARATE translation unit, see §7.1
   rc_debug.h           refcount invariant, compiled in under -DRC_DEBUG
-  alloc.h/.c           the allocator for blocks up to 256 bytes
+  alloc.h/.c           the allocator for objects and collection buffers
   greenthread.h/.c     slab stack allocator, fiber state, ctx-switch glue
   ctx_switch_x86_64.S  the x86-64 context switch itself
   scheduler.h/.c       the M:N scheduler — not yet wired to spawn/Chan

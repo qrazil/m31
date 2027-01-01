@@ -91,7 +91,7 @@ const PAGE: usize = 4096;
 const LEVELS: usize = 7;
 const CELLS: usize = 8;
 const LIFE: usize = 16;
-const MEM_CLASSES: usize = 33;
+const MEM_CLASSES: usize = 48;
 const SLOT_FOREVER: u32 = 1;
 const SLOT_LIMIT: u32 = 2;
 
@@ -452,9 +452,9 @@ impl<'a> Ledger<'a> {
         }
     }
 
-    /// What the allocator for small blocks holds (runtime/alloc.h,
-    /// RtMemUse): bytes held and, of those, unused, by class of 8 bytes;
-    /// entry 0 is its spare pages. All zero in a file from before it, and in
+    /// What the allocator holds (runtime/alloc.h, RtMemUse): bytes held
+    /// and, of those, unused, by size class; entry 0 is its spare pages and
+    /// the last one every block too large for a class. All zero in a file from before it, and in
     /// a program built with -DRT_ALLOC_GLIBC=1.
     pub fn memory(&self) -> Vec<(u64, u64)> {
         (0..MEM_CLASSES)
@@ -604,7 +604,7 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
-/// What the allocator keeps for small blocks without using it: one line,
+/// What the allocator holds and does not use: one line,
 /// and with `all` one more for each size class.
 pub(crate) fn memory_report(l: &Ledger, all: bool) -> String {
     let memory = l.memory();
@@ -613,7 +613,7 @@ pub(crate) fn memory_report(l: &Ledger, all: bool) -> String {
     if held == 0 {
         return String::new();
     }
-    let mut o = format!("allocator: {unused} of {held} bytes held for small blocks are unused\n");
+    let mut o = format!("allocator: {unused} of {held} bytes held are unused\n");
     if !all {
         return o;
     }
@@ -623,7 +623,13 @@ pub(crate) fn memory_report(l: &Ledger, all: bool) -> String {
         }
         let name = match class {
             0 => "spare pages".to_string(),
-            c => format!("{} bytes", c * 8),
+            1..=32 => format!("{} bytes", class * 8),
+            47 => "larger".to_string(),
+            _ => {
+                let step = class - 33;
+                let bytes = (256 << (step / 2)) / 2 * (3 + step % 2);
+                format!("{bytes} bytes")
+            }
         };
         o.push_str(&format!("  {name:<12} {unused:>12} of {held:>12} unused\n"));
     }

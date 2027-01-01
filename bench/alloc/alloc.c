@@ -6,6 +6,8 @@
  *
  * Cases (sizes include the 8-byte object header):
  *   pair     24 bytes, freed at once
+ *   middle   1000 bytes, freed at once
+ *   large    64 KB, every 4 KB written once, freed at once
  *   batch    1000 objects of 24 bytes, then all freed in order
  *   build    1 000 000 objects of 24 bytes, then all freed in order
  *   shuffle  100 000 live objects of 16 to 256 bytes, one at random replaced
@@ -25,8 +27,16 @@ static double now(void) {
     return (double)t.tv_sec * 1e9 + (double)t.tv_nsec;
 }
 
-static void pair(long n) {
-    for (long i = 0; i < n; i++) rc_free(rt_alloc(24, &rt_str_type));
+static void pair(long n, size_t size) {
+    for (long i = 0; i < n; i++) rc_free(rt_alloc(size, &rt_str_type));
+}
+
+static void large(long n) {
+    for (long i = 0; i < n; i++) {
+        Obj *o = rt_alloc(65536, &rt_str_type);
+        for (size_t at = 4096; at < 65536; at += 4096) ((volatile char *)o)[at] = 1;
+        rc_free(o);
+    }
 }
 
 static void batch(long n, long size) {
@@ -87,7 +97,9 @@ int main(int argc, char **argv) {
     const char *c = argc > 1 ? argv[1] : "";
     long n = 20000000;
     double t = now();
-    if (strcmp(c, "pair") == 0) pair(n *= 5);
+    if (strcmp(c, "pair") == 0) pair(n *= 5, 24);
+    else if (strcmp(c, "middle") == 0) pair(n *= 2, 1000);
+    else if (strcmp(c, "large") == 0) large(n /= 100);
     else if (strcmp(c, "batch") == 0) batch(n *= 2, 1000);
     else if (strcmp(c, "build") == 0) batch(n, 1000000);
     else if (strcmp(c, "shuffle") == 0) shuffle(n);

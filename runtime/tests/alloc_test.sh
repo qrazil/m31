@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# The allocator for small blocks (runtime/alloc.c, docs/allocator.md): the
+# The allocator (runtime/alloc.c, docs/allocator.md): the
 # random test of alloc_test.c, on one thread and on eight.
 #
 #   bash runtime/tests/alloc_test.sh [STEPS]      default 1000000 a run
 #
 #   - own allocator, with its counts checked at the end: each compiler at -O2,
 #     and clang with UBSan;
+#     These builds also check that a spike of memory goes back to the system,
+#     and that a large block grows without a copy (Linux);
 #   - own allocator under ASan: what it may not do to memory it does not own;
 #   - own allocator under TSan: blocks freed on another thread;
 #   - glibc (-DRT_ALLOC_GLIBC=1), the switch;
@@ -41,6 +43,13 @@ fuzz() { # fuzz LABEL CC FLAGS...
 for cc in gcc clang; do
     command -v "$cc" >/dev/null || continue
     fuzz "$cc" "$cc" -O2 -DRT_HEAPWATCH
+    if [ "$(uname -s)" = Linux ]; then
+        for t in "spike 1" "spike 8" grow; do
+            # shellcheck disable=SC2086
+            out=$("$WORK/t" $t 2>&1) || bad "$cc" "$t: $out"
+            echo "$out" | tail -1 | sed "s/^/$cc: /"
+        done
+    fi
     fuzz "$cc, glibc" "$cc" -O2 -DRT_ALLOC_GLIBC=1
 done
 

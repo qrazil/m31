@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# What an allocation and a free cost with our allocator for small blocks and
-# with glibc (docs/allocator.md has the table).
+# What an allocation and a free cost with our allocator and with
+# glibc (docs/allocator.md has the table).
 #
 #   ./dev alloc-bench [-n ROUNDS] [-c CORE]
 #
@@ -39,7 +39,7 @@ build glibc -DRT_ALLOC_GLIBC=1
 
 echo "| case | own, ns | glibc, ns | own / glibc |"
 echo "|---|---|---|---|"
-for c in pair batch build shuffle remote; do
+for c in pair middle large batch build shuffle remote; do
     cores=$core
     [ "$c" = remote ] && cores=$core,$((core - 2))
     : >"$WORK/own.t"

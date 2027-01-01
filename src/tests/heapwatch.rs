@@ -192,18 +192,38 @@ fn the_allocators_unused_bytes_are_listed_by_class() {
     let l = Ledger::parse(&b).expect("a ledger");
     assert_eq!(memory_report(&l, true), "", "a ledger without the numbers");
     // Class 3, 24 bytes: two pages, 1000 bytes of them unused; one spare.
-    for (at, v) in [(0, 4096u64), (8, 4096), (48, 8192), (56, 1000)] {
+    // Classes 33, 46 and 47: the first and last middle ones, and large.
+    let uses = [
+        (0, 4096u64, 4096u64),
+        (3, 8192, 1000),
+        (33, 65536, 500),
+        (46, 65536, 32768),
+        (47, 99999, 0),
+    ];
+    for (at, v) in uses
+        .iter()
+        .flat_map(|u| [(u.0 * 16, u.1), (u.0 * 16 + 8, u.2)])
+    {
         b[4096 + 280 + at..][..8].copy_from_slice(&v.to_le_bytes());
     }
     let l = Ledger::parse(&b).expect("a ledger");
-    let total = "allocator: 5096 of 12288 bytes held for small blocks are unused\n";
+    let total = "allocator: 38364 of 243359 bytes held are unused\n";
     assert_eq!(memory_report(&l, false), total);
+    let all = memory_report(&l, true);
+    let lines: Vec<String> = all
+        .lines()
+        .skip(1)
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
     assert_eq!(
-        memory_report(&l, true),
-        format!(
-            "{total}  spare pages          4096 of         4096 unused\n  \
-             24 bytes             1000 of         8192 unused\n"
-        )
+        lines,
+        [
+            "spare pages 4096 of 4096 unused",
+            "24 bytes 1000 of 8192 unused",
+            "384 bytes 500 of 65536 unused",
+            "32768 bytes 32768 of 65536 unused",
+            "larger 0 of 99999 unused",
+        ]
     );
 }
 
