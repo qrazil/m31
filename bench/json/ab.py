@@ -4,13 +4,14 @@
     python3 -I bench/json/ab.py A_ROOT B_ROOT [--files canada,twitter] [--reps 7]
                                 [--budget 0.5] [--pin 2] [--work DIR]
 
-A root is a checkout with target/release/m31c built. Both build this tree's
-bench/json/bench.m31 with their own compiler, library and runtime, the way
-run.py builds it. Every repetition runs A and B directly after each other on
-one core, in alternating order, so a slow or throttled host hits both alike.
+A root is a checkout with target/release/m31c built. Each builds its own
+bench/json/bench.m31 with its own compiler, library and runtime, the way run.py
+builds it, because the library's interface differs between versions; the two
+checksums must agree. Every repetition runs A and B directly after each other
+on one core, in alternating order, so a slow or throttled host hits both alike.
 Printed per file and operation: the median MB/s of each side, and the median
-over the repetitions of B's speed divided by A's. Above 1, B is faster.
-Files are names in $M31_JSON_SCRATCH/corpus.
+over the repetitions of B's speed divided by A's. Above 1, B is faster. Files
+are names in $M31_JSON_SCRATCH/corpus.
 """
 
 import argparse

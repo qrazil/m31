@@ -77,7 +77,7 @@ json.Value Naive.value(int depth) {
     }
     if (first == '{') {
         position = position + 1;
-        Map<str, json.Value> members = {};
+        OrderedMap<str, json.Value> members = {};
         if (did_take('}')) {
             return json.Value.Object(members);
         }

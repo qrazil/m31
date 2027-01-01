@@ -160,7 +160,7 @@ json (107 bytes)
 | content-length: 17
 | connection: close
 | 
-| {"n":7,"ok":true}
+| {"ok":true,"n":7}
 json body: {"a":[1,2],"b":"text"}
 round trip: 200 round trip x-note=kept te=chunked
 keep-alive 1.1 default: true

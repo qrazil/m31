@@ -1,8 +1,8 @@
 import encoding.json;
 
 // JSON, RFC 8259. Every document that parses is written back compact, and
-// the expected text is CPython's `json.loads` then `json.dumps` with sorted
-// keys, compact separators and no ASCII escaping -- except floats, which are
+// the expected text is CPython's `json.loads` then `json.dumps` with
+// compact separators and no ASCII escaping -- except floats, which are
 // spelled the way this language's `to_str` spells them, plus `.0` for a whole
 // number. The error messages are Oro's, with byte positions.
 void round(str text) {
@@ -184,7 +184,7 @@ items.clear();
 match (json.parse("{\"name\": \"lang\", \"tags\": [\"a\", \"b\"], \"n\": 3}")) {
     case Ok(json.Value v): {
         match (v) {
-            case Object(Map<str, json.Value> m): {
+            case Object(OrderedMap<str, json.Value> m): {
                 match (m.get("tags")) {
                     case Some(json.Value t): {
                         match (t) {
@@ -206,7 +206,7 @@ match (json.parse("{\"name\": \"lang\", \"tags\": [\"a\", \"b\"], \"n\": 3}")) {
                             case Str(str s): {
                                 print(s);
                             }
-                            case Object(Map<str, json.Value> o): {
+                            case Object(OrderedMap<str, json.Value> o): {
                                 print(o.size());
                             }
                         }

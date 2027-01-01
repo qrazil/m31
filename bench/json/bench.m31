@@ -130,7 +130,7 @@ Checksum walk(json.Value root) {
                     stack.push(item);
                 }
             }
-            case Object(Map<str, json.Value> members): {
+            case Object(OrderedMap<str, json.Value> members): {
                 for (str key in members.keys()) {
                     sum.strbytes = sum.strbytes + key.size();
                 }
@@ -548,12 +548,12 @@ json.Value stage_values(Spans spans, List<str> strings, List<int> ints, List<flo
     return stack[0][0];
 }
 
-// A Map per object and one set per member, every member's value Null.
+// An OrderedMap per object and one set per member, every member's value Null.
 int stage_maps(List<List<str>> objects) {
     int total = 0;
     json.Value nothing = json.Value.Null;
     for (List<str> keys in objects) {
-        Map<str, json.Value> members = {};
+        OrderedMap<str, json.Value> members = {};
         for (str key in keys) {
             members.set(key, nothing);
         }

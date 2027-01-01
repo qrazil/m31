@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Byte differential and value oracle for lib/encoding/json.m31.
 
-Build a driver (tests/json/jsondrv.m31) with a given compiler and runtime:
+Build the driver of a tree (its tests/json/jsondrv.m31) with its compiler and
+runtime:
 
     python3 -I diff.py --build OUT --m31c ROOT/target/release/m31c --root ROOT [--simd=scalar]
 
@@ -13,6 +14,9 @@ the error kind -- on generated documents and on files:
     python3 -I diff.py --old S/base/jsondrv --new NEW/jsondrv --seed 1 --n 5000 --files S/corpus
 
   prints '<N> byte diffs, <M> error diffs' and exits 1 when either is nonzero.
+  Up to 0.16.0 stringify sorted an object's keys; since then it keeps their
+  order. --sorted compares against such an old driver: every document it
+  accepts is replaced by its own compact output, whose keys are sorted.
 
 Check one driver against CPython's json as a value oracle:
 
@@ -20,7 +24,8 @@ Check one driver against CPython's json as a value oracle:
 
   Every document CPython accepts must give back, at every indent, text that
   CPython reads as the same value: same types (bool, int and float apart),
-  ints equal, floats equal by bit pattern, objects equal as key sets. Every
+  ints equal, floats equal by bit pattern, objects with the same keys in the
+  same order (a repeated key has its first place and its last value). Every
   document CPython rejects must be rejected. The only accepted divergences are
   the ones json.m31 documents: an integer outside int64, nesting past 10 000
   levels and an unpaired surrogate escape are syntax errors, and an infinity
@@ -66,10 +71,10 @@ CHUNK_TIMEOUT = 600
 # --- building ------------------------------------------------------------------
 
 def build(out, m31c, root, simd="simd"):
-    """jsondrv.m31 -> C with `m31c`, linked against ROOT's runtime: the bench recipe."""
+    """ROOT's jsondrv.m31 -> C with `m31c`, linked against ROOT's runtime: the bench recipe."""
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     source = out + ".c"
-    subprocess.run([m31c, "-emit-c", os.path.join(HERE, "jsondrv.m31"), "--out", source], check=True)
+    subprocess.run([m31c, "-emit-c", os.path.join(root, "tests", "json", "jsondrv.m31"), "--out", source], check=True)
     arch = subprocess.run(["bash", "-c", '. runtime/arch.sh && printf "%s\\n%s" "$RT_REACTOR_C" "$RT_CTX_ASM"'],
                           cwd=root, check=True, capture_output=True, text=True).stdout.split("\n")
     runtime = os.path.join(root, "runtime")
@@ -216,6 +221,22 @@ def compare(old, new, show):
     return byte_diffs, error_diffs
 
 
+def with_sorted_keys(driver, files, work):
+    """`files`, each that `driver` accepts replaced by its compact output."""
+    records = run_driver(driver, files, [0], work, "sort")
+    out = os.path.join(work, "sorted")
+    os.makedirs(out, exist_ok=True)
+    result = []
+    for index, path in enumerate(files):
+        kind, payload = records.get((path, 0), ("missing", b""))
+        if kind == "ok":
+            path = os.path.join(out, "%06d.json" % index)
+            with open(path, "wb") as handle:
+                handle.write(payload)
+        result.append(path)
+    return result
+
+
 # --- python value oracle -------------------------------------------------------------
 
 def reject_constant(name):
@@ -330,7 +351,7 @@ def same(left, right):
                 return False
             stack.extend(zip(a, b))
         elif isinstance(a, dict):
-            if a.keys() != b.keys():
+            if list(a) != list(b):
                 return False
             stack.extend((a[key], b[key]) for key in a)
         elif a != b:
@@ -414,6 +435,8 @@ def main():
     parser.add_argument("--show", type=int, default=20, help="diffs to print")
     parser.add_argument("--simd", choices=["simd", "scalar"], default="simd",
                         help="vector lowering for --build")
+    parser.add_argument("--sorted", action="store_true",
+                        help="give both drivers the documents as --old writes them, keys sorted")
     parser.add_argument("--doc", action="store_true", help="drive --new through json.Doc")
     args = parser.parse_args()
 
@@ -426,6 +449,8 @@ def main():
         parser.error("--simd applies to --build only")
     if not args.new or (not args.old and not args.oracle):
         parser.error("give --old and --new, or --oracle python and --new")
+    if args.sorted and not args.old:
+        parser.error("--sorted needs --old")
     new_driver = [os.path.abspath(args.new)]
     if args.doc:
         new_driver.append("--doc")
@@ -440,6 +465,8 @@ def main():
     try:
         files = collect(args.files) + generated(work, args.seed, args.n)
         print("%d documents (%d generated, seed %d)" % (len(files), args.n, args.seed))
+        if args.sorted:
+            files = with_sorted_keys([os.path.abspath(args.old)], files, work)
         new, deep = drive(new_driver, files, work, "new")
         print("%d records, %d deep documents at indent 0 only" % (len(new), deep))
         failed = 0

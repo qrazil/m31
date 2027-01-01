@@ -2,7 +2,7 @@
 "top"
 42
 stringify error: nan and infinity are not JSON serializable
-{"j":3,"k":4}
+{"k":4,"j":3}
 {"long key one":[3],"long key two":2}
 error: invalid JSON
 error: invalid JSON
