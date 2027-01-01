@@ -24,9 +24,10 @@ impl Lowerer {
     fn lower_stmt(&mut self, s: &Stmt) -> Result<(), Diag> {
         // The line an allocation in this statement is counted against, by
         // heap watch, unless an expression in it is on a line of its own.
-        let line = super::stmt_span(s).line;
-        if line > 0 {
-            self.cur_line = line;
+        let span = super::stmt_span(s);
+        if span.line > 0 {
+            self.cur_line = span.line;
+            self.cur_span = span;
         }
         match s {
             Stmt::Decl {
@@ -97,6 +98,9 @@ impl Lowerer {
                         // `this` is, in each of its methods.
                         if let Some(tid) = self.const_recv() {
                             return Err(self.const_type_write(tid, *span));
+                        }
+                        if self.recv_view {
+                            return Err(self.const_method_write(name, *span));
                         }
                         // Walk to the object that actually owns the field.
                         let (owner, owner_tid) = if path.len() == 1 {
@@ -429,7 +433,7 @@ impl Lowerer {
                     let mark = self.stmt_temps.len();
                     let v = self.lower_slot(a, p, &module)?;
                     self.refuse_simd_outside_locals(v.ty, a.span(), "a spawn argument")?;
-                    self.refuse_unfrozen_spawn_arg(a, p, v.ty)?;
+                    self.refuse_borrowed_spawn_arg(a, p)?;
                     if !self.assignable(v.ty, p.ty) {
                         return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
                     }

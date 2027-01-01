@@ -1,0 +1,45 @@
+// A view goes on to other functions, `const` or not, while the caller's own
+// lock or `const` block is still on: a lock inside a lock ends nothing early.
+type Box {
+    int n;
+    List<Box> kids;
+}
+
+int larger(int a, int b) {
+    if (a > b) {
+        return a;
+    }
+    return b;
+}
+
+int depth(const Box b, Box out) {
+    int d = 1;
+    for (Box k in b.kids) {
+        d = larger(d, 1 + depth(k, out));
+    }
+    out.n = out.n + 1;
+    return d;
+}
+
+int plain(Box b) {
+    return b.n + b.kids.size();
+}
+
+int outer(const Box b, Box out) {
+    int d = depth(b, out);
+    out.n = out.n + plain(b);
+    return d;
+}
+
+void go(Box b, Box out) {
+    print(outer(b, out));
+    const b {
+        print(outer(b, out));
+        print(plain(b));
+    }
+    b.n = 5;
+    print(outer(b, out));
+    print(out.n);
+}
+
+go(Box(1, [Box(2, []), Box(3, [Box(4, [])])]), Box(0, []));

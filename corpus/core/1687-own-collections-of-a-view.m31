@@ -1,0 +1,48 @@
+// A function may put a part of a view into a list, a map or an object it
+// makes itself, and change that, as long as the part does not leave with it.
+type Item {
+    str name;
+    int weight;
+}
+
+type Shelf {
+    List<Item> items;
+    Item first;
+}
+
+int kept(const Shelf s, int least) {
+    List<Item> heavy = [];
+    Map<str, Item> named = {};
+    for (Item i in s.items) {
+        if (i.weight >= least) {
+            heavy.push(i);
+        }
+        named.set(i.name, i);
+    }
+    heavy.reverse();
+    int n = 0;
+    for (Item i in heavy) {
+        n = n * 10 + i.weight;
+    }
+    return n * 100 + named.size();
+}
+
+int swapped(const Shelf s) {
+    Shelf c = clone(s);
+    c.first = Item("new", 1);
+    c.items = [];
+    return c.first.weight + c.items.size() + s.items.size();
+}
+
+Item copied(const Shelf s) {
+    Item i = clone(s.first);
+    i.weight = i.weight + 1;
+    return i;
+}
+
+Item a = Item("a", 3);
+Shelf s = Shelf([a, Item("b", 1), Item("c", 5)], a);
+print(kept(s, 2));
+print(swapped(s));
+print(copied(s).weight);
+print(s.first.weight);

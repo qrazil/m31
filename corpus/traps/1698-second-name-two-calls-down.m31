@@ -1,0 +1,33 @@
+// The write is two calls below the function that has the view, through an
+// object that leads to the same map.
+type Cache {
+    Map<str, int> seen;
+}
+
+type Site {
+    Cache cache;
+    int hits;
+}
+
+void note(Cache c, str k) {
+    c.seen.set(k, c.seen.size());
+}
+
+void visit(Site s, str k) {
+    s.hits = s.hits + 1;
+    note(s.cache, k);
+}
+
+int walk(const Map<str, int> seen, Site s) {
+    for (str k in seen.keys()) {
+        visit(s, k + "+");
+    }
+    return seen.size();
+}
+
+Site s = Site(Cache({}), 0);
+s.cache.seen.set("a", 1);
+Site t = Site(Cache({}), 0);
+print(walk(s.cache.seen, t));
+print(t.hits);
+print(walk(s.cache.seen, s));

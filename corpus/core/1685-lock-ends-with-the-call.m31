@@ -1,0 +1,40 @@
+// The lock around a call is gone when the call is: on a return from the
+// middle, for two locked arguments, and around each turn of a loop.
+type Box {
+    int n;
+    List<int> xs;
+}
+
+int add(const Box from, Box to) {
+    if (from.n > 100) {
+        return 0;
+    }
+    to.n = to.n + from.n;
+    to.xs.push(from.xs.size());
+    return to.n;
+}
+
+void pair(const Box a, const Box b, Box to) {
+    to.n = a.n * b.n;
+}
+
+void go(Box a, Box b, Box c) {
+    for (int i in 0 .. 5) {
+        print(add(a, b));
+        a.n = a.n + 1;
+        a.xs.push(i);
+    }
+    pair(a, b, c);
+    a.n = c.n;
+    b.n = 101;
+    print(add(b, a));
+    b.n = 2;
+    print(add(b, a));
+}
+
+Box a = Box(1, []);
+Box b = Box(1, []);
+Box c = Box(0, []);
+go(a, b, c);
+print(a.n + b.n + c.n);
+print(a.xs.size() + b.xs.size());

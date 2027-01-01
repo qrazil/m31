@@ -393,7 +393,6 @@ impl Lowerer {
             let mut vals = vec![o.val()];
             for (a, p) in slots.iter().zip(decl.params.iter()) {
                 let mut v = self.lower_expr_as(a, p.ty)?;
-                self.refuse_unfrozen_arg(a, p, v.ty)?;
                 if !self.accept(&mut v, p.ty) {
                     return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
                 }
@@ -552,9 +551,7 @@ impl Lowerer {
     ) -> Result<Val, Diag> {
         let is_default = p.default.as_ref().is_some_and(|d| std::ptr::eq(d, a));
         if !is_default {
-            let v = self.lower_expr_as(a, p.ty)?;
-            self.refuse_unfrozen_arg(a, p, v.ty)?;
-            return Ok(v);
+            return self.lower_expr_as(a, p.ty);
         }
         let module = if module.is_empty() {
             self.cur_module.clone()
@@ -564,18 +561,13 @@ impl Lowerer {
         let saved_module = std::mem::replace(&mut self.cur_module, module.clone());
         let saved_scopes = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
         let saved_recv = self.recv.take();
-        // A `const` parameter's default is checked like an argument, in
-        // the declaring module with no locals: only a constant passes.
-        let r = self
-            .lower_expr_as(a, p.ty)
-            .and_then(|v| self.refuse_unfrozen_arg(a, p, v.ty).map(|_| v))
-            .and_then(|mut v| {
-                if self.accept(&mut v, p.ty) {
-                    Ok(v)
-                } else {
-                    Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)))
-                }
-            });
+        let r = self.lower_expr_as(a, p.ty).and_then(|mut v| {
+            if self.accept(&mut v, p.ty) {
+                Ok(v)
+            } else {
+                Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)))
+            }
+        });
         self.cur_module = saved_module;
         self.scopes = saved_scopes;
         self.recv = saved_recv;

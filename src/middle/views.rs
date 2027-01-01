@@ -1,0 +1,869 @@
+//! `const` parameters and the receivers of `const` methods: deep read-only
+//! views (docs/const-decision.md).
+//!
+//! Two promises, kept here on the IR as the lowering leaves it:
+//!
+//!   - **The function changes nothing through a view**, does not store it
+//!     where something could be changed later, and does not return it
+//!     (`check`). The lowering refuses what it can see while it reads the
+//!     function; this looks through locals, calls and lambdas, with the
+//!     answers of src/middle/keeps.rs.
+//!   - **Nobody else changes it during the call.** Everything a function can
+//!     change is reached through one of its arguments, since there are no
+//!     global variables and another thread shares nothing. So only another
+//!     argument can be a second name for a part of the view. Where that
+//!     cannot be ruled out, `lock` puts the argument under the deep lock of a
+//!     `const` block for the length of the call, and a write through the
+//!     second name traps.
+//!
+//! Every pass after this one, and the lowering itself (`frozen_place`), then
+//! reads through a view without holding or checking anything.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use super::hoist;
+use super::ir::{Block, BlockId, Func, Inst, IrTy, Module, Source, Term, Value};
+use super::keeps::{changes_first, made_here, prim_writes, Fate, Keeps, Made};
+use super::loops::Doms;
+use super::reach::{Set, Types};
+use crate::front::ast::bare;
+use crate::front::diag::{Diag, Span};
+
+/// Whether any function of the program has a view.
+fn any(m: &Module) -> bool {
+    m.funcs.iter().any(|f| !f.frozen_params.is_empty())
+}
+
+/// Everything `const` asks of a program once it is lowered. The inner error
+/// names value enums the lowering has to make objects (`lock`).
+pub fn settle(m: &mut Module) -> Result<Result<(), BTreeSet<String>>, Diag> {
+    let types = Types::of(m, false);
+    front(m, &types);
+    if !any(m) {
+        return Ok(Ok(()));
+    }
+    let keeps = Keeps::views(m, &types, &[]);
+    check(m, &types, &keeps)?;
+    Ok(lock(m, &types, &keeps))
+}
+
+/// A view may be put into an object the function makes itself: keeps.rs
+/// follows that object, and says so if the view leaves with it.
+fn breaks(f: Fate) -> bool {
+    writes(f) || f.kept() || f.kept_inside() || f.returned_inside()
+}
+
+/// A write the function makes, not one a destructor may make: the view keeps
+/// alive what it leads to, so releasing a reference to a part of it is never
+/// the last release.
+fn writes(f: Fate) -> bool {
+    f.changed() || f.changed_inside() || f.changed_by_call()
+}
+
+/// Refuse a function that breaks the promise of one of its views.
+fn check(m: &Module, types: &Types, keeps: &Keeps) -> Result<(), Diag> {
+    for (fi, f) in m.funcs.iter().enumerate() {
+        for v in &f.frozen_params {
+            if types.can_change(f.ty_of(*v)) && breaks(keeps.at(fi, *v)) {
+                return Err(Blame::new(m, types, keeps, fi, *v).diag());
+            }
+        }
+    }
+    // The runtime calls these itself, and locks nothing.
+    for t in &m.types {
+        for name in [&t.cmp, &t.hash, &t.eq].into_iter().flatten() {
+            let Some(fi) = m.funcs.iter().position(|f| f.name == *name) else {
+                continue;
+            };
+            let f = &m.funcs[fi];
+            for v in &f.frozen_params {
+                let other = f.params.iter().find(|p| {
+                    *p != v
+                        && types.meet(&types.reach(f.ty_of(**p)), &types.reach(f.ty_of(*v)))
+                        && (writes(keeps.at(fi, **p)) || keeps.at(fi, **p).changed_by_drop())
+                });
+                if other.is_some() {
+                    let s = &m.sources[fi];
+                    let p = f
+                        .params
+                        .iter()
+                        .position(|p| p == v)
+                        .expect("its own parameter");
+                    return Err(Diag::new(
+                        s.params[p].span,
+                        format!(
+                            "{}, and this method changes its other operand, which can be \
+                             the same object; a comparison changes neither",
+                            s.params[p].name
+                        ),
+                    )
+                    .in_module(&s.module));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Finds the line that breaks a view's promise, for the diagnostic.
+struct Blame<'a> {
+    m: &'a Module,
+    types: &'a Types,
+    keeps: &'a Keeps,
+    index: HashMap<&'a str, usize>,
+    fi: usize,
+    view: Value,
+    /// Values that are the view or a part of it (true), and values that hold
+    /// a part of it and may be changed themselves (false).
+    part: HashMap<Value, bool>,
+    made: Vec<Made>,
+}
+
+impl<'a> Blame<'a> {
+    fn new(m: &'a Module, types: &'a Types, keeps: &'a Keeps, fi: usize, view: Value) -> Self {
+        let index = m.funcs.iter().enumerate();
+        let mut b = Blame {
+            m,
+            types,
+            keeps,
+            index: index.map(|(i, f)| (f.name.as_str(), i)).collect(),
+            fi,
+            view,
+            part: HashMap::from([(view, true)]),
+            made: made_here(m, &m.funcs[fi]),
+        };
+        b.spread();
+        b
+    }
+
+    fn func(&self) -> &'a Func {
+        &self.m.funcs[self.fi]
+    }
+
+    /// Whether the function did not make the object itself.
+    fn elsewhere(&self, obj: &Value) -> bool {
+        self.made[obj.0 as usize] == Made::Elsewhere
+    }
+
+    fn mark(&mut self, v: Value, part: bool) -> bool {
+        if !self.types.can_change(self.func().ty_of(v)) {
+            return false;
+        }
+        let old = self
+            .part
+            .insert(v, part || self.part.get(&v) == Some(&true));
+        old != self.part.get(&v).copied()
+    }
+
+    /// What a call does with argument `i`.
+    fn fate(&self, i: &Inst, arg: usize) -> Option<Fate> {
+        match i {
+            Inst::CallIface { slot, .. } => Some(self.keeps.slot(*slot as usize, arg)),
+            Inst::Call { func, .. } if self.index.contains_key(func.as_str()) => {
+                Some(self.keeps.param(func, arg))
+            }
+            _ => None,
+        }
+    }
+
+    fn spread(&mut self) {
+        let f = self.func();
+        loop {
+            let mut grew = false;
+            for b in &f.blocks {
+                for i in &b.insts {
+                    match i {
+                        Inst::LoadField { dst, obj, .. } | Inst::EnumPayload { dst, obj, .. }
+                            if self.part.contains_key(obj) =>
+                        {
+                            grew |= self.mark(*dst, true);
+                        }
+                        Inst::ToIface { dst, src } => {
+                            if let Some(p) = self.part.get(src).copied() {
+                                grew |= self.mark(*dst, p);
+                            }
+                        }
+                        Inst::EnumClone { dst, src, .. } if self.part.contains_key(src) => {
+                            grew |= self.mark(*dst, false);
+                        }
+                        Inst::EnumPack { dst, args, .. }
+                            if args.iter().any(|a| self.part.contains_key(a)) =>
+                        {
+                            grew |= self.mark(*dst, false);
+                        }
+                        Inst::StoreField { obj, val, .. }
+                            if !self.elsewhere(obj) && self.part.contains_key(val) =>
+                        {
+                            grew |= self.mark(*obj, false);
+                        }
+                        Inst::Call { dst, args, func } if func.as_str() != "rt_snapshot" => {
+                            for (k, a) in args.iter().enumerate() {
+                                if !self.part.contains_key(a) {
+                                    continue;
+                                }
+                                let put = k > 0
+                                    && changes_first(func)
+                                    && !func.starts_with("rt_bytes_")
+                                    && !self.elsewhere(&args[0]);
+                                if put {
+                                    grew |= self.mark(args[0], false);
+                                }
+                                let Some(dst) = dst else { continue };
+                                match self.fate(i, k) {
+                                    Some(fate) if fate.returned_inside() => {
+                                        let (d, a) = (f.ty_of(*dst), f.ty_of(*a));
+                                        let same = self
+                                            .types
+                                            .meet(&self.types.held(d), &self.types.reach(a));
+                                        grew |= self.mark(*dst, same);
+                                    }
+                                    Some(_) => {}
+                                    None => {
+                                        let read =
+                                            matches!(func.as_str(), "rt_index_get" | "rt_map_get");
+                                        let copy = matches!(
+                                            func.as_str(),
+                                            "rt_seq_clone"
+                                                | "rt_map_clone"
+                                                | "rt_map_values"
+                                                | "rt_map_keys"
+                                                | "rt_seq_slice"
+                                                | "rt_array_new"
+                                                | "rt_list_repeat"
+                                        );
+                                        if read || copy {
+                                            grew |= self.mark(*dst, read);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Inst::CallIface {
+                            dst: Some(dst),
+                            args,
+                            ..
+                        } => {
+                            for (k, a) in args.iter().enumerate() {
+                                if self.part.contains_key(a)
+                                    && self.fate(i, k).is_some_and(|x| x.returned_inside())
+                                {
+                                    grew |= self.mark(*dst, true);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for (to, args) in edges(&b.term) {
+                    for (p, a) in f.block(to).params.iter().zip(args) {
+                        if let Some(part) = self.part.get(a).copied() {
+                            grew |= self.mark(*p, part);
+                        }
+                    }
+                }
+            }
+            if !grew {
+                return;
+            }
+        }
+    }
+
+    /// Why this instruction breaks the promise, if it does.
+    fn reason(&self, i: &Inst) -> Option<String> {
+        let within = |v: &Value| self.part.contains_key(v);
+        let is_part = |v: &Value| self.part.get(v) == Some(&true);
+        let changes = || "and this changes it".to_string();
+        let stores = || "and this stores it where it could be changed later".to_string();
+        match i {
+            Inst::StoreField { obj, .. } if is_part(obj) => Some(changes()),
+            Inst::StoreField { obj, val, .. } if within(val) && self.elsewhere(obj) => {
+                Some(stores())
+            }
+            Inst::Spawn { args, .. } if args.iter().any(within) => {
+                Some("and this hands it to another thread".to_string())
+            }
+            Inst::Call { args, .. } | Inst::CallIface { args, .. } => {
+                for (k, a) in args.iter().enumerate().filter(|(_, a)| within(a)) {
+                    if let Some(fate) = self.fate(i, k) {
+                        let name = self.callee(i);
+                        let (own, inside) = (fate.changed(), fate.changed_inside());
+                        if (own && is_part(a)) || inside || fate.changed_by_call() {
+                            return Some(format!("and `{name}` may change what it is given here"));
+                        }
+                        if fate.kept() || fate.kept_inside() {
+                            return Some(format!("and `{name}` may keep what it is given here"));
+                        }
+                        continue;
+                    }
+                    let Inst::Call { func, .. } = i else { continue };
+                    if k == 0 && changes_first(func) {
+                        if is_part(a) {
+                            return Some(changes());
+                        }
+                        continue;
+                    }
+                    if changes_first(func) && k > 0 {
+                        // `bytes.extend` copies what it is given.
+                        if !func.starts_with("rt_bytes_") && self.elsewhere(&args[0]) {
+                            return Some(stores());
+                        }
+                        continue;
+                    }
+                    let prim = self.m.prim_targets.contains(func);
+                    let native = self.m.natives.contains_key(func);
+                    if prim || native {
+                        if prim_writes(func).is_none_or(|w| w.contains(&k)) {
+                            return Some("and this writes into it".to_string());
+                        }
+                        continue;
+                    }
+                    if func == "rt_chan_send" {
+                        return Some(stores());
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn callee(&self, i: &Inst) -> String {
+        match i {
+            Inst::CallIface { name, .. } => name.clone(),
+            Inst::Call { func, .. } => called(func),
+            _ => String::new(),
+        }
+    }
+
+    fn diag(&self) -> Diag {
+        let f = self.func();
+        let src = &self.m.sources[self.fi];
+        let p = f.params.iter().position(|p| *p == self.view);
+        let p = &src.params[p.expect("a view is a parameter")];
+        let mut found: Option<(Span, String)> = None;
+        let mut see = |at: Span, why: String| {
+            let first = found
+                .as_ref()
+                .is_none_or(|(s, _)| (at.line, at.col) < (s.line, s.col));
+            if first {
+                found = Some((at, why));
+            }
+        };
+        for (b, block) in f.blocks.iter().enumerate() {
+            for (k, i) in block.insts.iter().enumerate() {
+                if let Some(why) = self.reason(i) {
+                    see(src.insts[b][k], why);
+                }
+            }
+            if let Term::Ret { val: Some(v) } = &block.term {
+                if self.part.contains_key(v) {
+                    see(
+                        src.terms[b],
+                        "and this returns it, or a part of it, to a caller that could \
+                         change it; return a copy"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        let (at, why) = found.unwrap_or_else(|| {
+            let why = "and the function may change it, keep it or return it";
+            (p.span, why.to_string())
+        });
+        Diag::new(at, format!("{}, a deep read-only view, {why}", p.name)).in_module(&src.module)
+    }
+}
+
+fn edges(t: &Term) -> Vec<(super::ir::BlockId, &Vec<Value>)> {
+    match t {
+        Term::Jump { to, args } => vec![(*to, args)],
+        Term::Brif {
+            then,
+            then_args,
+            els,
+            els_args,
+            ..
+        } => vec![(*then, then_args), (*els, els_args)],
+        Term::Ret { .. } => Vec::new(),
+    }
+}
+
+/// A function as a reader calls it: `f` for `lib#f`, `Box.get` for
+/// `lib#Box.get`, and without the types of an instantiation.
+fn called(func: &str) -> String {
+    let plain = |s: &str| s.split('$').next().unwrap_or(s).to_string();
+    match func.split_once('.') {
+        Some((t, name)) => format!("{}.{}", plain(bare(t)), plain(name)),
+        None => plain(bare(func)),
+    }
+}
+
+/// The types of the objects each function may write to, by itself or in what
+/// it calls, other than the objects it makes.
+struct Written {
+    by_func: Vec<Set>,
+    by_slot: Vec<Set>,
+    /// By any destructor.
+    by_drop: Set,
+}
+
+impl Written {
+    fn of(m: &Module, types: &Types, index: &HashMap<&str, usize>) -> Written {
+        let n = m.funcs.len();
+        let mut own = vec![Set::default(); n];
+        let mut calls: Vec<HashSet<usize>> = vec![HashSet::new(); n];
+        let mut slots: Vec<HashSet<usize>> = vec![HashSet::new(); n];
+        for (fi, f) in m.funcs.iter().enumerate() {
+            for i in f.blocks.iter().flat_map(|b| &b.insts) {
+                match i {
+                    Inst::StoreField { obj, .. } => {
+                        own[fi].join(&types.held(f.ty_of(*obj)));
+                    }
+                    Inst::CallIface { slot, .. } => {
+                        slots[fi].insert(*slot as usize);
+                    }
+                    Inst::Call { func, args, .. } => match index.get(func.as_str()) {
+                        Some(&c) => {
+                            calls[fi].insert(c);
+                        }
+                        None => {
+                            for (k, a) in args.iter().enumerate() {
+                                if (k == 0 && changes_first(func))
+                                    || m.prim_targets.contains(func)
+                                    || m.natives.contains_key(func)
+                                {
+                                    own[fi].join(&types.held(f.ty_of(*a)));
+                                }
+                            }
+                        }
+                    },
+                    _ => {}
+                }
+            }
+        }
+        // The runtime calls a type's own comparisons: as if every function
+        // did, since they hardly ever write.
+        let reserved: Vec<usize> = m
+            .types
+            .iter()
+            .flat_map(|t| [&t.cmp, &t.hash, &t.eq])
+            .filter_map(|f| index.get(f.as_ref()?.as_str()).copied())
+            .collect();
+        let mut by_slot = vec![Set::default(); m.iface_slots.len()];
+        let mut by_func = own;
+        loop {
+            let mut grew = false;
+            for t in &m.types {
+                for (s, f) in t.vtable.iter().enumerate() {
+                    if let Some(&f) = f.as_ref().and_then(|f| index.get(f.as_str())) {
+                        grew |= by_slot[s].join(&by_func[f]);
+                    }
+                }
+            }
+            let mut always = Set::default();
+            for &r in &reserved {
+                always.join(&by_func[r]);
+            }
+            for fi in 0..n {
+                let mut all = always.clone();
+                for &c in &calls[fi] {
+                    all.join(&by_func[c]);
+                }
+                for &s in &slots[fi] {
+                    all.join(&by_slot[s]);
+                }
+                grew |= by_func[fi].join(&all);
+            }
+            if !grew {
+                break;
+            }
+        }
+        let mut by_drop = Set::default();
+        for t in &m.types {
+            let d = t.destructor.as_ref().and_then(|d| index.get(d.as_str()));
+            if let Some(&d) = d {
+                by_drop.join(&by_func[d]);
+            }
+        }
+        Written {
+            by_func,
+            by_slot,
+            by_drop,
+        }
+    }
+}
+
+/// Whether `v` is an object this function makes and nothing else refers to,
+/// from its construction to the end of the function: every use of it reads
+/// it, changes it, counts it or lends it to a callee that gives no reference
+/// away. Without `keeps`, no callee is known not to.
+fn private(f: &Func, v: Value, keeps: Option<&Keeps>, index: &HashMap<&str, usize>) -> bool {
+    let fresh = |i: &Inst| match i {
+        Inst::Alloc { dst, .. } => *dst == v,
+        Inst::Call {
+            dst: Some(d), func, ..
+        } => {
+            *d == v
+                && matches!(
+                    func.as_str(),
+                    "rt_list_new"
+                        | "rt_list_repeat"
+                        | "rt_array_new"
+                        | "rt_array_blank"
+                        | "rt_map_new"
+                        | "rt_map_clone"
+                        | "rt_map_keys"
+                        | "rt_map_values"
+                        | "rt_seq_clone"
+                        | "rt_seq_slice"
+                        | "rt_bytes_new"
+                        | "rt_bytes_fill"
+                        | "rt_bytes_clone"
+                        | "rt_bytes_substr"
+                        | "rt_bytes_repeat"
+                        | "rt_bytes_join"
+                        | "rt_bytes_trim"
+                        | "rt_bytes_case"
+                        | "rt_str_to_bytes"
+                )
+        }
+        _ => false,
+    };
+    if !f.blocks.iter().flat_map(|b| &b.insts).any(fresh) {
+        return false;
+    }
+    let lent = |x: Fate| !(x.stored() || x.returned());
+    let ok = |i: &Inst| match i {
+        _ if fresh(i) => true,
+        Inst::LoadField { .. } | Inst::RcInc { .. } | Inst::RcDec { .. } | Inst::Site { .. } => {
+            true
+        }
+        Inst::StoreField { val, .. } => *val != v,
+        Inst::CallIface { slot, args, .. } => args
+            .iter()
+            .enumerate()
+            .all(|(k, a)| *a != v || keeps.is_some_and(|x| lent(x.slot(*slot as usize, k)))),
+        Inst::Call { func, args, .. } => {
+            let user = index.contains_key(func.as_str());
+            args.iter().enumerate().all(|(k, a)| {
+                *a != v
+                    || if user {
+                        keeps.is_some_and(|x| lent(x.param(func, k)))
+                    } else {
+                        // The runtime: as the thing changed or read, not as
+                        // something put into another, and not locked here.
+                        (k == 0 || func.starts_with("rt_bytes_"))
+                            && !matches!(
+                                func.as_str(),
+                                "rt_freeze_enter"
+                                    | "rt_snapshot"
+                                    | "rt_array_new"
+                                    | "rt_list_repeat"
+                            )
+                            && !func.starts_with("rt_chan_")
+                    }
+            })
+        }
+        other => {
+            let mut used = false;
+            super::loops::inst_uses_mut(&mut other.clone(), |u| used |= *u == v);
+            !used
+        }
+    };
+    f.blocks.iter().all(|b| {
+        b.insts.iter().all(ok)
+            && match &b.term {
+                Term::Ret { val } => *val != Some(v),
+                t => edges(t).iter().all(|(_, args)| !args.contains(&v)),
+            }
+    })
+}
+
+/// What a function's own views and constants lead to: nothing changes it
+/// while the function runs, whoever it is handed to. A `const` block's name
+/// is added by `in_block`.
+fn steady(f: &Func) -> HashSet<Value> {
+    let mut out: HashSet<Value> = f.frozen_params.iter().copied().collect();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        match i {
+            Inst::KConst { dst, .. } => {
+                out.insert(*dst);
+            }
+            Inst::Call {
+                dst: Some(d), func, ..
+            } if func == "rt_snapshot" => {
+                out.insert(*d);
+            }
+            _ => {}
+        }
+    }
+    hoist::close_over_loads(f, &mut out, None);
+    out
+}
+
+/// Give a method that says `const` where its interface does not a function to
+/// stand in front of it: dispatch reaches that one, and the call in it is
+/// where `lock` locks. The caller cannot, since another type's method may be
+/// one that changes the argument.
+fn front(m: &mut Module, types: &Types) {
+    let index: HashMap<String, usize> = (m.funcs.iter().enumerate())
+        .filter(|(_, f)| !f.frozen_params.is_empty())
+        .map(|(i, f)| (f.name.clone(), i))
+        .collect();
+    if index.is_empty() {
+        return;
+    }
+    let mut made: HashMap<(usize, usize), String> = HashMap::new();
+    let mut fronts = Vec::new();
+    for t in 0..m.types.len() {
+        for s in 0..m.types[t].vtable.len() {
+            let Some(&fi) = m.types[t].vtable[s].as_ref().and_then(|f| index.get(f)) else {
+                continue;
+            };
+            let (f, said) = (&m.funcs[fi], &m.slot_const[s]);
+            let more = |(v, c): (&Value, &bool)| {
+                !c && f.frozen_params.contains(v) && types.can_change(f.ty_of(*v))
+            };
+            if !f.params.iter().zip(said).any(more) {
+                continue;
+            }
+            let name = made.entry((fi, s)).or_insert_with(|| {
+                let n = f.params.len() as u32;
+                let params: Vec<Value> = (0..n).map(Value).collect();
+                let mut types: Vec<IrTy> = f.params.iter().map(|p| f.ty_of(*p)).collect();
+                types.extend(f.ret);
+                let dst = f.ret.map(|_| Value(n));
+                let name = format!("{}$view{s}", f.name);
+                let call = Inst::Call {
+                    dst,
+                    func: f.name.clone(),
+                    args: params.clone(),
+                };
+                let block = Block {
+                    id: BlockId(0),
+                    params: params.clone(),
+                    insts: vec![call],
+                    term: Term::Ret { val: dst },
+                };
+                let said = params.iter().zip(said).filter(|(_, c)| **c);
+                let front = Func {
+                    name: name.clone(),
+                    frozen_params: said.map(|(p, _)| *p).collect(),
+                    params,
+                    ret: f.ret,
+                    blocks: vec![block],
+                    types,
+                    entry: BlockId(0),
+                };
+                let old = &m.sources[fi];
+                let at = old.params[0].span;
+                let source = Source {
+                    module: old.module.clone(),
+                    insts: vec![vec![at]],
+                    terms: vec![at],
+                    params: old.params.clone(),
+                };
+                fronts.push((front, source));
+                name
+            });
+            m.types[t].vtable[s] = Some(name.clone());
+        }
+    }
+    for (f, source) in fronts {
+        m.funcs.push(f);
+        m.sources.push(source);
+    }
+}
+
+/// Put the lock of a `const` block around every call that lends an argument
+/// to a view while another argument could be a second name for a part of it.
+/// `Err` names value enums that have to be objects first, to be locked.
+fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<(), BTreeSet<String>> {
+    let index: HashMap<&str, usize> = m
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+    // The arguments each body trusts. Behind an interface, those it says
+    // `const` for: `front` takes care of what a body adds to that.
+    let views = |f: &Func| -> Vec<bool> {
+        let is = |p: &Value| f.frozen_params.contains(p) && types.can_change(f.ty_of(*p));
+        f.params.iter().map(is).collect()
+    };
+    let by_func: Vec<Vec<bool>> = m.funcs.iter().map(views).collect();
+    let mut written: Option<Written> = None;
+    let mut todo: Vec<(usize, usize, usize, Vec<Value>)> = Vec::new();
+    let mut boxed = BTreeSet::new();
+    for (fi, f) in m.funcs.iter().enumerate() {
+        let mut calm: Option<HashSet<Value>> = None;
+        for (bi, b) in f.blocks.iter().enumerate() {
+            for (k, i) in b.insts.iter().enumerate() {
+                let (args, trusted) = match i {
+                    Inst::Call { func, args, .. } => match index.get(func.as_str()) {
+                        Some(&c) => (args, &by_func[c]),
+                        None => continue,
+                    },
+                    Inst::CallIface { slot, args, .. } => (args, &m.slot_const[*slot as usize]),
+                    _ => continue,
+                };
+                if !trusted.contains(&true) {
+                    continue;
+                }
+                let fate = |k: usize| match i {
+                    Inst::CallIface { slot, .. } => keeps.slot(*slot as usize, k),
+                    Inst::Call { func, .. } => keeps.param(func, k),
+                    _ => unreachable!("matched above"),
+                };
+                // What the call can change, and through which argument.
+                let changed: Vec<usize> = (0..args.len())
+                    .filter(|&j| {
+                        let x = fate(j);
+                        types.can_change(f.ty_of(args[j]))
+                            && !trusted[j]
+                            && (writes(x) || x.changed_by_drop())
+                    })
+                    .collect();
+                if changed.is_empty() {
+                    continue;
+                }
+                let w = written.get_or_insert_with(|| Written::of(m, types, &index));
+                let reached = match i {
+                    Inst::CallIface { slot, .. } => &w.by_slot[*slot as usize],
+                    Inst::Call { func, .. } => &w.by_func[index[func.as_str()]],
+                    _ => unreachable!("matched above"),
+                };
+                let mut locks: Vec<Value> = Vec::new();
+                for (v, a) in args.iter().enumerate().filter(|(v, _)| trusted[*v]) {
+                    let clash = changed.iter().any(|&j| {
+                        if j == v {
+                            return false;
+                        }
+                        let (x, b) = (fate(j), args[j]);
+                        let (ta, tb) = (f.ty_of(*a), f.ty_of(b));
+                        let mut out = Set::default();
+                        if x.changed() && !private(f, b, Some(keeps), &index) {
+                            out.join(&types.held(tb));
+                        }
+                        if x.changed_inside() {
+                            out.join(&types.below(tb));
+                        }
+                        if x.changed_by_call() {
+                            out.join(&types.reach(tb));
+                        }
+                        let mut out = narrowed(types, &out, reached);
+                        if x.changed_by_drop() {
+                            out.join(&w.by_drop);
+                        }
+                        let seen = if private(f, *a, Some(keeps), &index) {
+                            types.below(ta)
+                        } else {
+                            types.reach(ta)
+                        };
+                        types.meet(&out, &seen)
+                    });
+                    if !clash || locks.contains(a) {
+                        continue;
+                    }
+                    let calm = calm.get_or_insert_with(|| steady(f));
+                    let root = object(f, *a);
+                    if calm.contains(&root) || in_block(f, bi, k, root) {
+                        continue;
+                    }
+                    if let IrTy::Val(t) = f.ty_of(*a) {
+                        boxed.insert(m.types[t as usize].name.clone());
+                        continue;
+                    }
+                    locks.push(*a);
+                }
+                if !locks.is_empty() {
+                    todo.push((fi, bi, k, locks));
+                }
+            }
+        }
+    }
+    if !boxed.is_empty() {
+        return Err(boxed);
+    }
+    // From the back, so that the positions in front stay right.
+    for (fi, bi, k, locks) in todo.into_iter().rev() {
+        let f = &mut m.funcs[fi];
+        let at = m.sources[fi].insts[bi][k];
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for v in locks {
+            let took = super::loops::new_value(f, IrTy::I64);
+            before.push(Inst::Call {
+                dst: Some(took),
+                func: "rt_freeze_enter".to_string(),
+                args: vec![v],
+            });
+            after.insert(
+                0,
+                Inst::Call {
+                    dst: None,
+                    func: "rt_freeze_leave".to_string(),
+                    args: vec![v, took],
+                },
+            );
+        }
+        let n = before.len();
+        let (insts, spans) = (&mut f.blocks[bi].insts, &mut m.sources[fi].insts[bi]);
+        insts.splice(k + 1..k + 1, after);
+        insts.splice(k..k, before);
+        spans.splice(k..k, std::iter::repeat_n(at, 2 * n));
+    }
+    Ok(())
+}
+
+/// `out`, without what the callee's whole call tree never writes.
+fn narrowed(types: &Types, out: &Set, reached: &Set) -> Set {
+    if types.open(out) || types.open(reached) {
+        return out.clone();
+    }
+    out.and(reached)
+}
+
+/// The value an interface value was made from.
+fn object(f: &Func, v: Value) -> Value {
+    let made = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .find_map(|i| match i {
+            Inst::ToIface { dst, src } if *dst == v => Some(*src),
+            _ => None,
+        });
+    made.unwrap_or(v)
+}
+
+/// Whether instruction `k` of block `b` runs inside a `const` block that
+/// locks `v`.
+fn in_block(f: &Func, b: usize, k: usize, v: Value) -> bool {
+    let mut doms: Option<Doms> = None;
+    for (bi, block) in f.blocks.iter().enumerate() {
+        for (n, i) in block.insts.iter().enumerate() {
+            let Inst::Call {
+                dst: Some(took),
+                func,
+                args,
+            } = i
+            else {
+                continue;
+            };
+            if func != "rt_freeze_enter" {
+                continue;
+            }
+            let doms = doms.get_or_insert_with(|| Doms::new(f));
+            let region = hoist::freeze_region(f, f.blocks[bi].id, n, *took, doms);
+            let here = region.get(&f.blocks[b].id);
+            if here.is_some_and(|(lo, hi)| (*lo..*hi).contains(&k)) {
+                let mut held = HashSet::from([args[0]]);
+                hoist::close_over_loads(f, &mut held, Some(&region));
+                if held.contains(&v) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}

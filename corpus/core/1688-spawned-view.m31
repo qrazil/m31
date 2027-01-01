@@ -1,0 +1,23 @@
+// A spawned function may take a `const` parameter like any other: the value
+// moves to the thread, which then has the only name for it.
+type Job {
+    List<int> xs;
+    str name;
+}
+
+void work(const Job j, Chan<int> out) {
+    int t = 0;
+    for (int x in j.xs) {
+        t = t + x;
+    }
+    send(out, t + j.name.size());
+}
+
+Chan<int> out = Chan<int>(4);
+spawn work(Job([1, 2, 3], "one"), out);
+spawn work(Job([10], "three"), out);
+int t = 0;
+for (int i in 0 .. 2) {
+    t = t + recv(out);
+}
+print(t);

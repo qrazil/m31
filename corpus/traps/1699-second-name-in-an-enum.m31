@@ -1,0 +1,27 @@
+// The view is an enum that carries the object the other argument changes.
+type Cell {
+    int n;
+}
+
+enum Shape {
+    Dot;
+    At(Cell);
+}
+
+int twice(const Shape s, Cell c) {
+    c.n = c.n + 1;
+    match (s) {
+        case At(Cell x): {
+            return x.n * 2;
+        }
+        case Dot: {
+            return 0;
+        }
+    }
+}
+
+Cell mine = Cell(1);
+Shape s = Shape.At(mine);
+print(twice(s, Cell(8)));
+print(twice(Shape.Dot, mine));
+print(twice(s, mine));

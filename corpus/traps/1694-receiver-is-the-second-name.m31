@@ -1,0 +1,16 @@
+// The receiver of the method is where the `const` argument was read from.
+type Bag {
+    List<int> xs;
+}
+
+void Bag.take(const List<int> more) {
+    for (int x in more) {
+        xs.push(x);
+    }
+}
+
+Bag a = Bag([1, 2]);
+Bag b = Bag([3]);
+a.take(b.xs);
+print(a.xs.size());
+a.take(a.xs);

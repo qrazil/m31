@@ -46,13 +46,14 @@ impl Lowerer {
         // Heap watch counts an allocation against the line of the
         // expression that makes it (`Lowerer::push`); a sub-expression on a
         // line of its own does not move its parent's.
-        let saved = self.cur_line;
-        let line = e.span().line;
-        if line > 0 {
-            self.cur_line = line;
+        let saved = (self.cur_line, self.cur_span);
+        let span = e.span();
+        if span.line > 0 {
+            self.cur_line = span.line;
+            self.cur_span = span;
         }
         let r = self.lower_expr_here(e);
-        self.cur_line = saved;
+        (self.cur_line, self.cur_span) = saved;
         r
     }
 

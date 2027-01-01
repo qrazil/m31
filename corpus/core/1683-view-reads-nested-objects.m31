@@ -1,0 +1,51 @@
+// What a view leads to is read at any depth, through locals, loops, matches
+// and calls, and every reference comes out even.
+type Leaf {
+    str text;
+    bytes raw;
+}
+
+type Node {
+    Leaf leaf;
+    List<Node> kids;
+    Option<Leaf> extra;
+}
+
+Leaf pick(Node n) {
+    return n.leaf;
+}
+
+int weigh(const Node n) {
+    Leaf l = n.leaf;
+    int w = l.text.size() + l.raw.size() + pick(n).text.size();
+    match (n.extra) {
+        case Some(Leaf e): {
+            w = w + e.text.size();
+        }
+        case None: {
+        }
+    }
+    for (Node k in n.kids) {
+        w = w + weigh(k);
+    }
+    return w;
+}
+
+str names(const Node n) {
+    str out = n.leaf.text;
+    for (int i in 0 .. n.kids.size()) {
+        out = out + "," + names(n.kids[i]);
+    }
+    return out;
+}
+
+Node leaf(str s) {
+    return Node(Leaf(s + "!", "ab".to_bytes()), [], Option<Leaf>.None);
+}
+
+Node root = Node(Leaf("root", "xyz".to_bytes()), [leaf("one"), Node(Leaf("two", "".to_bytes()), [leaf("three")], Option<Leaf>.Some(Leaf("more", "".to_bytes())))], Option<Leaf>.None);
+print(weigh(root));
+print(names(root));
+root.kids.pop();
+print(weigh(root));
+print(weigh(leaf("four")));

@@ -1,0 +1,35 @@
+// One object under two names is no mistake by itself. Nothing is written
+// here through the second name, or what is written is not part of the view.
+type Counter {
+    int hits;
+}
+
+type Book {
+    List<int> pages;
+    Counter seen;
+}
+
+int both(const List<int> a, List<int> b) {
+    int n = 0;
+    for (int i in 0 .. a.size()) {
+        n = n + a[i] * b[i];
+    }
+    return n;
+}
+
+int views(const Book a, const Book b) {
+    return a.pages.size() + b.pages.size();
+}
+
+int count(const List<int> pages, Counter c) {
+    c.hits = c.hits + 1;
+    return pages.size();
+}
+
+List<int> xs = [1, 2, 3];
+print(both(xs, xs));
+Book k = Book(xs, Counter(0));
+print(views(k, k));
+print(count(k.pages, k.seen));
+print(count(k.pages, k.seen));
+print(k.seen.hits);

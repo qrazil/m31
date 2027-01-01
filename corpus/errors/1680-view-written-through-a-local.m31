@@ -1,0 +1,17 @@
+// A local that holds a part of a view is the view: no write through it.
+type Item {
+    int n;
+}
+
+type Shelf {
+    List<Item> items;
+    Item first;
+}
+
+void f(const Shelf s) {
+    Item i = s.first;
+    print(i.n);
+    i.n = 2;
+}
+
+f(Shelf([], Item(1)));

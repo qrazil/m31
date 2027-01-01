@@ -1,0 +1,55 @@
+// A view of an interface value and of an enum, both locked: each can lead to
+// an object the other argument changes.
+type Cell {
+    int n;
+}
+
+interface Named {
+    str name();
+}
+
+type Tag {
+    Cell c;
+}
+
+str Tag.name() {
+    return "tag " + str(c.n);
+}
+
+enum Shape {
+    Dot;
+    At(Cell);
+    Num(int);
+}
+
+str show(const Named x, Cell other) {
+    other.n = other.n + 1;
+    return x.name();
+}
+
+int value(const Shape s, Cell other) {
+    other.n = other.n + 1;
+    match (s) {
+        case At(Cell c): {
+            return c.n;
+        }
+        case Num(int n): {
+            return n;
+        }
+        case Dot: {
+            return 0;
+        }
+    }
+}
+
+void go(Cell a, Cell b) {
+    print(show(Tag(a), b));
+    print(value(Shape.At(a), b));
+    print(value(Shape.Num(4), b));
+    print(value(Shape.Dot, b));
+    a.n = 50;
+    print(show(Tag(a), b));
+    print(a.n + b.n);
+}
+
+go(Cell(1), Cell(10));

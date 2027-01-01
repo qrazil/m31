@@ -18,22 +18,32 @@
 //! value stored in an object, an argument and the callee's parameter). Bits
 //! are only ever added, so following the edges until nothing changes ends,
 //! recursion included. Order inside a function is ignored.
+//!
+//! The same walk also says whether an object may be CHANGED, which is the
+//! other half of what `const` promises (src/middle/views.rs). `Keeps::views`
+//! asks both questions about the references that matter there only: text, a
+//! number and a `const type` never change, so anybody may keep one.
 
 use std::collections::HashMap;
 
-use super::ir::{Func, Inst, IrTy, Module, Term, TypeDef, Value};
+use super::ir::{Func, Inst, IrTy, Module, NativeParam, Term, TypeDef, Value};
+use super::reach::Types;
 
 /// What may happen to one object, as seen from the function that holds it.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub struct Fate(u8);
+pub struct Fate(u16);
 
-const KEPT: u8 = 1;
-const KEPT_IN: u8 = 2;
-const RET: u8 = 4;
-const RET_IN: u8 = 8;
-const STORED: u8 = 16;
-const STORED_IN: u8 = 32;
-const ALL: u8 = 63;
+const KEPT: u16 = 1;
+const KEPT_IN: u16 = 2;
+const RET: u16 = 4;
+const RET_IN: u16 = 8;
+const STORED: u16 = 16;
+const STORED_IN: u16 = 32;
+const CHANGED: u16 = 64;
+const CHANGED_IN: u16 = 128;
+const CALLED: u16 = 256;
+const DROPPED: u16 = 512;
+const ALL: u16 = 1023;
 
 #[allow(dead_code)] // the loop check needs only some; S1 and F1 the rest
 impl Fate {
@@ -70,7 +80,35 @@ impl Fate {
         self.0 & STORED != 0
     }
 
-    fn close(b: u8) -> u8 {
+    /// The object itself may be changed: a field, an element, its length.
+    pub fn changed(self) -> bool {
+        self.0 & CHANGED != 0
+    }
+
+    /// Something reached through the object may be changed.
+    pub fn changed_inside(self) -> bool {
+        self.0 & CHANGED_IN != 0
+    }
+
+    /// A lambda reached through the object may be called that changes what
+    /// it captured. Kept apart from `changed_inside`, because the variables
+    /// the same lambda only reads are not changed by it.
+    pub fn changed_by_call(self) -> bool {
+        self.0 & CALLED != 0
+    }
+
+    /// Something reached through the object may be released, and a
+    /// destructor change something it refers to.
+    pub fn changed_by_drop(self) -> bool {
+        self.0 & DROPPED != 0
+    }
+
+    /// The same for anything reached through the object.
+    pub fn stored_inside(self) -> bool {
+        self.0 & STORED_IN != 0
+    }
+
+    fn close(b: u16) -> u16 {
         let mut b = b;
         if b & KEPT != 0 {
             b |= KEPT_IN | STORED;
@@ -97,6 +135,10 @@ impl std::fmt::Debug for Fate {
             (RET_IN, "returned inside"),
             (STORED, "stored"),
             (STORED_IN, "stored inside"),
+            (CHANGED, "changed"),
+            (CHANGED_IN, "changed inside"),
+            (CALLED, "changed by a call"),
+            (DROPPED, "changed by a release"),
         ];
         let on: Vec<&str> = names
             .iter()
@@ -115,16 +157,33 @@ enum Via {
     /// The first was read out of the second: what happens to it happens to
     /// something inside the second.
     ReadFrom,
-    /// The second was put into the first (or may be the first).
+    /// The first is a new collection with what the second holds: changing
+    /// its length or its order changes nothing else.
+    CopyOf,
+    /// The second was put into the first.
     PutIn,
+    /// The second was put into the first, or is the first.
+    MayBe,
+    /// The second was captured by the first, a lambda. What the lambda does
+    /// to it is known exactly: see `CaptureUse`.
+    Captured,
+    /// The first is a captured variable, read out of the second inside the
+    /// lambda's body.
+    ReadCapture,
+    /// The first is that variable, the second stands for the capture in
+    /// every lambda made at the same place.
+    CaptureUse,
+    /// The first is a destructor's receiver, the second something whose
+    /// release may run it.
+    Drops,
     /// The first is a callee's parameter, the second the argument. What the
     /// callee returns is the caller's business: see `Graph::returns`.
     Argument,
 }
 
 impl Via {
-    fn carry(self, b: u8) -> u8 {
-        let pair = |b: u8, to: u8| {
+    fn carry(self, b: u16) -> u16 {
+        let pair = |b: u16, to: u16| {
             let mut out = 0;
             for p in [KEPT, RET, STORED] {
                 if b & (p | p << 1) != 0 {
@@ -133,10 +192,22 @@ impl Via {
             }
             out
         };
+        let when = |on: bool, out: u16| if on { out } else { 0 };
+        let (own, inside) = (b & CHANGED != 0, b & CHANGED_IN != 0);
+        let hidden = b & (CALLED | DROPPED);
         match self {
             Via::Same => b,
-            Via::ReadFrom => pair(b, 2),
-            Via::PutIn => pair(b, 1),
+            Via::ReadFrom => pair(b, 2) | when(own || inside, CHANGED_IN) | hidden,
+            Via::CopyOf => pair(b, 2) | when(inside, CHANGED_IN) | hidden,
+            Via::PutIn => pair(b, 1) | when(inside, CHANGED | CHANGED_IN) | hidden,
+            Via::MayBe => {
+                let whole = when(inside, CHANGED | CHANGED_IN);
+                pair(b, 1) | when(own, CHANGED) | whole | hidden
+            }
+            Via::Captured => pair(b, 1) | when(inside, CHANGED | CHANGED_IN) | (b & DROPPED),
+            Via::ReadCapture => pair(b, 2) | when(own || inside, CALLED) | hidden,
+            Via::CaptureUse => b & (CHANGED | CHANGED_IN | CALLED | DROPPED),
+            Via::Drops => when(b & (CHANGED_IN | CALLED | DROPPED) != 0, DROPPED),
             Via::Argument => b & !(RET | RET_IN),
         }
     }
@@ -239,6 +310,56 @@ fn runtime(func: &str) -> Runtime {
     }
 }
 
+/// Whether a runtime function changes its first argument.
+pub fn changes_first(func: &str) -> bool {
+    matches!(
+        func,
+        "rt_list_push"
+            | "rt_list_insert"
+            | "rt_list_pop"
+            | "rt_list_remove_at"
+            | "rt_list_clear"
+            | "rt_array_put"
+            | "rt_index_set"
+            | "rt_map_set"
+            | "rt_map_remove"
+            | "rt_map_clear"
+            | "rt_seq_reverse"
+            | "rt_sort_int"
+            | "rt_sort_float"
+            | "rt_sort_str"
+            | "rt_sort_obj"
+            | "rt_bytes_clear"
+            | "rt_bytes_drop_front"
+            | "rt_bytes_extend"
+            | "rt_bytes_extend_str"
+            | "rt_bytes_pop"
+            | "rt_bytes_push"
+            | "rt_bytes_set"
+            | "rt_bytes_truncate"
+    )
+}
+
+/// The arguments a `prim` of the standard library writes into: those its C
+/// function gives to `rt_check_mutable` or fills through another function
+/// that does. It keeps none of them. `None`: not in this list, so it may do
+/// anything.
+pub fn prim_writes(func: &str) -> Option<&'static [usize]> {
+    Some(match func {
+        "rt_write" | "rt_bind" | "rt_connect" | "rt_proc_start" | "rt_proc_start_fds"
+        | "rt_proc_start_pty" => &[],
+        "rt_args" | "rt_clock" | "rt_env_map" | "rt_getcwd" | "rt_pipe" => &[0],
+        "rt_entropy" | "rt_env" | "rt_fstat" | "rt_listdir" | "rt_read" | "rt_readlink"
+        | "rt_tcget" | "rt_winsize" => &[1],
+        "rt_read_chunk" | "rt_stat" | "rt_poll" => &[2],
+        "rt_pty_open" => &[0, 1],
+        "rt_accept" => &[1, 2],
+        "rt_sockname" => &[2, 3],
+        "rt_resolve" => &[3, 4],
+        _ => return None,
+    })
+}
+
 /// Runtime functions that may call a type's own `cmp`, `hash` or `eq`. The
 /// two searches and the map's clone do not today; counting them costs little.
 fn calls_reserved(func: &str) -> bool {
@@ -257,7 +378,7 @@ fn calls_reserved(func: &str) -> bool {
 
 /// What a value is, where storing into it is concerned.
 #[derive(Clone, Copy, PartialEq)]
-enum Made {
+pub enum Made {
     /// Not made here: a parameter, something loaded, a call's result.
     Elsewhere,
     /// Made in this function, and can be changed.
@@ -268,11 +389,13 @@ enum Made {
 
 #[derive(Default)]
 struct Graph {
-    bits: Vec<u8>,
+    bits: Vec<u16>,
     out: Vec<Vec<(u32, Via)>>,
-    /// Per parameter: (argument, the call's result). If the parameter is
-    /// returned, what happens to the result happens to the argument.
-    returns: Vec<Vec<(u32, u32)>>,
+    /// Per parameter: (argument, the call's result, and what the result is
+    /// to the argument when the parameter itself is returned, and when
+    /// something inside it is). If the parameter is returned, what happens
+    /// to the result happens to the argument.
+    returns: Vec<Vec<(u32, u32, Via, Via)>>,
     todo: Vec<u32>,
 }
 
@@ -285,7 +408,7 @@ impl Graph {
         base
     }
 
-    fn add(&mut self, n: usize, b: u8) {
+    fn add(&mut self, n: usize, b: u16) {
         let b = Fate::close(self.bits[n] | b);
         if b != self.bits[n] {
             self.bits[n] = b;
@@ -298,24 +421,16 @@ impl Graph {
         self.add(to, via.carry(self.bits[from]));
     }
 
-    fn call(&mut self, param: usize, arg: usize, dst: Option<usize>) {
+    fn call(&mut self, param: usize, arg: usize, dst: Option<(usize, Via, Via)>) {
         self.edge(param, arg, Via::Argument);
-        if let Some(d) = dst {
-            self.returns[param].push((arg as u32, d as u32));
-        }
-    }
-
-    fn pass_result(&mut self, param: usize, arg: usize, dst: usize) {
-        if self.bits[param] & RET != 0 {
-            self.edge(dst, arg, Via::PutIn);
-        } else if self.bits[param] & RET_IN != 0 {
-            self.edge(dst, arg, Via::ReadFrom);
+        if let Some((d, whole, part)) = dst {
+            self.returns[param].push((arg as u32, d as u32, whole, part));
         }
     }
 
     fn settle(&mut self) {
         // Which returned bits of a parameter its calls have been told about.
-        let mut told = vec![0u8; self.bits.len()];
+        let mut told = vec![0u16; self.bits.len()];
         while let Some(n) = self.todo.pop() {
             let n = n as usize;
             let b = self.bits[n];
@@ -327,8 +442,11 @@ impl Graph {
             if ret != told[n] {
                 told[n] = ret;
                 for i in 0..self.returns[n].len() {
-                    let (arg, dst) = self.returns[n][i];
-                    self.pass_result(n, arg as usize, dst as usize);
+                    let (arg, dst, whole, part) = self.returns[n][i];
+                    if ret & RET != 0 {
+                        self.edge(dst as usize, arg as usize, whole);
+                    }
+                    self.edge(dst as usize, arg as usize, part);
                 }
             }
         }
@@ -340,13 +458,51 @@ pub struct Keeps {
     /// First node of each function; node = base + value number.
     base: Vec<usize>,
     params: Vec<Vec<Value>>,
-    bits: Vec<u8>,
+    bits: Vec<u16>,
+    /// First node of each dispatch slot; node = first + argument number.
+    slots: Vec<usize>,
     /// Per function: some caller may store what it returns.
     result_stored: Vec<bool>,
 }
 
 impl Keeps {
+    /// For the life of an object: every reference counts.
     pub fn of(m: &Module) -> Keeps {
+        Keeps::run(m, None, &[])
+    }
+
+    /// For `const`: only references through which something can change. A
+    /// dispatch slot in `unknown` may do anything with the argument named:
+    /// what an interface method that does not say `const` may do in a
+    /// program that is not written yet.
+    pub fn views(m: &Module, types: &Types, unknown: &[(usize, usize)]) -> Keeps {
+        Keeps::run(m, Some(types), unknown)
+    }
+
+    fn run(m: &Module, types: Option<&Types>, unknown: &[(usize, usize)]) -> Keeps {
+        let holds = |t: IrTy| match types {
+            Some(types) => types.can_change(t),
+            None => holds_object(t),
+        };
+        // What a call's result is to an argument the callee gives back.
+        let given = |result: IrTy, arg: IrTy| {
+            let Some(types) = types else {
+                return (Via::MayBe, Via::ReadFrom);
+            };
+            let (r, a) = (types.held(result), types.held(arg));
+            (
+                if types.meet(&r, &a) {
+                    Via::MayBe
+                } else {
+                    Via::PutIn
+                },
+                if types.meet(&r, &types.below(arg)) {
+                    Via::ReadFrom
+                } else {
+                    Via::CopyOf
+                },
+            )
+        };
         let funcs: HashMap<String, usize> = m
             .funcs
             .iter()
@@ -364,6 +520,27 @@ impl Keeps {
         let arity = |s: usize| m.iface_slots[s].params.len() + 1;
         let slots: Vec<usize> = (0..m.iface_slots.len()).map(|s| g.grow(arity(s))).collect();
         let mut behind: Vec<Vec<usize>> = vec![Vec::new(); slots.len()];
+        for &(s, i) in unknown {
+            g.add(slots[s] + i, ALL);
+        }
+        // One for each variable a lambda captures, in every lambda made at
+        // the same place.
+        let captures: Vec<Option<usize>> = m
+            .types
+            .iter()
+            .map(|t| is_lambda(t).then(|| g.grow(t.fields.len())))
+            .collect();
+        // One for each type whose release may run a destructor.
+        let mut dropped: HashMap<IrTy, Option<usize>> = HashMap::new();
+        let destructors: Vec<(usize, usize)> = m
+            .types
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let d = funcs.get(t.destructor.as_ref()?)?;
+                Some((i, param(*d, 0)?))
+            })
+            .collect();
         // And one for the parameters of every method the runtime may call.
         let reserved = g.grow(1);
         for t in &m.types {
@@ -397,7 +574,7 @@ impl Keeps {
             let b = base[fi];
             let at = |v: Value| b + v.0 as usize;
             let made = made_here(m, f);
-            let is_ref = |v: &Value| holds_object(f.ty_of(*v));
+            let is_ref = |v: &Value| holds(f.ty_of(*v));
             let put = |g: &mut Graph, obj: Value, v: Value| {
                 if !is_ref(&v) {
                     return;
@@ -408,7 +585,23 @@ impl Keeps {
                         g.add(at(v), STORED);
                         g.edge(at(obj), at(v), Via::PutIn);
                     }
-                    Made::Lambda => g.edge(at(obj), at(v), Via::PutIn),
+                    Made::Lambda => g.edge(at(obj), at(v), Via::Captured),
+                }
+            };
+            // `v` is released, or something in it is.
+            let mut release = |g: &mut Graph, v: Value| {
+                let Some(types) = types else { return };
+                let t = f.ty_of(v);
+                let node = *dropped.entry(t).or_insert_with(|| {
+                    let runs = types.reach(t);
+                    let mut ds = destructors.iter().filter(|(i, _)| runs.has(*i)).peekable();
+                    ds.peek()?;
+                    let node = g.grow(1);
+                    ds.for_each(|(_, p)| g.edge(*p, node, Via::Drops));
+                    Some(node)
+                });
+                if let Some(node) = node {
+                    g.edge(node, at(v), Via::Same);
                 }
             };
             for bl in &f.blocks {
@@ -423,7 +616,24 @@ impl Keeps {
                                 }
                             }
                         }
-                        Inst::StoreField { obj, val, .. } => put(&mut g, *obj, *val),
+                        Inst::StoreField { obj, val, tid, idx } => {
+                            put(&mut g, *obj, *val);
+                            if made[obj.0 as usize] == Made::Elsewhere {
+                                g.add(at(*obj), CHANGED);
+                            }
+                            if let Some(c) = captures[*tid as usize].filter(|_| is_ref(val)) {
+                                g.edge(c + *idx as usize, at(*val), Via::Same);
+                            }
+                        }
+                        Inst::LoadField { dst, obj, tid, idx }
+                            if captures[*tid as usize].is_some() =>
+                        {
+                            if is_ref(dst) {
+                                let c = captures[*tid as usize].expect("checked") + *idx as usize;
+                                g.edge(at(*dst), at(*obj), Via::ReadCapture);
+                                g.edge(at(*dst), c, Via::CaptureUse);
+                            }
+                        }
                         Inst::LoadField { dst, obj, .. } | Inst::EnumPayload { dst, obj, .. } => {
                             if is_ref(dst) {
                                 g.edge(at(*dst), at(*obj), Via::ReadFrom);
@@ -448,21 +658,30 @@ impl Keeps {
                             dst, slot, args, ..
                         } => {
                             let s = *slot as usize;
-                            let dst = dst.filter(is_ref).map(at);
+                            let dst = dst.filter(is_ref);
                             for (i, a) in args.iter().enumerate().filter(|(_, a)| is_ref(a)) {
-                                g.call(slots[s] + i, at(*a), dst);
+                                let to = dst.map(|d| {
+                                    let (whole, part) = given(f.ty_of(d), f.ty_of(*a));
+                                    (at(d), whole, part)
+                                });
+                                g.call(slots[s] + i, at(*a), to);
                             }
-                            if let Some(d) = dst {
+                            if let Some(d) = dst.map(at) {
                                 results.extend(behind[s].iter().map(|&c| (c, fi, d)));
                             }
                         }
                         Inst::Call { dst, func, args } => {
-                            let dst = dst.filter(is_ref).map(at);
+                            let to = dst.filter(is_ref);
+                            let dst = to.map(at);
                             if let Some(&c) = funcs.get(func) {
                                 for (i, a) in args.iter().enumerate().filter(|(_, a)| is_ref(a)) {
+                                    let to = to.map(|d| {
+                                        let (whole, part) = given(f.ty_of(d), f.ty_of(*a));
+                                        (at(d), whole, part)
+                                    });
                                     match param(c, i) {
-                                        Some(p) => g.call(p, at(*a), dst),
-                                        None => g.add(at(*a), KEPT),
+                                        Some(p) => g.call(p, at(*a), to),
+                                        None => g.add(at(*a), ALL),
                                     }
                                 }
                                 if let Some(d) = dst {
@@ -471,6 +690,36 @@ impl Keeps {
                                 continue;
                             }
                             let refs: Vec<Value> = args.iter().copied().filter(is_ref).collect();
+                            if changes_first(func) {
+                                if made[args[0].0 as usize] == Made::Elsewhere {
+                                    g.add(at(args[0]), CHANGED);
+                                }
+                                release(&mut g, args[0]);
+                            }
+                            // A `prim` whose effect is known keeps nothing.
+                            // Asked for `const` only: how long a C function
+                            // holds a pointer is another question.
+                            let writes: Option<Vec<usize>> = match m.natives.get(func) {
+                                _ if types.is_none() => None,
+                                Some(n) => Some(
+                                    (0..n.params.len())
+                                        .filter(|i| {
+                                            matches!(
+                                                n.params[*i],
+                                                NativeParam::Span { writes: true, .. }
+                                            )
+                                        })
+                                        .collect(),
+                                ),
+                                None if m.prim_targets.contains(func) => {
+                                    prim_writes(func).map(<[usize]>::to_vec)
+                                }
+                                None => None,
+                            };
+                            if let Some(writes) = writes {
+                                writes.iter().for_each(|i| g.add(at(args[*i]), CHANGED));
+                                continue;
+                            }
                             if calls_reserved(func) {
                                 for a in &refs {
                                     g.edge(reserved, at(*a), Via::Argument);
@@ -482,8 +731,16 @@ impl Keeps {
                                 }
                             };
                             match runtime(func) {
-                                Runtime::Reads => give(&mut g, Via::PutIn),
-                                Runtime::Takes | Runtime::Copies => give(&mut g, Via::ReadFrom),
+                                Runtime::Reads if types.is_none() => give(&mut g, Via::PutIn),
+                                // Of these only a slice gives back something
+                                // its argument still leads to: a snapshot of
+                                // what others hold is a copy.
+                                Runtime::Reads if func == "rt_seq_slice" => {
+                                    give(&mut g, Via::CopyOf)
+                                }
+                                Runtime::Reads => {}
+                                Runtime::Takes => give(&mut g, Via::ReadFrom),
+                                Runtime::Copies => give(&mut g, Via::CopyOf),
                                 Runtime::Fills => {
                                     refs.iter().for_each(|a| g.add(at(*a), STORED));
                                     give(&mut g, Via::PutIn);
@@ -492,11 +749,13 @@ impl Keeps {
                                     args[n..].iter().for_each(|a| put(&mut g, args[0], *a))
                                 }
                                 Runtime::Keeps => {
-                                    refs.iter().for_each(|a| g.add(at(*a), KEPT));
+                                    refs.iter()
+                                        .for_each(|a| g.add(at(*a), KEPT | CHANGED | CHANGED_IN));
                                     give(&mut g, Via::PutIn);
                                 }
                             }
                         }
+                        Inst::RcDec { val } => release(&mut g, *val),
                         // Nothing here makes a new reference to an object.
                         Inst::IConst { .. }
                         | Inst::FConst { .. }
@@ -512,7 +771,6 @@ impl Keeps {
                         | Inst::EnumTag { .. }
                         | Inst::EnumTake { .. }
                         | Inst::RcInc { .. }
-                        | Inst::RcDec { .. }
                         | Inst::Site { .. } => {}
                     }
                 }
@@ -564,6 +822,7 @@ impl Keeps {
             base,
             params: m.funcs.iter().map(|f| f.params.clone()).collect(),
             bits: g.bits,
+            slots,
             result_stored,
         }
     }
@@ -576,6 +835,11 @@ impl Keeps {
             Some(&f) if i < self.params[f].len() => self.at(f, self.params[f][i]),
             _ => Fate(ALL),
         }
+    }
+
+    /// What the methods behind dispatch slot `s` may do with argument `i`.
+    pub fn slot(&self, s: usize, i: usize) -> Fate {
+        Fate(self.bits[self.slots[s] + i])
     }
 
     /// What may happen to a value of function number `func` of the module:
@@ -599,7 +863,7 @@ pub fn is_lambda(t: &TypeDef) -> bool {
 }
 
 /// Which values of `f` are objects this function makes.
-fn made_here(m: &Module, f: &Func) -> Vec<Made> {
+pub fn made_here(m: &Module, f: &Func) -> Vec<Made> {
     let mut made = vec![Made::Elsewhere; f.types.len()];
     for inst in f.blocks.iter().flat_map(|b| &b.insts) {
         match inst {

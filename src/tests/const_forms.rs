@@ -35,26 +35,15 @@ fn a_const_parameter_accepts_every_kind_of_frozen_argument() {
 }
 
 #[test]
-fn a_const_parameter_refuses_what_is_not_frozen() {
+fn a_const_parameter_takes_what_is_not_frozen() {
     for arg in ["b", "[1]", "clone(TABLE)"] {
-        let e = err(&format!(
-            "{DECLS}void g(List<int> b) {{ print(n({arg})); }}\n"
+        ir(&format!(
+            "{DECLS}void g(List<int> b) {{ print(n({arg})); b.push(1); }}\n"
         ));
-        assert!(e.contains("`xs` is a `const` parameter"), "{arg}: {e}");
     }
-    // A mutable local is told how to freeze it for the call.
-    let e = err(&format!("{DECLS}void g(List<int> b) {{ print(n(b)); }}\n"));
-    assert!(e.contains("`const b { .. }`"), "{e}");
     // A field of a mutable value, and a bare field through the receiver.
-    let e = err(&format!("{DECLS}void g(H h) {{ print(px(h.p)); }}\n"));
-    assert!(e.contains("`p` is a `const` parameter"), "{e}");
-    let e = err(&format!("{DECLS}int H.go() {{ return px(p); }}\n"));
-    assert!(e.contains("`p` is a `const` parameter"), "{e}");
-    // After the block, the same name is mutable again.
-    let e = err(&format!(
-        "{DECLS}void g(List<int> b) {{ const b {{ print(n(b)); }} print(n(b)); }}\n"
-    ));
-    assert!(e.contains("`xs` is a `const` parameter"), "{e}");
+    ir(&format!("{DECLS}void g(H h) {{ print(px(h.p)); }}\n"));
+    ir(&format!("{DECLS}int H.go() {{ return px(p); }}\n"));
 }
 
 #[test]
@@ -79,8 +68,8 @@ fn nothing_changes_through_a_const_parameter() {
 
 #[test]
 fn a_chain_out_of_a_const_parameter_is_not_held() {
-    // The argument was frozen at the call site and stays frozen for the
-    // whole call, so nothing can overwrite `h.p` or `h.ps[0]` while `f`
+    // Nothing changes what a view leads to for the whole call, so nothing
+    // can overwrite `h.p` or `h.ps[0]` while `f`
     // runs: no retain, no release, at any depth.
     let out = ir("type P { int x; }\n\
                   type H { P p; List<P> ps; }\n\
@@ -113,56 +102,64 @@ fn a_const_parameter_costs_nothing_at_run_time() {
 }
 
 #[test]
-fn const_is_part_of_a_signature_that_must_match() {
+fn a_signature_may_promise_more_than_its_interface() {
     let iface = "interface Sum { int of(const List<int> xs); }\n";
-    // A method that does not say `const` does not satisfy a slot that does,
-    // and the other way round.
+    // A method that does not say `const` does not satisfy a slot that does.
     let e = err(&format!(
         "{iface}type T {{ int k; }}\nint T.of(List<int> xs) {{ return 1; }}\nSum s = T(1);\n"
     ));
     assert!(e.contains("with a matching signature"), "{e}");
-    let e = err("interface Sum { int of(List<int> xs); }\n\
-                 int g(const List<int> xs) { return 1; }\nSum s = g;\n");
-    assert!(e.contains("same parameter types and `const`"), "{e}");
-    let e = err("interface Sum { int of(List<int> xs); }\n\
-                 Sum s = (const List<int> xs) => xs.size();\n");
-    assert!(e.contains("this lambda takes (const List<int>)"), "{e}");
-    // A call through the interface is held to the check the body relies on.
     let e = err(&format!(
-        "{iface}int g(Sum s, List<int> b) {{ return s.of(b); }}\n"
+        "{iface}int g(List<int> xs) {{ return 1; }}\nSum s = g;\n"
     ));
-    assert!(e.contains("`xs` is a `const` parameter"), "{e}");
-    // Matching exactly compiles, for a type, a function and a lambda.
-    ir(&format!(
-        "{iface}type T {{ int k; }}\nint T.of(const List<int> xs) {{ return xs.size(); }}\n\
-         int g(const List<int> xs) {{ return xs.size(); }}\n\
-         const List<int> C = [1];\n\
-         Sum a = T(1); Sum b = g; Sum c = (const List<int> xs) => xs.size();\n\
-         print(a.of(C) + b.of(C) + c.of(C));\n"
-    ));
+    assert!(e.contains("same parameter types"), "{e}");
+    let e = err(&format!("{iface}Sum s = (List<int> xs) => xs.size();\n"));
+    assert!(e.contains("this lambda takes (List<int>)"), "{e}");
+    // The other way round it does: the body promises what nobody asked for.
+    for said in ["", "const "] {
+        ir(&format!(
+            "interface Sum {{ int of({said}List<int> xs); }}\n\
+             type T {{ int k; }}\nint T.of(const List<int> xs) {{ return xs.size(); }}\n\
+             int g(const List<int> xs) {{ return xs.size(); }}\n\
+             Sum a = T(1); Sum b = g; Sum c = (const List<int> xs) => xs.size();\n\
+             print(a.of([1]) + b.of([1]) + c.of([1]));\n"
+        ));
+    }
 }
 
 #[test]
-fn a_const_parameters_default_must_be_a_constant() {
-    let e = err("void f(const List<int> xs = [1]) { }\nf();\n");
-    assert!(e.contains("`xs` is a `const` parameter"), "{e}");
+fn a_const_methods_interface_needs_a_const_method() {
+    let src = |method: &str, body: &str| {
+        format!(
+            "interface Size {{ const int size(); }}\ntype T {{ int k; }}\n\
+             {method} {{ {body} }}\nSize s = T(1);\nprint(s.size());\n"
+        )
+    };
+    ir(&src("const int T.size()", "return k;"));
+    let e = err(&src("int T.size()", "return k;"));
+    assert!(e.contains("const int size(..)"), "{e}");
+}
+
+#[test]
+fn a_const_parameter_may_have_any_default() {
+    ir("int f(const List<int> xs = [1]) { return xs.size(); }\nprint(f());\n");
     ir("const List<int> D = [1];\nint f(const List<int> xs = D) { return xs.size(); }\nprint(f());\n");
 }
 
 #[test]
-fn a_spawned_const_parameter_needs_a_value_frozen_for_good() {
+fn a_spawned_const_parameter_takes_what_the_thread_may_own() {
     let w = "void w(const List<int> xs) { print(xs.size()); }\nconst List<int> T = [1];\n";
     ir(&format!(
-        "{w}void go() {{ const List<int> c = [1]; spawn w(c); spawn w(T); }}\n"
+        "{w}void go() {{ const List<int> c = [1]; spawn w(c); spawn w(T); spawn w([1, 2]); }}\n"
     ));
     let e = err(&format!(
         "{w}void go(List<int> b) {{ const b {{ spawn w(b); }} }}\n"
     ));
-    assert!(e.contains("must be frozen for good"), "{e}");
+    assert!(e.contains("a value of its own"), "{e}");
     let e = err(&format!(
         "{w}void go(const List<int> b) {{ spawn w(b); }}\n"
     ));
-    assert!(e.contains("must be frozen for good"), "{e}");
+    assert!(e.contains("a value of its own"), "{e}");
 }
 
 #[test]

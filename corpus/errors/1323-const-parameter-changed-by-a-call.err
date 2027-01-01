@@ -1,0 +1,4 @@
+corpus/errors/1323-const-parameter-changed-by-a-call.m31:17:5: `h` is a `const` parameter, a deep read-only view, and `bump` may change what it is given here
+   |
+17 |     bump(h.ps[0]);
+   |     ^

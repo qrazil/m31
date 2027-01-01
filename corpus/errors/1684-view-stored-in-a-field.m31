@@ -1,0 +1,16 @@
+// A part of a view kept by an object that outlives the call could be
+// changed through that object later.
+type Item {
+    int n;
+}
+
+type Shelf {
+    List<Item> items;
+    Item first;
+}
+
+void f(const Shelf from, Shelf to) {
+    to.first = from.first;
+}
+
+f(Shelf([], Item(1)), Shelf([], Item(2)));

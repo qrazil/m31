@@ -149,6 +149,7 @@ impl Lowerer {
                                 module: sig.module.clone(),
                                 is_pub: sig.is_pub,
                                 is_prim: sig.is_prim,
+                                is_const: sig.is_const,
                                 native: sig.native.clone(),
                             },
                         ))
@@ -166,6 +167,7 @@ impl Lowerer {
                                 module: g.module.clone(),
                                 is_pub: g.is_pub,
                                 is_prim: g.is_prim,
+                                is_const: g.is_const,
                                 native: g.native.clone(),
                             },
                         ));
@@ -242,6 +244,7 @@ impl Lowerer {
                         is_pub: true,
                         ret: sig.ret,
                         is_static: false,
+                        is_const: sig.is_const,
                         is_prim: false,
                         native: None,
                         recv: Some(t.name.clone()),
@@ -529,6 +532,11 @@ impl Lowerer {
         } else {
             String::new()
         };
+        let mut source = ir::Source {
+            module: f.module.clone(),
+            ..Default::default()
+        };
+        self.recv_view = f.is_const;
         // A static method is qualified by a type but takes no receiver, so
         // no hidden first parameter and no bare field names inside it.
         if let Some(rname) = f.recv.as_ref().filter(|_| !f.is_static) {
@@ -546,7 +554,19 @@ impl Lowerer {
             let v = self.new_val(self.irty(rty));
             params.push(v);
             self.recv = Some((tid, v));
+            // A `const` method's receiver is a `const` parameter.
+            if f.is_const {
+                self.refuse_const_resource(rty, f.span)?;
+                self.const_params.push(v);
+            }
+            let name = format!("{}.{}", self.show_name(rname), f.name);
+            source.params.push(ir::ParamSource {
+                name: format!("`{name}` is a `const` method"),
+                span: f.span,
+            });
         }
+        let mut assigned = Vec::new();
+        Self::assigned_names(&f.body, &mut assigned);
 
         for p in &f.params {
             self.check_not_import(&self.cur_module, &p.name, p.span)?;
@@ -565,9 +585,10 @@ impl Lowerer {
             let v = self.new_val(self.irty(p.ty));
             params.push(v);
             // A `const` parameter is a `const` name: it cannot be assigned,
-            // nothing may be changed through it (`refuse_const_write`), and
-            // its argument is frozen (§4.2), so reads through it are not
-            // held (`frozen_place`).
+            // nothing may be changed through it (`refuse_const_write`, and
+            // src/middle/views.rs for what this function cannot see), and
+            // nothing else changes it during the call, so reads through it
+            // are not held (`frozen_place`).
             // Nothing `const` holds a resource (docs/const-decision.md, "const
             // values hold no I/O"): a `const` parameter of a type that can
             // hold one could only ever be given an argument that traps on use.
@@ -575,6 +596,10 @@ impl Lowerer {
                 self.refuse_const_resource(p.ty, p.span)?;
                 self.const_params.push(v);
             }
+            source.params.push(ir::ParamSource {
+                name: format!("`{}` is a `const` parameter", p.name),
+                span: p.span,
+            });
             if scope
                 .insert(p.name.clone(), (p.ty, v, p.is_const))
                 .is_some()
@@ -596,7 +621,7 @@ impl Lowerer {
                 args: params.clone(),
             });
             self.terminate(Term::Ret { val: Some(d) });
-            return Ok(self.finish_func(f, params, entry));
+            return Ok(self.finish_func(f, params, entry, source));
         }
         self.scopes.push(scope);
         // Parameters are BORROWED (docs/ir-v0.md §5.1), so they are never
@@ -608,8 +633,6 @@ impl Lowerer {
         // the name outlives it. Take it at entry instead (one retain), and
         // every assignment is then an ordinary release-old, retain-new.
         self.owned.push(Vec::new());
-        let mut assigned = Vec::new();
-        Self::assigned_names(&f.body, &mut assigned);
         for p in &f.params {
             if self.is_ref(p.ty) && assigned.contains(&p.name) {
                 let v = self.lookup(&p.name).expect("parameter is in scope").1;
@@ -638,11 +661,22 @@ impl Lowerer {
         }
         self.scopes.pop();
         self.owned.pop();
-        Ok(self.finish_func(f, params, entry))
+        Ok(self.finish_func(f, params, entry, source))
     }
 
     /// The IR function from the blocks lowered so far.
-    fn finish_func(&self, f: &Func, params: Vec<ir::Value>, entry: ir::BlockId) -> ir::Func {
+    fn finish_func(
+        &mut self,
+        f: &Func,
+        params: Vec<ir::Value>,
+        entry: ir::BlockId,
+        mut source: ir::Source,
+    ) -> ir::Func {
+        for b in &mut self.blocks {
+            source.insts.push(std::mem::take(&mut b.spans));
+            source.terms.push(b.term_span);
+        }
+        self.sources.push(source);
         let blocks: Vec<Block> = self
             .blocks
             .iter()

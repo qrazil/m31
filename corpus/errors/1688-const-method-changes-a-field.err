@@ -1,0 +1,4 @@
+corpus/errors/1688-const-method-changes-a-field.m31:12:5: this is a `const` method, so it does not change its receiver, and `first` is part of it; drop the `const` before the method
+   |
+12 |     first = Item(0);
+   |     ^

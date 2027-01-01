@@ -651,8 +651,9 @@ impl Fmt {
         }
         for m in &t.methods {
             self.comments_before(m.span.line);
+            let c = if m.is_const { "const " } else { "" };
             self.line(&format!(
-                "{} {}({});",
+                "{c}{} {}({});",
                 self.ty(m.ret),
                 m.name,
                 self.params(&m.params)
@@ -677,7 +678,11 @@ impl Fmt {
             None => shown(&f.name),
         };
         let vis = if f.is_pub { "pub " } else { "" };
-        let kw = if f.is_static { "static " } else { "" };
+        let kw = match (f.is_static, f.is_const) {
+            (true, _) => "static ",
+            (_, true) => "const ",
+            _ => "",
+        };
         // A `prim` has no body: signature, semicolon, done.
         if let Some(n) = &f.native {
             self.native_prim(f, n, &name);

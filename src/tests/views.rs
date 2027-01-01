@@ -1,0 +1,241 @@
+//! `const` parameters and methods as deep read-only views
+//! (src/middle/views.rs): what is refused inside the function, and what the
+//! compiler does at a call where the view may have a second name.
+
+use super::*;
+
+const DECLS: &str = "type P { int x; }\n\
+                     type H { P p; List<P> ps; Map<str, List<int>> m; }\n\
+                     void bump(P p) { p.x = p.x + 1; }\n\
+                     int get(P p) { return p.x; }\n\
+                     P same(P p) { return p; }\n\
+                     P first(H h) { return h.p; }\n\
+                     void keep(H h, P p) { h.ps.push(p); }\n\
+                     interface Act { int act(P p); }\n\
+                     interface Run { void run(); }\n";
+
+fn refused(src: &str, want: &str) {
+    let e = err(&format!("{DECLS}{src}"));
+    assert!(e.contains(want), "{src}\n{e}");
+}
+
+fn fine(src: &str) -> String {
+    compile_str(&format!("{DECLS}{src}"), "ir").unwrap_or_else(|d| panic!("{src}\n{d}"))
+}
+
+fn func(out: &str, name: &str) -> String {
+    out.split("func ")
+        .find(|f| f.starts_with(&format!("{name}(")))
+        .unwrap_or_else(|| panic!("`{name}` is not emitted:\n{out}"))
+        .to_string()
+}
+
+#[test]
+fn a_write_through_a_view_is_refused() {
+    for body in [
+        "P q = h.p; q.x = 1;",
+        "List<P> q = h.ps; q.push(P(1));",
+        "for (P q in h.ps) { bump(q); }",
+        "bump(h.p);",
+        "bump(h.ps[0]);",
+        "P q = same(h.p); q.x = 2;",
+        "P q = first(h); q.x = 2;",
+        "List<P> q = clone(h.ps); q[0].x = 1;",
+        "List<P> l = [h.p]; bump(l[0]);",
+        "H n = clone(h); n.p.x = 1;",
+        "Run r = () => bump(h.p); r.run();",
+        "match (h.m.get(\"a\")) { case Some(List<int> l): { l.push(1); } case None: {} }",
+    ] {
+        refused(
+            &format!("void f(const H h) {{ {body} }}\n"),
+            "`h` is a `const` parameter, a deep read-only view, and",
+        );
+    }
+}
+
+#[test]
+fn a_store_of_a_view_is_refused() {
+    for body in [
+        "o.p = h.p;",
+        "o.ps.push(h.p);",
+        "o.ps[0] = h.p;",
+        "match (h.m.get(\"a\")) { case Some(List<int> l): { o.m.set(\"a\", l); } case None: {} }",
+        "keep(o, h.p);",
+        "List<P> l = [h.p]; o.ps = l;",
+        "H n = H(h.p, [], h.m); o.ps.push(n.p);",
+    ] {
+        refused(
+            &format!("void f(const H h, H o) {{ {body} }}\n"),
+            "`h` is a `const` parameter, a deep read-only view, and",
+        );
+    }
+}
+
+#[test]
+fn a_view_is_not_returned() {
+    refused("H f(const H h) { return h; }\n", "return a copy");
+    refused("P f(const H h) { return h.p; }\n", "return a copy");
+    refused(
+        "Option<P> f(const H h) { return Option<P>.Some(h.p); }\n",
+        "`h` is a",
+    );
+    fine("int f(const H h) { return h.p.x; }\n");
+    // A clone is one level deep, so this one still has the view's `p`.
+    refused("H f(const H h) { return clone(h); }\n", "return a copy");
+    fine("P f(const H h) { return clone(h.p); }\n");
+}
+
+#[test]
+fn what_only_reads_a_view_may_be_called() {
+    for body in [
+        "print(get(h.p));",
+        "print(same(h.p).x);",
+        "P q = h.p; print(q.x);",
+        "for (P q in h.ps) { print(get(q)); }",
+        "List<P> q = clone(h.ps); q.push(P(1)); q.reverse();",
+        "List<str> n = h.m.keys(); n.push(\"b\");",
+        "List<P> l = [h.p]; print(l.size());",
+        "H n = H(h.p, h.ps, h.m); n.ps = []; print(n.p.x);",
+        "H n = clone(h); n.p = P(1); print(n.p.x);",
+        "int t = 0; for (P q in h.ps) { t = t + q.x; } print(t);",
+        "P q = clone(h.p); q.x = 3; bump(q);",
+    ] {
+        fine(&format!("void f(const H h) {{ {body} }}\n"));
+    }
+}
+
+#[test]
+fn an_interface_method_may_do_what_its_types_do() {
+    let good = "type G { int k; }\nint G.act(P p) { return p.x; }\n";
+    let bad = "type B { int k; }\nint B.act(P p) { p.x = 1; return 0; }\n";
+    let f = "void f(const P p, Act a) { print(a.act(p)); }\n";
+    fine(&format!("{good}{f}f(P(1), G(1));\n"));
+    refused(
+        &format!("{good}{bad}{f}f(P(1), G(1)); f(P(1), B(1));\n"),
+        "`act` may change what it is given here",
+    );
+}
+
+#[test]
+fn a_const_method_does_not_change_its_receiver() {
+    fine("const int H.n() { return ps.size() + p.x + get(p); }\n");
+    for body in ["p = P(1);", "p.x = 1;", "ps.push(P(1));", "ps[0].x = 1;"] {
+        refused(
+            &format!("const void H.n() {{ {body} }}\n"),
+            "this is a `const` method",
+        );
+    }
+    refused(
+        "const void H.n() { bump(p); }\n",
+        "`H.n` is a `const` method, a deep read-only view, and `bump` may change",
+    );
+    refused("const P H.n() { return p; }\n", "return a copy");
+    // It calls others on itself only if they change nothing.
+    fine("int H.a() { return p.x; }\nconst int H.n() { return a(); }\n");
+    refused(
+        "int H.a() { p.x = 1; return p.x; }\nconst int H.n() { return a(); }\n",
+        "`H.a` may change",
+    );
+}
+
+#[test]
+fn const_before_a_function_or_a_static_method_is_refused() {
+    assert!(err("const int f() { return 1; }\n").contains("method"));
+    assert!(err("type P { int x; }\nconst static int P.f() { return 1; }\n").contains("method"));
+}
+
+#[test]
+fn recursion_ends() {
+    fine("int f(const H h, int n) { if (n == 0) { return h.p.x; } return f(h, n - 1); }\n");
+    refused(
+        "void f(const H h, int n) { if (n == 0) { bump(h.p); return; } f(h, n - 1); }\n",
+        "`bump` may change",
+    );
+}
+
+// ---- the lock --------------------------------------------------------------
+
+fn locks(src: &str, f: &str) -> usize {
+    let out = fine(src);
+    func(&out, f).matches("call rt_freeze_enter(").count()
+}
+
+#[test]
+fn a_second_name_is_locked() {
+    let add = "void add(const H from, H to) { to.p.x = to.p.x + from.p.x; }\n";
+    // The same value, two values nothing is known of, and one that was given
+    // away before.
+    assert_eq!(
+        locks(&format!("{add}void g(H a) {{ add(a, a); }}\n"), "g"),
+        1
+    );
+    assert_eq!(
+        locks(&format!("{add}void g(H a, H b) {{ add(a, b); }}\n"), "g"),
+        1
+    );
+    // Another type reaches the same object.
+    let poke = "int poke(const H h, P p) { p.x = 7; return h.p.x; }\n";
+    assert_eq!(
+        locks(&format!("{poke}void g(H a) {{ poke(a, a.p); }}\n"), "g"),
+        1
+    );
+    // A lambda that changes what it captured.
+    let run = "void each(const H h, Run r) { r.run(); print(h.p.x); }\n";
+    assert_eq!(
+        locks(
+            &format!("{run}void g(H a) {{ each(a, () => bump(a.p)); }}\n"),
+            "g"
+        ),
+        1
+    );
+}
+
+#[test]
+fn a_body_that_promises_more_than_its_interface_is_locked_by_itself() {
+    let out = fine(
+        "interface Mix { void mix(P a, P b); }\n\
+         type Swap { int k; }\nvoid Swap.mix(P a, P b) { a.x = b.x; }\n\
+         type Pour { int k; }\nvoid Pour.mix(const P a, P b) { b.x = a.x; }\n\
+         void go(Mix m, P a) { m.mix(a, a); }\n\
+         go(Swap(0), P(1)); go(Pour(0), P(1));\n",
+    );
+    assert!(!func(&out, "go").contains("rt_freeze_enter"), "{out}");
+    assert!(!func(&out, "Swap.mix").contains("rt_freeze_enter"), "{out}");
+    assert_eq!(out.matches("call rt_freeze_enter(").count(), 1, "{out}");
+}
+
+#[test]
+fn what_cannot_be_a_second_name_is_not_locked() {
+    let add = "void add(const List<int> from, List<int> to) { to.push(from.size()); }\n";
+    // The one written to was made here and never given away.
+    assert_eq!(
+        locks(
+            &format!("{add}void g(List<int> a) {{ List<int> b = []; add(a, b); }}\n"),
+            "g"
+        ),
+        0
+    );
+    // Types that have nothing in common.
+    let put = "void put(const List<int> from, P to) { to.x = from.size(); }\n";
+    assert_eq!(
+        locks(
+            &format!("{put}void g(List<int> a, P p) {{ put(a, p); }}\n"),
+            "g"
+        ),
+        0
+    );
+    // Nothing is written at all, or both are views.
+    let sum = "int sum(const List<int> a, List<int> b) { return a.size() + b.size(); }\n";
+    assert_eq!(
+        locks(&format!("{sum}void g(List<int> a) {{ sum(a, a); }}\n"), "g"),
+        0
+    );
+    // The caller's own view is covered already.
+    assert_eq!(
+        locks(
+            &format!("{add}void g(const List<int> a, List<int> b) {{ add(a, b); }}\n"),
+            "g"
+        ),
+        0
+    );
+}

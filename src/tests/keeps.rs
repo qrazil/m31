@@ -31,8 +31,16 @@ fn fate(src: &str, f: &str, i: usize) -> Fate {
     Keeps::of(&module(src)).param(f, i)
 }
 
+/// The fate without what `const` asks about, which src/tests/views.rs tests.
+fn kept(f: Fate) -> String {
+    let all = format!("{f:?}");
+    let parts = all.trim_matches(['[', ']']).split(", ");
+    let keep: Vec<&str> = parts.filter(|p| !p.starts_with("changed")).collect();
+    format!("[{}]", keep.join(", "))
+}
+
 fn is(src: &str, want: &str) {
-    assert_eq!(format!("{:?}", fate(src, "f", 0)), want, "{src}");
+    assert_eq!(kept(fate(src, "f", 0)), want, "{src}");
 }
 
 /// The fate of the first object `f` makes, and `stored_anywhere`.
@@ -247,8 +255,8 @@ fn a_reserved_method_called_by_the_runtime_counts() {
 #[test]
 fn the_unknown_keeps_everything() {
     let all = "[kept, kept inside, returned, returned inside, stored, stored inside]";
-    assert_eq!(format!("{:?}", fate("", "no_such_function", 0)), all);
-    assert_eq!(format!("{:?}", fate("void f(Item i) {}", "f", 7)), all);
+    assert_eq!(kept(fate("", "no_such_function", 0)), all);
+    assert_eq!(kept(fate("void f(Item i) {}", "f", 7)), all);
 }
 
 #[test]

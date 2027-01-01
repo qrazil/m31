@@ -1,0 +1,27 @@
+// A view handed on to a parameter that is not `const` is refused when the
+// callee changes what it is given, at whatever depth below the view.
+type P {
+    int x;
+}
+
+type H {
+    List<P> ps;
+}
+
+void bump(P p) {
+    p.x = p.x + 1;
+}
+
+void use(const H h) {
+    print(h.ps[0].x);
+    bump(h.ps[0]);
+}
+
+void go() {
+    H h = H([P(1)]);
+    const h {
+        use(h);
+    }
+}
+
+go();

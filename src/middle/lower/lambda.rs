@@ -164,6 +164,7 @@ impl Lowerer {
             is_interface: false,
             is_chan: false,
             is_distinct: false,
+            is_frozen: false,
             vtable: Vec::new(),
             destructor: None,
             resource: None,
@@ -218,6 +219,7 @@ impl Lowerer {
             is_pub: true,
             ret,
             is_static: false,
+            is_const: m.is_const,
             is_prim: false,
             native: None,
             recv: Some(tname.clone()),
@@ -236,6 +238,7 @@ impl Lowerer {
                 module,
                 is_pub: true,
                 is_prim: false,
+                is_const: m.is_const,
                 native: None,
             },
         );
@@ -302,7 +305,7 @@ impl Lowerer {
                 .params
                 .iter()
                 .zip(m.params.iter())
-                .all(|(a, b)| self.same_param(a, b));
+                .all(|(a, b)| self.fits_param(a, b));
         if !same {
             let sh = |ps: &[Param], ret: Ty| {
                 format!(
@@ -482,7 +485,7 @@ impl Lowerer {
         if m.params
             .iter()
             .zip(params)
-            .any(|(a, b)| !self.same_param(a, b))
+            .any(|(a, b)| !self.fits_param(b, a))
         {
             let sh = |ps: &[Param]| {
                 ps.iter()
@@ -755,6 +758,7 @@ impl Lowerer {
             is_interface: false,
             is_chan: false,
             is_distinct: false,
+            is_frozen: false,
             vtable: Vec::new(),
             // A synthesised type cannot declare a destructor -- it is
             // anonymous, there is nowhere to write one -- and it needs
@@ -791,6 +795,7 @@ impl Lowerer {
             is_pub: true,
             ret: m.ret,
             is_static: false,
+            is_const: m.is_const,
             is_prim: false,
             native: None,
             recv: Some(tname.clone()),
@@ -822,6 +827,7 @@ impl Lowerer {
                 module: self.cur_module.clone(),
                 is_pub: true,
                 is_prim: false,
+                is_const: m.is_const,
                 native: None,
             },
         );
