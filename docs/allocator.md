@@ -141,7 +141,7 @@ when it is kept. glibc gives memory back in the C twin too; told to keep it
 ### The `records` workload was changed
 
 Its loop first read `const Record record = records[index];`. For an object
-that can change, `const` takes a snapshot, which is a copy, so m31 made two
+that can change, `const` then took a snapshot, a copy, so m31 made two
 million objects a round where the C twin made one million, and took 4.14
 times the twin's time. It is now a plain local, `Record record =
 records[index];`, which does what the C twin does. The numbers here are all
