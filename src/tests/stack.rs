@@ -39,7 +39,14 @@ fn every_object_written_in_the_brackets_is_in_the_frame() {
 #[test]
 fn only_something_new_can_be_built() {
     let new = "`stack` builds what is written in its brackets, and ";
-    refused("Point p = stack(mk());", &format!("{new}a function builds"));
+    refused(
+        "Option<int> f(Option<Point> o) { Point p = stack(o?); return Option<int>.Some(p.x); }",
+        &format!("{new}`?` takes this out of"),
+    );
+    refused(
+        "List<str> l = stack(\"a\".split(\",\"));",
+        "not built by a function of the program",
+    );
     refused(
         "Point p = mk(); Point q = stack(p);",
         &format!("{new}this exists"),
@@ -164,4 +171,60 @@ fn a_large_frame_is_asked_for_before_it_is_entered() {
     .expect("compiles");
     assert_eq!(c.matches("rt_stack_check_frame(").count(), 1, "{c}");
     assert_eq!(c.matches("__attribute__((noinline))").count(), 2, "{c}");
+}
+
+/// What the version of `f` that builds for its caller looks like.
+fn version(src: &str, f: &str) -> String {
+    let out = ir(&format!("{TYPES}{src}"));
+    let at = out.split(&format!("func {f}$room(")).nth(1);
+    let body = at.unwrap_or_else(|| panic!("no version of {f}\n{out}"));
+    body.split("\nfunc ").next().unwrap().to_string()
+}
+
+#[test]
+fn a_called_function_gets_a_version_only_when_asked() {
+    let src = "Point make(int n) { Point p = Point(n, 2); p.y = 3; return p; }\n\
+               print(make(1).x);";
+    assert!(!ir(&format!("{TYPES}{src}")).contains("$room"));
+    let src = format!("{src}\nPoint q = stack(make(1)); Point r = stack(make(2));");
+    let body = version(&src, "make");
+    assert!(
+        body.contains("= alloc type") && body.contains(" at v"),
+        "{body}"
+    );
+    assert!(!body.contains("rc_"), "{body}");
+    let out = ir(&format!("{TYPES}{src}"));
+    assert_eq!(out.matches("func make$room(").count(), 1, "{out}");
+    assert_eq!(out.matches("call rt_stack_room()").count(), 2, "{out}");
+}
+
+#[test]
+fn a_result_is_followed_through_calls() {
+    let src = "Point make(int n) { if (n == 0) { return mk(); } return make(n - 1); }\n\
+               Point q = stack(make(1));";
+    let body = version(src, "make");
+    assert!(body.contains("call mk$room("), "{body}");
+    assert!(body.contains("call make$room("), "{body}");
+    assert!(version(src, "mk").contains(" at v"));
+    let body = version(
+        "List<int> some() { List<int> xs = [1]; xs.push(2); return xs; }\nList<int> q = stack(some());",
+        "some",
+    );
+    assert!(body.contains("rt_list_new_room("), "{body}");
+}
+
+#[test]
+fn a_reference_to_what_is_in_the_frame_or_constant_is_not_released() {
+    let end = |src: &str| {
+        let out = ir(&format!("{TYPES}{src}"));
+        let main = out.split("func $main").nth(1).unwrap().to_string();
+        main.split("stack_dying").skip(1).collect::<String>()
+    };
+    let line = "Line l = stack(Line(Point(1, 2), Point(3, 4)));";
+    assert!(!end(line).contains("rc_dec"), "{}", end(line));
+    // Another object may be there by then.
+    let put = format!("{line}\nl.a = mk();");
+    assert_eq!(end(&put).matches("rc_dec").count(), 1, "{}", end(&put));
+    let put = format!("void set(Line l) {{ l.b = mk(); }}\n{line}\nset(l);");
+    assert_eq!(end(&put).matches("rc_dec").count(), 2, "{}", end(&put));
 }

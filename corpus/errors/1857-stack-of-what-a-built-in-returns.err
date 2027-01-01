@@ -1,0 +1,4 @@
+corpus/errors/1857-stack-of-what-a-built-in-returns.m31:3:31: what this call gives back is not built by a function of the program, so there is no version of it that builds on the stack; `stack(clone(..))` of it builds a copy there
+  |
+3 |     List<str> got = stack(text.split(","));
+  |                               ^

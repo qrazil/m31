@@ -1,0 +1,11 @@
+// The caller cannot know how long the array is.
+Array<int> zeros() {
+    return [0; 8];
+}
+
+void work() {
+    Array<int> got = stack(zeros());
+    print(got.size());
+}
+
+work();

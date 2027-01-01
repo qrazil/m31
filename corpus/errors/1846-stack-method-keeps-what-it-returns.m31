@@ -1,0 +1,40 @@
+// One implementation that keeps what it returns is enough.
+type Point {
+    int x;
+    int y;
+}
+
+type Board {
+    List<Point> all = [];
+    Point last = Point(0, 0);
+}
+
+interface Source {
+    Point next();
+}
+
+type Fresh {
+    int number;
+}
+
+Point Fresh.next() {
+    return Point(number, number);
+}
+
+type Log {
+    Board board;
+}
+
+Point Log.next() {
+    Point made = Point(1, 1);
+    board.last = made;
+    return made;
+}
+
+void work(Source source) {
+    Point got = stack(source.next());
+    print(got.x);
+}
+
+work(Fresh(1));
+work(Log(Board()));

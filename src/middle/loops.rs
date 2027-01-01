@@ -240,7 +240,7 @@ pub fn inst_uses_mut(i: &mut Inst, mut g: impl FnMut(&mut Value)) {
         | SConst { .. }
         | KConst { .. }
         | Site { .. } => {}
-        Alloc { place, .. } => place.arena_mut().into_iter().for_each(g),
+        Alloc { place, .. } => place.handle_mut().into_iter().for_each(g),
         Arith { lhs, rhs, .. } | ICmp { lhs, rhs, .. } => {
             g(lhs);
             g(rhs);
@@ -253,9 +253,9 @@ pub fn inst_uses_mut(i: &mut Inst, mut g: impl FnMut(&mut Value)) {
         }
         EnumClone { src, place, .. } => {
             g(src);
-            place.arena_mut().into_iter().for_each(g);
+            place.handle_mut().into_iter().for_each(g);
         }
-        EnumPack { args, place, .. } => args.iter_mut().chain(place.arena_mut()).for_each(g),
+        EnumPack { args, place, .. } => args.iter_mut().chain(place.handle_mut()).for_each(g),
         EnumTag { obj, .. }
         | EnumPayload { obj, .. }
         | EnumTake { obj, .. }

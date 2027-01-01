@@ -1,0 +1,11 @@
+// Two threads may hold a channel.
+Chan<int> make() {
+    return Chan<int>(1);
+}
+
+void work() {
+    Chan<int> got = stack(make());
+    close(got);
+}
+
+work();

@@ -1,0 +1,4 @@
+corpus/errors/2287-stack-text-from-a-call.m31:7:21: the size of a text is not known at compile time, so it cannot be built on the stack
+  |
+7 |     str got = stack(name());
+  |                     ^

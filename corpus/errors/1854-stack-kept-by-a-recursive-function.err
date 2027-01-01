@@ -1,0 +1,4 @@
+corpus/errors/1854-stack-kept-by-a-recursive-function.m31:22:5: `down` may keep the `Point` built on the stack at line 21, which ends with its block; give it `clone(..)` of the object, or build it without `stack`
+   |
+22 |     down(board, point, 3);
+   |     ^

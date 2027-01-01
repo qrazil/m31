@@ -1,0 +1,20 @@
+// The lambda is built by another function and returned from here.
+type Point {
+    int x;
+    int y;
+}
+
+interface Get {
+    int get();
+}
+
+Get give(Point point) {
+    return () => point.x;
+}
+
+Get work() {
+    Point got = stack(Point(1, 2));
+    return give(got);
+}
+
+print(work().get());

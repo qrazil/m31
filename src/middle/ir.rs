@@ -401,6 +401,21 @@ impl TypeDef {
         self.is_value && self.variants.iter().any(|v| v.holds_ref())
     }
 
+    /// The one type of object, besides text and arrays, that a value enum
+    /// carries: `Cursor` for an `Option<Cursor>`. That is what `stack(f())`
+    /// builds in the frame when `f` returns such an enum.
+    pub fn carried(&self) -> Option<IrTy> {
+        let parts = self.variants.iter().flat_map(|v| v.payload.iter().copied());
+        let mut objects = parts.filter(|t| {
+            matches!(
+                t,
+                IrTy::Ref(Rt::User(_) | Rt::List(_) | Rt::Map(_) | Rt::OrderedMap(_) | Rt::Bytes)
+            )
+        });
+        let first = objects.next().filter(|_| self.is_value)?;
+        objects.all(|t| t == first).then_some(first)
+    }
+
     /// Whether this type holds references, and therefore needs a drop
     /// function. Types that hold none pay no call when freed.
     pub fn needs_drop(&self) -> bool {
@@ -566,19 +581,27 @@ pub enum Place {
     Arena(Value),
     /// In the frame of the function, until an `Inst::StackEnd` names it.
     Stack,
+    /// In the frame of the caller, which gave the function this place for its
+    /// result (src/middle/stack_calls.rs).
+    Room(Value),
 }
 
 impl Place {
     pub fn arena(&self) -> Option<Value> {
         match self {
             Place::Arena(a) => Some(*a),
-            Place::Heap | Place::Stack => None,
+            Place::Heap | Place::Stack | Place::Room(_) => None,
         }
     }
 
-    pub fn arena_mut(&mut self) -> Option<&mut Value> {
+    /// The value that says where: an arena's handle, or the caller's place.
+    pub fn handle(mut self) -> Option<Value> {
+        self.handle_mut().copied()
+    }
+
+    pub fn handle_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Place::Arena(a) => Some(a),
+            Place::Arena(v) | Place::Room(v) => Some(v),
             Place::Heap | Place::Stack => None,
         }
     }
@@ -855,6 +878,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_hw_send",
         "rt_hw_receive",
         "rt_stack_drop",
+        "rt_stack_room",
         "rt_stack_freeze",
         "rt_hw_epoch_enter",
         "rt_hw_epoch_leave",
@@ -1446,15 +1470,29 @@ pub fn stack_call(func: &str) -> Option<&str> {
     .then_some(base)
 }
 
-/// The runtime function of a call, wherever it builds.
-pub fn plain_call(func: &str) -> &str {
-    arena_call(func).or(stack_call(func)).unwrap_or(func)
+/// The runtime functions that build in a place the caller gave, which comes
+/// in front of the other arguments: `rt_list_new_room`.
+pub fn room_call(func: &str) -> Option<&str> {
+    let base = func.strip_suffix("_room")?;
+    let here = format!("{base}_on");
+    stack_call(&here).is_some().then_some(base)
 }
 
-/// The runtime function and the arguments of a call, without the arena it
-/// may build in.
+/// What the version of a function is called that builds its result in the
+/// frame of its caller (src/middle/stack_calls.rs).
+pub const IN_ROOM: &str = "$room";
+
+/// The runtime function of a call, wherever it builds.
+pub fn plain_call(func: &str) -> &str {
+    (arena_call(func).or(stack_call(func)))
+        .or(room_call(func))
+        .unwrap_or(func)
+}
+
+/// The runtime function and the arguments of a call, without the arena or
+/// the caller's place it may build in.
 pub fn without_arena<'a>(func: &'a str, args: &'a [Value]) -> (&'a str, &'a [Value]) {
-    match arena_call(func) {
+    match arena_call(func).or(room_call(func)) {
         Some(base) => (base, &args[1..]),
         None => (plain_call(func), args),
     }
@@ -1568,6 +1606,7 @@ fn in_place(place: &Place) -> String {
         Place::Heap => String::new(),
         Place::Arena(a) => format!(" in {a}"),
         Place::Stack => " on stack".to_string(),
+        Place::Room(r) => format!(" at {r}"),
     }
 }
 

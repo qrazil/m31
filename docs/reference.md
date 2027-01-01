@@ -2904,18 +2904,38 @@ Point p = stack(Point(1, 2));
 Line l = stack(Line(Point(0, 0), Point(3, 4)));    // three objects
 Array<int> buf = stack([0; 64]);                   // with all its elements
 Point q = stack(clone(p));                         // a copy of `p`
+Point m = stack(middle(l));                        // what `middle` returns
 ```
 
 That is **every object written in its brackets**, at any depth, by the rule of
 `a.make(..)` (§7.6): constructions, variants, literals of collections,
 lambdas and `clone`. Two things stay what and where they are: a variable, and
-what a function returns. The defaults of a type's fields are part of its
+what a function returns inside the brackets, as in `stack(Line(middle(l), p))`,
+unless it is wrapped itself. The defaults of a type's fields are part of its
 construction; those of a function's parameters are not.
 
 An `Array` is in the frame with all its elements, so its length has to be
 known at compile time: a literal's, or a constant expression. A `List`, a map
 and a `bytes` have their fixed part there, and what grows on the heap. Text is
 never built on the stack.
+
+**`stack(f(x))`**, a call alone in the brackets, builds the object that the
+function returns in the frame of the caller. The function is written as always;
+the compiler makes a second version of it, only when one is used. This holds
+for methods, operators and calls through an interface. What the returned object
+refers to stays where the function made it. When an `Option`, a `Result` or
+another enum is returned that is no object of its own but a plain value, the
+object it carries is built in the frame.
+
+The function has to return something new, on every way: a construction, or what
+another such function returns. It is an error if it may return an object that
+exists already, if it keeps the object as well, if it may build a second one
+after the first (`best = Point(i, i)` in a loop), or if it makes it in an arena.
+So is a way that builds an object with a destructor and then returns `None`.
+The error names the line in the function. For an interface method that is
+asked of every implementation. The length of an array and the size of a text or
+of the object behind an interface are not known, so these cannot be built for a
+caller, and neither can what a built-in such as `split` returns.
 
 An object built by `stack` is used like any other. It may refer to anything:
 objects on the heap, in an arena, and on the stack.
@@ -2951,10 +2971,11 @@ as holding it, even if it was taken out again.
 Also refused:
 
   - a length that is not known at compile time, `stack([0; n])`, and text;
-  - something that is not new: `stack(p)`. Write `stack(clone(p))`. What a
-    function returns is not built in the brackets either;
+  - something that is not new: `stack(p)`. Write `stack(clone(p))`;
   - a channel in the brackets, and an `Arena`: both are made before, and named
-    in them;
+    in them. Any object in an arena keeps all of it, so the arena could end
+    with a block only if no reference to any of its objects, or to a piece of
+    a text in it, could leave the block;
   - `stack` where it may run never or more than once in its block: the right
     side of `&&` and `||`, the argument of `or`, the condition of a `while`
     and a default value; and in a module constant, which never ends;

@@ -1,0 +1,11 @@
+// The same one call down.
+List<str> parts(str text) {
+    return text.split(",");
+}
+
+void work(str text) {
+    List<str> got = stack(parts(text));
+    print(got.size());
+}
+
+work("a,b");

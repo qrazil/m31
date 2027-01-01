@@ -424,7 +424,9 @@ void rc_release_queued(Obj *o, const TypeInfo *ty) {
 }
 
 void rt_stack_drop(Obj *o, const TypeInfo *ty) {
-    if (o == NULL || ty->drop == NULL) return;
+    /* Not so marked: a variant that is static, or a place in which a function
+     * had nothing to build. */
+    if (o == NULL || (o->flags & RC_F_STACK) == 0 || ty->drop == NULL) return;
     /* A destructor's body has a queue of its own, so nobody is at it here. */
     RC_ASSERT(!rc_releasing, "a block ended inside a release");
     if (ty->ordered) {

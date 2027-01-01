@@ -1,0 +1,23 @@
+// The board refers to the point after the block has ended.
+type Point {
+    int x;
+    int y;
+}
+
+type Board {
+    List<Point> all = [];
+    Point last = Point(0, 0);
+}
+
+Point make(Board board) {
+    Point made = Point(1, 2);
+    board.all.push(made);
+    return made;
+}
+
+void work(Board board) {
+    Point got = stack(make(board));
+    print(got.x);
+}
+
+work(Board());

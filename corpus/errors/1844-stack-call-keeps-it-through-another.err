@@ -1,0 +1,4 @@
+corpus/errors/1844-stack-call-keeps-it-through-another.m31:23:23: `make` may keep the `Point` it returns (line 18), so it cannot be built on the stack here; leave out `stack`, or build a copy with `stack(clone(..))`
+   |
+23 |     Point got = stack(make(board));
+   |                       ^

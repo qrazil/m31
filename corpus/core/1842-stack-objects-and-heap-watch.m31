@@ -1,0 +1,49 @@
+/* Objects in a frame are in nobody's books: heap watch counts what they hold
+ * and not them, in an epoch and in a thread of its own, and every release of
+ * theirs is one it knows of. */
+import heapwatch;
+
+type Point {
+    int x;
+    int y;
+}
+
+type Node {
+    str name;
+    List<Node> links = [];
+}
+
+Node make(str name) {
+    return Node(name + "!");
+}
+
+int count(int rounds) {
+    int total = 0;
+    for (int round in 0 .. rounds) {
+        Point point = stack(Point(round, 1));
+        Node root = stack(make("root"));
+        root.links.push(Node("leaf " + round.to_str()));
+        List<Point> points = stack([point, Point(2, 3)]);
+        points.push(Point(4, 5));
+        Map<str, Node> named = stack({"root": Node("other")});
+        named.set("leaf", root.links[0]);
+        total = total + root.links.size() + points.size() + named.size() + point.y;
+    }
+    return total;
+}
+
+void report(Chan<int> results, int rounds) {
+    send(results, count(rounds));
+}
+
+int counted = heapwatch.epoch_of("count", () => count(20));
+print(counted);
+Chan<int> results = Chan<int>(4);
+for (int rounds in 1 .. 5) {
+    spawn report(results, rounds);
+}
+int total = 0;
+for (int round in 1 .. 5) {
+    total = total + recv(results);
+}
+print(total);

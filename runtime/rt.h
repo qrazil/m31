@@ -690,8 +690,9 @@ static inline void rc_dec(Obj *o, const TypeInfo *ty) {
 
 /* The end of an object in a stack frame: what it holds is released, in the
  * order rc_dec would have released it. Its own memory goes with the frame.
- * For a collection and a copied enum; what a struct holds the compiler
- * releases itself. */
+ * For a collection, a copied enum and what a function may have built in the
+ * place its caller gave; what another struct holds the compiler releases
+ * itself. */
 void rt_stack_drop(Obj *o, const TypeInfo *ty);
 
 /* An object in a stack frame that is not to change any more. */

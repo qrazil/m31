@@ -12,6 +12,9 @@
 //! released, parents before what they hold. An object another one took in the
 //! same brackets ends with that one.
 //!
+//! `stack(f(x))` gives the function a place in this frame for its result, and
+//! calls the version of it that builds there (src/middle/stack_calls.rs).
+//!
 //! That no reference outlives the object is checked on the finished program,
 //! in src/middle/stack.rs.
 
@@ -47,6 +50,8 @@ pub(super) struct Frame {
 
 struct Built {
     val: Value,
+    /// A function may have built it, or may have had nothing to build.
+    maybe: bool,
     /// The variant, when this is an enum that was just written down.
     tag: Option<u32>,
     /// The objects of the same brackets it holds, in the order it took them.
@@ -87,6 +92,7 @@ impl Lowerer {
             self.frame.mark = self.frame.built.len();
         }
         let first = self.frame.built.len();
+        let earlier = self.types.len();
         let v = match want {
             Some(t) => self.lower_expr_as(e, t),
             None => self.lower_expr(e),
@@ -94,6 +100,7 @@ impl Lowerer {
         self.place = outer;
         self.frame.mark = mark;
         let v = v?;
+        let ty = v.ty;
         if let Some(d) = self.frame.refused.take() {
             return Err(d);
         }
@@ -101,6 +108,16 @@ impl Lowerer {
             .is_some_and(|d| self.frame.index.get(&d).is_some_and(|i| *i >= first))
         {
             return Ok(Val::new(v.val(), v.ty, false));
+        }
+        if let Some(v) = v.v {
+            if self.build_called(v, earlier, e.span())? {
+                // A plain value may carry something else, which is counted.
+                let owned = !self.on_stack(v);
+                if !owned {
+                    self.stmt_temps.retain(|t| *t != v);
+                }
+                return Ok(Val::new(v, ty, owned));
+            }
         }
         // Whether a variant is an object, a static one or a plain value is
         // the compiler's business, so each is fine here.
@@ -123,17 +140,112 @@ impl Lowerer {
                 self.tyname(ty)
             );
         }
-        if matches!(
-            e,
-            Expr::Call(..) | Expr::MethodCall(..) | Expr::EnumNew(..) | Expr::Try(..)
-        ) {
-            return "`stack` builds what is written in its brackets, and a function builds its \
-                    result itself; `stack(clone(..))` of the result builds a copy on the stack"
+        if matches!(e, Expr::Try(..)) {
+            return "`stack` builds what is written in its brackets, and `?` takes this out of \
+                    something that exists already; `stack(clone(..))` of it builds a copy on \
+                    the stack"
+                .to_string();
+        }
+        if matches!(e, Expr::Call(..) | Expr::MethodCall(..) | Expr::EnumNew(..)) {
+            return "what this call gives back is not built by a function of the program, so \
+                    there is no version of it that builds on the stack; `stack(clone(..))` of \
+                    it builds a copy there"
                 .to_string();
         }
         "`stack` builds what is written in its brackets, and this exists already; \
          `stack(clone(x))` builds a copy of `x` on the stack"
             .to_string()
+    }
+
+    /// If `v` is what a function of the program gave back, have it built in
+    /// this frame instead. Whether the function can do that is found out when
+    /// all of them are known, in src/middle/stack_calls.rs. A variable may name
+    /// what a call gave back `earlier`, before there were so many values.
+    fn build_called(&mut self, v: Value, earlier: usize, span: Span) -> Result<bool, Diag> {
+        let cur = self.cur;
+        let makes = |v: Value| {
+            let insts = &self.blocks[cur].insts;
+            insts
+                .iter()
+                .rposition(|i| crate::middle::loops::inst_dsts(i).contains(&v))
+        };
+        let (mut made, mut at) = (v, makes(v));
+        while let Some(Inst::ToIface { src, .. }) = at.map(|k| &self.blocks[cur].insts[k]) {
+            (made, at) = (*src, makes(*src));
+        }
+        let Some(at) = at.filter(|_| made.0 as usize >= earlier) else {
+            return Ok(false);
+        };
+        match &self.blocks[cur].insts[at] {
+            Inst::Call { func, .. } if !func.starts_with("rt_") => {}
+            Inst::CallIface { .. } => {}
+            _ => return Ok(false),
+        }
+        let no = |msg: &str| Err(Diag::new(span, msg));
+        let t =
+            match self.types[made.0 as usize] {
+                IrTy::Ref(Rt::Str) => return Ok(false),
+                IrTy::Ref(Rt::Array(_)) => return no(
+                    "the length of an array that a function gives back is not known at compile \
+                     time, so it cannot be built on the stack",
+                ),
+                IrTy::Ref(Rt::Chan(_)) => {
+                    return no(
+                        "a channel is shared between threads and cannot be built on the stack",
+                    )
+                }
+                IrTy::Ref(Rt::Arena(_)) => {
+                    return no(
+                        "an arena lives as long as any object in it and cannot be built on \
+                           the stack",
+                    )
+                }
+                IrTy::Iface(_) => return no(
+                    "this call gives back an interface, and the size of the object behind it is \
+                     not known at compile time, so it cannot be built on the stack",
+                ),
+                // No object of its own: what it carries is the object, if it
+                // carries one.
+                IrTy::Val(t) => match self.typedefs[t as usize].carried() {
+                    Some(t) => t,
+                    None => return Ok(false),
+                },
+                t @ IrTy::Ref(_) => t,
+                _ => return Ok(false),
+            };
+        let maybe = match t {
+            IrTy::Ref(Rt::User(t)) => {
+                self.typedefs[t as usize].is_enum
+                    || matches!(self.types[made.0 as usize], IrTy::Val(_))
+            }
+            _ => matches!(self.types[made.0 as usize], IrTy::Val(_)),
+        };
+        let room = self.new_val(t);
+        match &mut self.blocks[cur].insts[at] {
+            Inst::Call {
+                func: name, args, ..
+            }
+            | Inst::CallIface { name, args, .. } => {
+                name.push_str(ir::IN_ROOM);
+                args.push(room);
+            }
+            _ => unreachable!("matched above"),
+        }
+        let call_span = self.blocks[cur].spans[at];
+        let give = Inst::Call {
+            dst: Some(room),
+            func: "rt_stack_room".to_string(),
+            args: Vec::new(),
+        };
+        self.blocks[cur].insts.insert(at, give);
+        self.blocks[cur].spans.insert(at, call_span);
+        let n = self.enter(room, None, maybe, span);
+        if !matches!(self.types[made.0 as usize], IrTy::Val(_)) {
+            self.frame.index.insert(made, n);
+            self.frame.index.insert(v, n);
+        }
+        self.copies(room);
+        Ok(true)
     }
 
     /// Whether `v` is an object of this function's frame.
@@ -240,10 +352,16 @@ impl Lowerer {
             ));
             return;
         }
+        self.enter(made, tag, false, self.cur_span);
+    }
+
+    /// `made` is an object of the frame from here on, and ends with the block.
+    fn enter(&mut self, made: Value, tag: Option<u32>, maybe: bool, span: Span) -> usize {
         let n = self.frame.built.len();
         self.frame.index.insert(made, n);
         self.frame.built.push(Built {
             val: made,
+            maybe,
             tag,
             kids: Vec::new(),
             held: false,
@@ -256,7 +374,7 @@ impl Lowerer {
         self.frame.sites.push(StackSite {
             val: made,
             shown,
-            span: self.cur_span,
+            span,
             depth: self.owned.len(),
         });
         // Released with the locals of the block, in its place among them.
@@ -264,6 +382,7 @@ impl Lowerer {
             .last_mut()
             .expect("an expression stands in a block")
             .push(format!("$stack{n}"));
+        n
     }
 
     /// Every instruction comes by here once there is something to note.
@@ -476,6 +595,11 @@ impl Lowerer {
             self.drop_here(obj);
             return;
         };
+        if self.frame.built[k].maybe {
+            self.push(dying);
+            self.drop_here(obj);
+            return;
+        }
         let def = &self.typedefs[tid as usize];
         if def.is_enum {
             let payload = tag.map(|t| (t, def.variants[t as usize].payload.clone()));
@@ -524,8 +648,8 @@ impl Lowerer {
         }
     }
 
-    /// What `obj` holds is found out at run time: a collection, or an enum
-    /// that was copied.
+    /// What `obj` holds is found out at run time: a collection, an enum that
+    /// was copied, or something a function may not have built.
     fn drop_here(&mut self, obj: Value) {
         self.push(Inst::Call {
             dst: None,

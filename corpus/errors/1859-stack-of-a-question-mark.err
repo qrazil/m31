@@ -1,0 +1,4 @@
+corpus/errors/1859-stack-of-a-question-mark.m31:12:29: `stack` builds what is written in its brackets, and `?` takes this out of something that exists already; `stack(clone(..))` of it builds a copy on the stack
+   |
+12 |     Point got = stack(make()?);
+   |                             ^

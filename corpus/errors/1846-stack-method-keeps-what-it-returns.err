@@ -1,0 +1,4 @@
+corpus/errors/1846-stack-method-keeps-what-it-returns.m31:35:29: `Log.next` may keep the `Point` it returns (line 30), so it cannot be built on the stack here; leave out `stack`, or build a copy with `stack(clone(..))`
+   |
+35 |     Point got = stack(source.next());
+   |                             ^

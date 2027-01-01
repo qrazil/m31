@@ -29,8 +29,8 @@
 use std::collections::HashMap;
 
 use super::ir::{
-    arena_call, plain_call, without_arena, Func, Inst, IrTy, Module, NativeParam, Term, TypeDef,
-    Value,
+    arena_call, plain_call, room_call, without_arena, Func, Inst, IrTy, Module, NativeParam, Place,
+    Term, TypeDef, Value, IN_ROOM,
 };
 use super::reach::{Set, Types};
 
@@ -275,7 +275,9 @@ fn runtime(func: &str) -> Runtime {
         | "rt_map_clear" | "rt_seq_slice" | "rt_seq_reverse" | "rt_seq_contains"
         | "rt_seq_index_of" | "rt_sort_int" | "rt_sort_float" | "rt_sort_str" | "rt_sort_obj"
         | "rt_chan_new" | "rt_chan_close" | "rt_concat" | "rt_arena_new" | "rt_arena_hold"
-        | "rt_arena_unhold" | "rt_stack_drop" | "rt_stack_freeze" => Runtime::Reads,
+        | "rt_arena_unhold" | "rt_stack_drop" | "rt_stack_freeze" | "rt_stack_room" => {
+            Runtime::Reads
+        }
         // Text and bytes, one by one: a raw address (`rt_str_data_addr`)
         // says nothing about the object it came from, and is not here.
         "rt_str_byte_at"
@@ -654,6 +656,10 @@ impl Keeps {
             };
             for bl in &f.blocks {
                 for inst in &bl.insts {
+                    // Built in the caller's place: it is that object.
+                    if let Some((dst, room)) = made_in_room(inst) {
+                        g.edge(at(dst), at(room), Via::Same);
+                    }
                     match inst {
                         Inst::Alloc { dst, tid, .. } => {
                             // The destructor is given the object at its end.
@@ -951,10 +957,32 @@ pub fn made_here(m: &Module, f: &Func) -> Vec<Made> {
             {
                 made[d.0 as usize] = Made::Here
             }
+            // In this function's frame, whoever wrote it there.
+            Inst::Call {
+                dst: Some(d), func, ..
+            } if func.ends_with(IN_ROOM) => made[d.0 as usize] = Made::Here,
+            Inst::CallIface {
+                dst: Some(d), name, ..
+            } if name.ends_with(IN_ROOM) => made[d.0 as usize] = Made::Here,
             _ => {}
         }
     }
     made
+}
+
+/// The object that `i` builds in a place the caller gave, and that place.
+/// A call that builds its result there is not one: see `Fate::returned`.
+pub fn made_in_room(i: &Inst) -> Option<(Value, Value)> {
+    match i {
+        Inst::Alloc { dst, place, .. }
+        | Inst::EnumPack { dst, place, .. }
+        | Inst::EnumClone { dst, place, .. } => match place {
+            Place::Room(r) => Some((*dst, *r)),
+            _ => None,
+        },
+        Inst::Call { dst, func, args } => room_call(func).and_then(|_| Some(((*dst)?, args[0]))),
+        _ => None,
+    }
 }
 
 /// The object that `i` builds in an arena, if it does.

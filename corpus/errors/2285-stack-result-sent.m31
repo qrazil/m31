@@ -1,0 +1,13 @@
+// Another thread may look at it later.
+type Point {
+    int x;
+    int y;
+}
+
+Point make(int number) {
+    return Point(number, number);
+}
+
+Chan<Point> channel = Chan<Point>(1);
+Point got = stack(make(1));
+send(channel, got);

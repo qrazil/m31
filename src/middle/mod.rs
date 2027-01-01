@@ -13,6 +13,7 @@ pub mod promote;
 pub mod prove;
 pub mod reach;
 pub mod stack;
+pub mod stack_calls;
 pub mod type_loops;
 pub mod unswitch;
 pub mod views;

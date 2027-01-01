@@ -1,0 +1,112 @@
+/* The ways a function may come to its result and still have it built for the
+ * caller: early returns in a loop, a local that was filled first, a result that
+ * leads to itself, a recursive function, and an `Option` taken from another
+ * call. And what the result may do in the caller. */
+type Point {
+    int x;
+    int y;
+}
+
+type Node {
+    int number;
+    Option<Node> next = Option<Node>.None;
+}
+
+type Log {
+    str name;
+    List<Point> points = [];
+}
+
+void Log.drop() {
+    print("end " + name + " " + points.size().to_str());
+}
+
+Point pick(List<int> numbers) {
+    for (int number in numbers) {
+        if (number > 1) {
+            return Point(number, 0);
+        }
+    }
+    return Point(0, 0);
+}
+
+Node chain(int number) {
+    Node made = Node(number);
+    made.next = Option<Node>.Some(Node(number + 1));
+    return made;
+}
+
+Node ring(int number) {
+    Node made = Node(number);
+    made.next = Option<Node>.Some(made);
+    return made;
+}
+
+Log log(str name, int size) {
+    Log made = Log(name);
+    for (int i in 0 .. size) {
+        made.points.push(Point(i, i));
+    }
+    return made;
+}
+
+Log log_down(str name, int depth) {
+    if (depth == 0) {
+        return log(name, 2);
+    }
+    return log_down(name + ".", depth - 1);
+}
+
+Option<Log> log_if(bool is_wanted) {
+    if (!is_wanted) {
+        return Option<Log>.None;
+    }
+    return Option<Log>.Some(log("wanted", 1));
+}
+
+Option<Node> node_if(bool is_wanted) {
+    if (!is_wanted) {
+        return Option<Node>.None;
+    }
+    return Option<Node>.Some(chain(7));
+}
+
+Option<Node> node_again(bool is_wanted) {
+    Node made = node_if(is_wanted)?;
+    made.number = made.number + 1;
+    return Option<Node>.Some(made);
+}
+
+int first_size(List<Log> logs) {
+    return logs[0].points.size();
+}
+
+int work(int round) {
+    Point got = stack(pick([1, round, 3]));
+    Node made = stack(chain(4));
+    Node loop = stack(ring(round));
+    Log one = stack(log_down("deep", 3));
+    one.points.push(clone(got));
+    Option<Node> none = stack(node_again(false));
+    Option<Node> other = stack(node_again(true));
+    Option<Log> some = stack(log_if(true));
+    List<Log> logs = [one];
+    if (round == 2) {
+        return first_size(logs);
+    }
+    print(none.is_some());
+    print(some.is_some());
+    print(other.is_some());
+    match (made.next) {
+        case Some(Node next): {
+            print(got.x + made.number + next.number + loop.number);
+        }
+        case None: {
+        }
+    }
+    return first_size(logs) * 10;
+}
+
+for (int round in 1 .. 4) {
+    print(work(round));
+}

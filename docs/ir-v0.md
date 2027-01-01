@@ -191,6 +191,14 @@ the two nothing but releases may use it, after the second nothing at all. That
 is checked before the loop passes (src/middle/stack.rs), for every value that
 may be the object or lead to it.
 
+`stack(f(x))` is `r = rt_stack_room()`, a place in the frame with nothing in it
+yet, and a call of `f$room(x, r)`. src/middle/stack_calls.rs makes that function
+from `f`: the constructions that it returns say `at r`, and the runtime
+functions have a fourth name, `rt_list_new_room`. A method called through an
+interface gets one more dispatch slot. The end is written with `r`; where the
+function may have had nothing to build, as for an `Option`, it is
+`rt_stack_drop(r)`, which looks whether anything is there.
+
 ## 4. Two forms of the IR
 
 The IR is valid in two states, and the distinction matters:
