@@ -1,0 +1,20 @@
+mkdir ok
+5
+true
+true
+rename ok
+symlink ok
+b
+b link
+one value
+b
+link
+one value
+b
+link
+true
+true
+remove ok
+remove ok
+rmdir ok
+false

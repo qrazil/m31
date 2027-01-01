@@ -212,6 +212,9 @@ static _Thread_local bool rc_q_small_busy;
  * branch, not a call. */
 static void rc_release(Obj *o, const TypeInfo *ty) {
     if (ty->drop != NULL) ty->drop(o);
+    /* A piece gives up its source. Not a drop function: every str would
+     * then pay for the call. */
+    if (__builtin_expect((o->flags & RC_F_PIECE) != 0, 0)) rc_dec(((StrPiece *)o)->owner, ty);
     HW_ONLY(hw_free(o);)
     RC_TRACK_FREE();
     RT_COUNT(free);
@@ -310,6 +313,14 @@ void rc_release_last(Obj *o, const TypeInfo *ty) {
      * callback that did it -- dropping the field the receiver was read from,
      * say -- is the same bug as changing it, and gets the same answer. */
     if (__builtin_expect((o->flags & RC_F_BUSY) != 0, 0)) rt_busy_gone_trap(o->flags);
+    /* A type without a drop function holds nothing to walk into, and nobody
+     * can see when it goes, so it needs no place in the queue. A str does
+     * hold its source if it is a piece, which is never a piece itself: one
+     * step, not a chain. */
+    if (ty->drop == NULL) {
+        rc_release(o, ty);
+        return;
+    }
     if (rc_releasing) {
         rc_enqueue(o, ty);
         return;
@@ -469,8 +480,10 @@ void rt_freeze_leave(Obj *o, int64_t took) {
     free(h);
 }
 
+/* A piece's reference to its source, by the name heap watch's trace prints. */
+static const RtField rt_str_source = { "source", offsetof(StrPiece, owner), -1 };
 const TypeInfo rt_str_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                &rt_str_type, 0, 1, "str", NULL, 0 };
+                                &rt_str_type, 0, 1, "str", &rt_str_source, 1 };
 
 /* The header of a new object, in one store. Only a heap watch build keeps
  * the type. */
@@ -511,6 +524,7 @@ Obj *rt_concat(Obj *a, Obj *b) {
     Str *s = (Str *)rt_alloc(sizeof(Str) + (size_t)n + 1, &rt_str_type);
 
     char *buf = (char *)(s + 1);
+    RT_COUNT_N(text_copied, n);
     memcpy(buf, x->data, (size_t)x->len);
     memcpy(buf + x->len, y->data, (size_t)y->len);
     buf[n] = '\0';
@@ -535,6 +549,7 @@ Obj *rt_str_clone(Obj *o) {
     const Str *x = (const Str *)o;
     Str *s = (Str *)rt_alloc(sizeof(Str) + (size_t)x->len + 1, &rt_str_type);
     char *buf = (char *)(s + 1);
+    RT_COUNT_N(text_copied, x->len);
     memcpy(buf, x->data, (size_t)x->len);
     buf[x->len] = '\0';
     s->len = x->len;
@@ -557,22 +572,80 @@ Obj *rt_str_clone(Obj *o) {
  * begins with a non-continuation byte and ends a character, so a match can
  * only start and end on boundaries. The doors from outside -- bytes.utf8(),
  * and through it io, fs and os -- check.
+ *
+ * substr, split and trim copy no bytes: they give back pieces (rt.h,
+ * StrPiece). A str never changes, so a piece of one cannot be told from a
+ * copy except by what it keeps alive, and by who else counts the source
+ * (rt_check_unique). `clone` makes the copy.
  */
 
 /* Defined with the collections below; a string joins a List of them. */
 static int64_t *slots(Obj *o);
 static inline int64_t seq_len(const Obj *o);
 
+/* memcpy for text that is usually a word or a separator: up to 16 bytes as two
+ * loads that may overlap, without a call. Reads and writes no byte outside
+ * the `n`. */
+static inline void copy_text(char *to, const char *from, int64_t n) {
+    if (n > 16) {
+        memcpy(to, from, (size_t)n);
+    } else if (n >= 8) {
+        uint64_t a, b;
+        memcpy(&a, from, 8);
+        memcpy(&b, from + n - 8, 8);
+        memcpy(to, &a, 8);
+        memcpy(to + n - 8, &b, 8);
+    } else if (n >= 4) {
+        uint32_t a, b;
+        memcpy(&a, from, 4);
+        memcpy(&b, from + n - 4, 4);
+        memcpy(to, &a, 4);
+        memcpy(to + n - 4, &b, 4);
+    } else if (n > 0) {
+        char a = from[0], b = from[n / 2], c = from[n - 1];
+        to[0] = a;
+        to[n / 2] = b;
+        to[n - 1] = c;
+    }
+}
+
 /* One allocation, header and bytes together, with a NUL so the data is also
  * a valid C string. */
 static Obj *str_new(const char *src, int64_t n) {
     Str *s = (Str *)rt_alloc(sizeof(Str) + (size_t)n + 1, &rt_str_type);
     char *buf = (char *)(s + 1);
-    if (n > 0) memcpy(buf, src, (size_t)n);
+    RT_COUNT_N(text_copied, n);
+    copy_text(buf, src, n);
     buf[n] = '\0';
     s->len = n;
     s->data = buf;
     return (Obj *)s;
+}
+
+static Str str_empty = { RT_STATIC_HDR(0, &rt_str_type), 0, "" };
+
+/* Bytes `from .. from + n` of `o`, as a piece; the caller gets a reference. */
+static Obj *str_piece(Obj *o, int64_t from, int64_t n) {
+    const Str *s = (const Str *)o;
+    if (n == 0) return &str_empty.hdr;
+    if (n == s->len) {
+        rc_inc(o);
+        return o;
+    }
+    Obj *owner = (o->flags & RC_F_PIECE) != 0 ? ((StrPiece *)o)->owner : o;
+    /* A literal's bytes are always there, so a piece of one has nothing to
+     * hold, and is a string like any other. */
+    bool held = (owner->flags & RC_F_IMMORTAL) == 0;
+    StrPiece *p = (StrPiece *)rt_alloc(held ? sizeof(StrPiece) : sizeof(Str), &rt_str_type);
+    p->str.len = n;
+    p->str.data = s->data + from;
+    if (held) {
+        p->str.hdr.flags = RC_F_PIECE;
+        p->owner = owner;
+        rc_inc(owner);
+        HW_ONLY(if (hw_watching()) hw_hold(&p->str.hdr, (int64_t)(intptr_t)owner, offsetof(StrPiece, owner));)
+    }
+    return &p->str.hdr;
 }
 
 /* Is byte offset `i` of `s` the start of a character (or the end)? A str is
@@ -603,20 +676,29 @@ Obj *rt_str_substr(Obj *o, int64_t from, int64_t to) {
                  bad);
         rt_trap(msg);
     }
-    return str_new(s->data + from, to - from);
+    return str_piece(o, from, to - from);
+}
+
+/* The first `n` in `h` at or after `from`, or -1; `n` is not empty. memchr
+ * finds the candidates, so text without the needle's first byte goes by many
+ * bytes at a time. */
+static int64_t str_search(const Str *h, const Str *n, int64_t from) {
+    const char *base = h->data;
+    int64_t last = h->len - n->len;
+    for (int64_t i = from; i <= last; i++) {
+        const char *hit = memchr(base + i, (unsigned char)n->data[0], (size_t)(last - i + 1));
+        if (hit == NULL) return -1;
+        i = hit - base;
+        if (n->len == 1 || memcmp(hit + 1, n->data + 1, (size_t)n->len - 1) == 0) return i;
+    }
+    return -1;
 }
 
 /* -1 for absent; the lowering turns it into a None. An empty needle is found
  * at 0, which is what every library that answers this question says. */
 int64_t rt_str_find(Obj *o, Obj *needle) {
-    const Str *h = (const Str *)o;
     const Str *n = (const Str *)needle;
-    if (n->len == 0) return 0;
-    if (n->len > h->len) return -1;
-    for (int64_t i = 0; i + n->len <= h->len; i++) {
-        if (memcmp(h->data + i, n->data, (size_t)n->len) == 0) return i;
-    }
-    return -1;
+    return n->len == 0 ? 0 : str_search((const Str *)o, n, 0);
 }
 
 /* `s.index_of(sub, from: i)`: the first match starting at or after byte
@@ -644,18 +726,7 @@ int64_t rt_str_find_from(Obj *o, Obj *needle, int64_t from) {
         rt_trap(msg);
     }
     if (n->len == 0) return from;
-    if (n->len > h->len - from) return -1;
-    const unsigned char first = (unsigned char)n->data[0];
-    const char *base = h->data;
-    int64_t last = h->len - n->len;
-    for (int64_t i = from; i <= last;) {
-        const char *hit = memchr(base + i, first, (size_t)(last - i + 1));
-        if (!hit) return -1;
-        i = hit - base;
-        if (memcmp(base + i, n->data, (size_t)n->len) == 0) return i;
-        i++;
-    }
-    return -1;
+    return str_search(h, n, from);
 }
 
 bool rt_str_starts_with(Obj *o, Obj *p) {
@@ -682,7 +753,7 @@ Obj *rt_str_trim(Obj *o) {
     int64_t b = s->len;
     while (a < b && is_space(s->data[a])) a++;
     while (b > a && is_space(s->data[b - 1])) b--;
-    return str_new(s->data + a, b - a);
+    return str_piece(o, a, b - a);
 }
 
 /* ASCII only, deliberately: anything else needs a Unicode table this
@@ -707,6 +778,7 @@ Obj *rt_str_repeat(Obj *o, int64_t n) {
     if (__builtin_mul_overflow(s->len, n, &total)) rt_trap("string too long");
     Str *out = (Str *)rt_alloc(sizeof(Str) + (size_t)total + 1, &rt_str_type);
     char *buf = (char *)(out + 1);
+    RT_COUNT_N(text_copied, total);
     /* An empty string repeated any number of times is empty. Without this
      * the overflow guard above passes -- the total really is 0 -- and the
      * loop then runs n no-op iterations, which for a large n never ends. */
@@ -730,16 +802,10 @@ Obj *rt_str_split(Obj *o, Obj *sep) {
 
     Obj *out = rt_list_new(&rt_str_type);
     int64_t start = 0;
-    for (int64_t i = 0; i + d->len <= s->len;) {
-        if (memcmp(s->data + i, d->data, (size_t)d->len) == 0) {
-            rt_list_push(out, (int64_t)(intptr_t)str_new(s->data + start, i - start));
-            i += d->len;
-            start = i;
-        } else {
-            i++;
-        }
+    for (int64_t i; (i = str_search(s, d, start)) >= 0; start = i + d->len) {
+        rt_list_push(out, (int64_t)(intptr_t)str_piece(o, start, i - start));
     }
-    rt_list_push(out, (int64_t)(intptr_t)str_new(s->data + start, s->len - start));
+    rt_list_push(out, (int64_t)(intptr_t)str_piece(o, start, s->len - start));
     return out;
 }
 
@@ -776,10 +842,25 @@ bool rt_str_parse_int(Obj *o, int64_t *out) {
     return true;
 }
 
+/* `v` in decimal, ending just before `end`; where it starts. At most 20
+ * bytes. By hand rather than snprintf: printing and converting ints are the
+ * hottest paths there are, and the unsigned magnitude is what makes
+ * INT64_MIN safe. */
+static char *int_digits(char *end, int64_t v) {
+    uint64_t m = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+    do {
+        *--end = (char)('0' + m % 10);
+        m /= 10;
+    } while (m != 0);
+    if (v < 0) *--end = '-';
+    return end;
+}
+
 Obj *rt_int_to_str(int64_t n) {
-    char buf[32];
-    int k = snprintf(buf, sizeof buf, "%" PRId64, n);
-    return str_new(buf, k);
+    char buf[24];
+    char *end = buf + sizeof buf;
+    char *p = int_digits(end, n);
+    return str_new(p, end - p);
 }
 
 Obj *rt_bool_to_str(bool b) {
@@ -804,14 +885,15 @@ Obj *rt_str_join(Obj *parts, Obj *sep) {
 
     Str *out = (Str *)rt_alloc(sizeof(Str) + (size_t)total + 1, &rt_str_type);
     char *buf = (char *)(out + 1);
+    RT_COUNT_N(text_copied, total);
     int64_t at = 0;
     for (int64_t i = 0; i < n; i++) {
         const Str *p = (const Str *)(intptr_t)el[i];
         if (i > 0 && d->len > 0) {
-            memcpy(buf + at, d->data, (size_t)d->len);
+            copy_text(buf + at, d->data, d->len);
             at += d->len;
         }
-        memcpy(buf + at, p->data, (size_t)p->len);
+        copy_text(buf + at, p->data, p->len);
         at += p->len;
     }
     buf[total] = '\0';
@@ -912,16 +994,9 @@ __attribute__((constructor)) static void out_init(void) {
 }
 
 void rt_print(int64_t v) {
-    /* Digits by hand rather than snprintf: this is the hottest output path
-     * there is, and the unsigned magnitude is what makes INT64_MIN safe. */
     char buf[24];
-    char *end = buf + sizeof buf, *p = end;
-    uint64_t m = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
-    do {
-        *--p = (char)('0' + m % 10);
-        m /= 10;
-    } while (m != 0);
-    if (v < 0) *--p = '-';
+    char *end = buf + sizeof buf;
+    char *p = int_digits(end, v);
     rt_out_line(p, (size_t)(end - p));
 }
 
@@ -1097,24 +1172,30 @@ static inline int64_t elem_slots(const TypeInfo *elem) {
     return elem == &rt_iface_type ? 2 : 1;
 }
 
-static inline void elem_inc(int64_t slot, const TypeInfo *elem) {
+static inline RtIface slot_iface(int64_t slot, int64_t vt) {
+    return (RtIface){ (Obj *)(intptr_t)slot, (const RtVt *)(intptr_t)vt };
+}
+
+/* `vt` is the slot beside it, read only for an interface value. */
+static inline void elem_inc(int64_t slot, int64_t vt, const TypeInfo *elem) {
     Obj *o = (Obj *)(intptr_t)slot;
     if (o == NULL) return;
     if (__builtin_expect(elem == &rt_chan_type, 0)) {
         rt_chan_retain(o);
+    } else if (elem == &rt_iface_type) {
+        rt_iface_retain(slot_iface(slot, vt));
     } else {
         rc_inc(o);
     }
 }
 
-/* `vt` is the slot beside it, read only for an interface value. */
 static inline void elem_dec(int64_t slot, int64_t vt, const TypeInfo *elem) {
     Obj *o = (Obj *)(intptr_t)slot;
     if (o == NULL) return;
     if (__builtin_expect(elem == &rt_chan_type, 0)) {
         rt_chan_release(o);
     } else if (elem == &rt_iface_type) {
-        rc_dec(o, ((const RtVt *)(intptr_t)vt)->ty);
+        rt_iface_release(slot_iface(slot, vt));
     } else {
         rc_dec(o, elem);
     }
@@ -1129,7 +1210,7 @@ static inline void elem_walk(int64_t slot, int64_t vt, const TypeInfo *elem, Vis
 /* `n` elements at `d`. */
 static void slots_inc(const int64_t *d, int64_t n, const TypeInfo *elem) {
     int64_t w = elem_slots(elem);
-    for (int64_t i = 0; i < n; i++) elem_inc(d[i * w], elem);
+    for (int64_t i = 0; i < n; i++) elem_inc(d[i * w], d[i * w + w - 1], elem);
 }
 
 static void slots_dec(const int64_t *d, int64_t n, const TypeInfo *elem) {
@@ -1197,6 +1278,13 @@ const TypeInfo rt_lst_ref_type = { lst_drop_refs, lst_walk_refs, NULL, NULL,
                                    &rt_lst_ref_type, 0, 5, "List", NULL, 0 };
 const TypeInfo rt_iface_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                                  &rt_iface_type, 0, 0, "interface", NULL, 0 };
+
+const RtVt rt_arr_val_vt = { &rt_arr_val_type };
+const RtVt rt_arr_ref_vt = { &rt_arr_ref_type };
+const RtVt rt_lst_val_vt = { &rt_lst_val_type };
+const RtVt rt_lst_ref_vt = { &rt_lst_ref_type };
+const RtVt rt_map_vt = { &rt_map_type };
+const RtVt rt_chan_vt = { &rt_chan_type };
 
 /* Bytes for `n` elements of `per` slots each plus a `head` header, trapping rather than wrapping.
  *
@@ -1313,10 +1401,11 @@ static inline const TypeInfo *seq_elem(const Obj *o) {
  * they are in the SAME translation unit as the caller there, so gcc/clang
  * can inline the bounds check and the dereference. */
 
-/* Room for one more element of `per` slots. */
+/* Room for one more element of `per` slots. The first buffer holds eight:
+ * most lists that get one element get several, and each step is a realloc. */
 static inline void lst_grow(Lst *l, int64_t per) {
     if (l->len < l->cap) return;
-    int64_t cap = l->cap == 0 ? 4 : l->cap * 2;
+    int64_t cap = l->cap == 0 ? 8 : l->cap * 2;
     int64_t *buf = realloc(l->data, slot_bytes(0, cap, per));
     if (buf == NULL) rt_trap("out of memory");
     l->data = buf;
@@ -1762,6 +1851,7 @@ Obj *rt_bytes_new(int64_t cap) {
 /* A fresh bytes holding a copy of `n` octets. */
 static Obj *bytes_of(const uint8_t *src, int64_t n) {
     Bytes *b = (Bytes *)rt_bytes_new(n);
+    RT_COUNT_N(text_copied, n);
     if (n > 0) memcpy(b->data, src, (size_t)n);
     b->len = n;
     return (Obj *)b;
@@ -2255,7 +2345,7 @@ static inline void map_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
         int64_t old = m->slots[i].v;
         int64_t old_vt = m->slots[i].vt;
         const TypeInfo *val_ty = m->val_ty;
-        if (val_ty != NULL) elem_inc(v, val_ty);
+        if (val_ty != NULL) elem_inc(v, vt, val_ty);
         m->slots[i].v = v;
         if (vt != 0) m->slots[i].vt = (uint64_t)vt;
         HW_ONLY(if (val_ty != NULL) {
@@ -2278,8 +2368,8 @@ static inline void map_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
     m->slots[i].v = v;
     if (vt != 0) m->slots[i].vt = (uint64_t)vt;
     m->len++;
-    if (m->key_ty != NULL) elem_inc(k, m->key_ty);
-    if (m->val_ty != NULL) elem_inc(v, m->val_ty);
+    if (m->key_ty != NULL) elem_inc(k, 0, m->key_ty);
+    if (m->val_ty != NULL) elem_inc(v, vt, m->val_ty);
     HW_ONLY(if (hw_watching() && m->key_ty != NULL) hw_hold(o, k, HW_WHERE_KEY);)
     HW_ONLY(if (hw_watching() && m->val_ty != NULL) hw_hold(o, v, HW_WHERE_VALUE);)
     rc_guard_drop(o, RC_F_PROBING, guard);
@@ -2440,8 +2530,8 @@ Obj *rt_map_clone(Obj *o) {
     c->used = m->used;
     for (int64_t i = 0; i < c->cap; i++) {
         if (c->slots[i].state != SLOT_FULL) continue;
-        if (c->key_ty != NULL) elem_inc(c->slots[i].k, c->key_ty);
-        if (c->val_ty != NULL) elem_inc(c->slots[i].v, c->val_ty);
+        if (c->key_ty != NULL) elem_inc(c->slots[i].k, 0, c->key_ty);
+        if (c->val_ty != NULL) elem_inc(c->slots[i].v, c->slots[i].vt, c->val_ty);
     }
     HW_ONLY(if (hw_tracing()) hw_fresh_collection((Obj *)c);)
     return (Obj *)c;
@@ -2962,6 +3052,7 @@ typedef struct {
      * race on their counts. What a `const` block froze is NOT skipped: it
      * thaws when the block ends, so a snapshot has to copy it. */
     bool     freezing;
+    Obj     *shared; /* what reach_private found a reference to from outside */
 } Reach;
 
 static void reach_add(Reach *r, Obj *o, const TypeInfo *ty);
@@ -3039,10 +3130,14 @@ static bool reach_private(Reach *r, Obj *o, const TypeInfo *ty) {
     while (r->walked < r->len) {
         RtTyped cur = r->seen[r->walked++];
         if (cur.ty->walk != NULL) cur.ty->walk(cur.o, reach_visit, r);
+        if ((cur.o->flags & RC_F_PIECE) != 0) reach_add(r, ((StrPiece *)cur.o)->owner, cur.ty);
     }
     for (int64_t i = 0; i < r->cap; i++) {
         if (r->keys[i] == NULL) continue;
-        if (r->keys[i]->rc != r->cnt[i]) return false;
+        if (r->keys[i]->rc != r->cnt[i]) {
+            r->shared = r->keys[i];
+            return false;
+        }
     }
     return true;
 }
@@ -3053,6 +3148,23 @@ static void reach_free(Reach *r) {
     free(r->seen);
 }
 
+/* The cold end of rt_check_unique. `piece` says that what is shared is the
+ * source of a piece: then the piece may well be the program's only one, and
+ * it is the text it was cut from that somebody else holds. */
+__attribute__((cold)) static _Noreturn void rt_shared_trap(bool piece) {
+    if (piece) {
+        rt_trap("value crossing a thread boundary is a piece of a string that is "
+                "still referenced elsewhere; clone it (substr, split and trim "
+                "refer to the string they cut, clone(piece) has its own bytes)");
+    }
+    rt_trap("value crossing a thread boundary is still referenced "
+            "elsewhere; clone() it, or drop the other reference first");
+}
+
+static bool is_private(const Obj *o) {
+    return (o->flags & RC_F_IMMORTAL) != 0 || o->rc == 1;
+}
+
 void rt_check_unique(Obj *o, const TypeInfo *ty) {
     if (o == NULL || (o->flags & RC_F_IMMORTAL) != 0) return;
 
@@ -3061,20 +3173,21 @@ void rt_check_unique(Obj *o, const TypeInfo *ty) {
      * (rt.h): a frozen value crosses under the same rule as any other,
      * because its count is still not atomic. */
     if (ty->walk == NULL) {
-        if (o->rc != 1) {
-            rt_trap("value crossing a thread boundary is still referenced "
-                    "elsewhere; clone() it, or drop the other reference first");
-        }
+        if (o->rc != 1) rt_shared_trap(false);
+        if ((o->flags & RC_F_PIECE) != 0 && !is_private(((StrPiece *)o)->owner)) rt_shared_trap(true);
         return;
     }
 
-    Reach r = { NULL, NULL, NULL, 0, 0, 0, 0, false };
-    bool ok = reach_private(&r, o, ty);
-    reach_free(&r);
-    if (!ok) {
-        rt_trap("value crossing a thread boundary is still referenced "
-                "elsewhere; clone() it, or drop the other reference first");
+    Reach r = { NULL, NULL, NULL, 0, 0, 0, 0, false, NULL };
+    if (!reach_private(&r, o, ty)) {
+        bool piece = false;
+        for (int64_t i = 0; i < r.len; i++) {
+            const Obj *p = r.seen[i].o;
+            if ((p->flags & RC_F_PIECE) != 0 && ((const StrPiece *)p)->owner == r.shared) piece = true;
+        }
+        rt_shared_trap(piece);
     }
+    reach_free(&r);
 }
 
 /* A `const` binding takes a frozen snapshot of its value -- the author's
@@ -3153,7 +3266,7 @@ Obj *rt_copy_child(void *ctx, Obj *c, const TypeInfo *ty) {
     if (c == NULL) return NULL;
     /* A channel reads as permanent: its one header flag is immortal. */
     if (rc_permanent(c) || ty == &rt_str_type) {
-        elem_inc((int64_t)(intptr_t)c, ty);
+        elem_inc((int64_t)(intptr_t)c, 0, ty);
         return c;
     }
     if (m->cap > 0) {
@@ -3288,7 +3401,7 @@ Obj *rt_snapshot(Obj *o, const TypeInfo *ty) {
             return o;
         }
     } else {
-        Reach r = { NULL, NULL, NULL, 0, 0, 0, 0, true };
+        Reach r = { NULL, NULL, NULL, 0, 0, 0, 0, true, NULL };
         bool private = reach_private(&r, o, ty);
         for (int64_t i = 0; i < r.len; i++) {
             refuse_resource(r.seen[i].ty);
@@ -3455,17 +3568,40 @@ void rt_exit_blocking(void) {
  * means -- that is all language source in lib/io.m31 and lib/fs.m31. What
  * is left in C is only what C must do because the language cannot see it:
  *
- *   - a path becomes a C string. A str is NUL-terminated by construction
- *     (str_new), so it goes to the kernel as it is -- but a path holding a
- *     NUL would be silently truncated there and name a different file, so
- *     it is refused as EINVAL instead. So is the empty path, which names no
- *     file anybody meant.
+ *   - a path becomes a C string (cstr, below). One that holds a NUL would be
+ *     silently truncated there and name a different file, so it is refused as
+ *     EINVAL instead. So is the empty path, which names no file anybody
+ *     meant.
  *   - a buffer range is checked. A primitive that writes into a caller's
  *     `bytes` (docs/stdlib-seam.md §2, amended) does so only inside
  *     [off, off + n), and that range is checked against the buffer's size
  *     HERE, never trusted from the caller: the kernel would happily write
  *     past the end of the allocation. A range outside it is a bug in the
  *     library, so it traps. The size of a `bytes` never changes here. */
+
+/* A str as a C string, for the length of one call. Bytes of its own end in
+ * a NUL, and go as they are. A piece ends where the source goes on, so it is
+ * copied, unless a NUL happens to follow it, as at the source's end. */
+typedef struct {
+    const char *s;
+    char       *copy;
+} CStr;
+
+static CStr cstr(Obj *text) {
+    const Str *t = (const Str *)text;
+    if (t->data[t->len] == '\0') return (CStr){ t->data, NULL };
+    char *copy = malloc((size_t)t->len + 1);
+    if (copy == NULL) rt_trap("out of memory");
+    memcpy(copy, t->data, (size_t)t->len);
+    copy[t->len] = '\0';
+    return (CStr){ copy, copy };
+}
+
+/* `call`, which uses `c`, and then the copy is done with. */
+static inline int64_t cstr_end(CStr c, int64_t result) {
+    free(c.copy);
+    return result;
+}
 
 static bool path_ok(Obj *path) {
     Str *p = (Str *)path;
@@ -3478,7 +3614,8 @@ static void range_ok(int64_t size, int64_t off, int64_t n, const char *who) {
 
 int64_t rt_open(Obj *path, int64_t flags, int64_t mode) {
     if (!path_ok(path)) return -SYS_EINVAL;
-    return sys_open(((Str *)path)->data, flags, mode);
+    CStr p = cstr(path);
+    return cstr_end(p, sys_open(p.s, flags, mode));
 }
 
 int64_t rt_read(int64_t fd, Obj *buf, int64_t off, int64_t n) {
@@ -3565,29 +3702,35 @@ int64_t rt_fstat(int64_t fd, Obj *out) {
 int64_t rt_stat(Obj *path, bool follow, Obj *out) {
     if (!path_ok(path)) return -SYS_EINVAL;
     SysStat st;
-    int64_t r = sys_stat(((Str *)path)->data, follow ? 1 : 0, &st);
+    CStr p = cstr(path);
+    int64_t r = cstr_end(p, sys_stat(p.s, follow ? 1 : 0, &st));
     if (r == 0) push_stat(out, &st);
     return r;
 }
 
 int64_t rt_mkdir(Obj *path, int64_t mode) {
     if (!path_ok(path)) return -SYS_EINVAL;
-    return sys_mkdir(((Str *)path)->data, mode);
+    CStr p = cstr(path);
+    return cstr_end(p, sys_mkdir(p.s, mode));
 }
 
 int64_t rt_unlink(Obj *path) {
     if (!path_ok(path)) return -SYS_EINVAL;
-    return sys_unlink(((Str *)path)->data);
+    CStr p = cstr(path);
+    return cstr_end(p, sys_unlink(p.s));
 }
 
 int64_t rt_rmdir(Obj *path) {
     if (!path_ok(path)) return -SYS_EINVAL;
-    return sys_rmdir(((Str *)path)->data);
+    CStr p = cstr(path);
+    return cstr_end(p, sys_rmdir(p.s));
 }
 
 int64_t rt_rename(Obj *from, Obj *to) {
     if (!path_ok(from) || !path_ok(to)) return -SYS_EINVAL;
-    return sys_rename(((Str *)from)->data, ((Str *)to)->data);
+    CStr f = cstr(from);
+    CStr t = cstr(to);
+    return cstr_end(t, cstr_end(f, sys_rename(f.s, t.s)));
 }
 
 /* The target is stored as written, not resolved, so it is any str without
@@ -3595,7 +3738,9 @@ int64_t rt_rename(Obj *from, Obj *to) {
 int64_t rt_symlink(Obj *target, Obj *path) {
     Str *t = (Str *)target;
     if (memchr(t->data, '\0', (size_t)t->len) != NULL || !path_ok(path)) return -SYS_EINVAL;
-    return sys_symlink(t->data, ((Str *)path)->data);
+    CStr from = cstr(target);
+    CStr to = cstr(path);
+    return cstr_end(to, cstr_end(from, sys_symlink(from.s, to.s)));
 }
 
 /* Fills the whole of `buf` at most; the library grows it and asks again
@@ -3604,7 +3749,8 @@ int64_t rt_listdir(Obj *path, Obj *buf) {
     rt_check_mutable(buf);
     if (!path_ok(path)) return -SYS_EINVAL;
     Bytes *b = (Bytes *)buf;
-    return sys_listdir(((Str *)path)->data, (char *)b->data, b->len);
+    CStr p = cstr(path);
+    return cstr_end(p, sys_listdir(p.s, (char *)b->data, b->len));
 }
 
 
@@ -3614,7 +3760,8 @@ int64_t rt_readlink(Obj *path, Obj *buf) {
     rt_check_mutable(buf);
     if (!path_ok(path)) return -SYS_EINVAL;
     Bytes *b = (Bytes *)buf;
-    return sys_readlink(((Str *)path)->data, (char *)b->data, b->len);
+    CStr p = cstr(path);
+    return cstr_end(p, sys_readlink(p.s, (char *)b->data, b->len));
 }
 
 /* Writes the current directory's absolute path into `buf` (whose whole size
@@ -3662,7 +3809,9 @@ int64_t rt_env(Obj *name, Obj *out) {
         memchr(n->data, '=', (size_t)n->len) != NULL) {
         return 0;
     }
-    const char *v = getenv(n->data);
+    CStr c = cstr(name);
+    const char *v = getenv(c.s);
+    free(c.copy);
     if (v == NULL) return 0;
     /* Octets, for the reason rt_args gives: the value need not be UTF-8. */
     rt_list_push(out, (int64_t)(intptr_t)bytes_of((const uint8_t *)v, (int64_t)strlen(v)));
@@ -3705,8 +3854,7 @@ _Noreturn void rt_exit(int64_t code) {
  * comment gives for its SysPollFd array: the layer itself may not allocate,
  * and a fixed bound would put a ceiling on how long a command line a
  * program may launch. Every element must already be a NUL-free run of
- * bytes -- Str.data is a C string (str_new), so the only way it could hold
- * an embedded NUL is a slice built from one, and threading a truncated
+ * bytes (rt_cstr_array copies the ones no NUL follows), and threading a truncated
  * argument through to execve would run a different command than the one
  * asked for, so that is refused rather than silently cut short, the same
  * choice path_ok makes for a path.
@@ -3726,22 +3874,14 @@ _Noreturn void rt_exit(int64_t code) {
  * printed but not yet flushed -- every line out of order -- which is
  * exactly the bug docs/sys-layer.md §8 added `__out_flush` to prevent for
  * `io`, one descriptor earlier. */
+static char **rt_cstr_array(Obj *list, int64_t *bad);
+
 int64_t rt_proc_start(Obj *argv_list) {
     rt_out_flush();
-    int64_t n = seq_len(argv_list);
-    if (n <= 0) return -SYS_EINVAL;
-    char **argv = malloc((size_t)(n + 1) * sizeof *argv);
-    if (argv == NULL) return -SYS_ENOMEM;
-    const int64_t *elems = slots(argv_list);
-    for (int64_t i = 0; i < n; i++) {
-        Str *s = (Str *)(intptr_t)elems[i];
-        if (memchr(s->data, '\0', (size_t)s->len) != NULL) {
-            free(argv);
-            return -SYS_EINVAL;
-        }
-        argv[i] = (char *)s->data;
-    }
-    argv[n] = NULL;
+    if (seq_len(argv_list) <= 0) return -SYS_EINVAL;
+    int64_t bad = 0;
+    char **argv = rt_cstr_array(argv_list, &bad);
+    if (argv == NULL) return bad;
     int64_t r = sys_proc_start(argv, environ);
     free(argv);
     return r;
@@ -3759,12 +3899,20 @@ int64_t rt_proc_start(Obj *argv_list) {
  * 0, 1 or 2 (sys.h). */
 static char **rt_cstr_array(Obj *list, int64_t *bad) {
     int64_t n = seq_len(list);
-    char **a = malloc((size_t)(n + 1) * sizeof *a);
+    const int64_t *elems = slots(list);
+    /* One block: the pointers, then a copy of every string that needs one
+     * (cstr, above). */
+    size_t text = 0;
+    for (int64_t i = 0; i < n; i++) {
+        const Str *s = (const Str *)(intptr_t)elems[i];
+        if (s->data[s->len] != '\0') text += (size_t)s->len + 1;
+    }
+    char **a = malloc((size_t)(n + 1) * sizeof *a + text);
     if (a == NULL) {
         *bad = -SYS_ENOMEM;
         return NULL;
     }
-    const int64_t *elems = slots(list);
+    char *at = (char *)(a + n + 1);
     for (int64_t i = 0; i < n; i++) {
         Str *s = (Str *)(intptr_t)elems[i];
         if (memchr(s->data, '\0', (size_t)s->len) != NULL) {
@@ -3772,7 +3920,14 @@ static char **rt_cstr_array(Obj *list, int64_t *bad) {
             *bad = -SYS_EINVAL;
             return NULL;
         }
-        a[i] = (char *)s->data;
+        if (s->data[s->len] == '\0') {
+            a[i] = (char *)s->data;
+        } else {
+            a[i] = at;
+            memcpy(at, s->data, (size_t)s->len);
+            at[s->len] = '\0';
+            at += s->len + 1;
+        }
     }
     a[n] = NULL;
     return a;
@@ -3802,17 +3957,20 @@ static int64_t rt_start_common(Obj *argv_list, Obj *env_list, int64_t has_env, O
     if (c->len > 0 && memchr(c->data, '\0', (size_t)c->len) != NULL) {
         r = -SYS_EINVAL;
     } else {
-        if (c->len > 0) dir = (const char *)c->data;
+        CStr from = cstr(cwd);
+        if (c->len > 0) dir = from.s;
         if (tty != NULL) {
             Str *t = (Str *)tty;
             if (t->len == 0 || memchr(t->data, '\0', (size_t)t->len) != NULL) {
                 r = -SYS_EINVAL;
             } else {
-                r = sys_proc_start_pty(argv, envp, dir, (const char *)t->data);
+                CStr name = cstr(tty);
+                r = cstr_end(name, sys_proc_start_pty(argv, envp, dir, name.s));
             }
         } else {
             r = sys_proc_start_fds(argv, envp, dir, stdin_fd, stdout_fd, stderr_fd);
         }
+        free(from.copy);
     }
     free(argv);
     free(owned_env);
@@ -4021,7 +4179,7 @@ static int64_t to_unix_addr(SysAddr *a, Obj *path) {
     if ((size_t)p->len + 1 > sizeof a->path) return -SYS_ENAMETOOLONG;
     memset(a, 0, sizeof *a);
     a->family = SYS_AF_UNIX;
-    memcpy(a->path, p->data, (size_t)p->len + 1);
+    memcpy(a->path, p->data, (size_t)p->len); /* the NUL is there already */
     return 0;
 }
 
@@ -4181,7 +4339,8 @@ int64_t rt_resolve(Obj *host, int64_t port, int64_t family, Obj *out, Obj *addrs
     if ((uint64_t)cap > (uint64_t)SIZE_MAX / sizeof(SysAddr)) return -SYS_EINVAL;
     SysAddr *got = malloc((size_t)cap * sizeof *got);
     if (got == NULL) return -SYS_ENOMEM;
-    int64_t found = sys_resolve(((Str *)host)->data, port, family, got, cap);
+    CStr h = cstr(host);
+    int64_t found = cstr_end(h, sys_resolve(h.s, port, family, got, cap));
     if (found > 0) {
         int64_t k = found < cap ? found : cap;
         for (int64_t i = 0; i < k; i++) from_sys_addr(&got[i], out, b->data + i * 16);

@@ -29,6 +29,16 @@ pub(super) fn type_info(types: &[TypeDef], t: IrTy) -> String {
     }
 }
 
+/// The method table that goes beside an object of type `t` in an interface
+/// value. A collection or a channel has no methods, so it satisfies only an
+/// interface without any, and the runtime has a table without slots for it.
+pub(super) fn method_table(types: &[TypeDef], t: IrTy) -> String {
+    match t {
+        IrTy::Ref(Rt::User(i)) => format!("&vt_T{i}.h"),
+        _ => type_info(types, t).replace("_type", "_vt"),
+    }
+}
+
 /// The TypeInfo of a collection's or a channel's elements: what the
 /// constructors in runtime/rt.h take as `elem`. `t` is the collection.
 pub(super) fn elem_info(types: &[TypeDef], t: IrTy) -> String {
@@ -71,6 +81,7 @@ fn if_any(types: &[TypeDef], expr: &str, t: IrTy, stmt: String) -> String {
 pub(super) fn retain(types: &[TypeDef], expr: &str, t: IrTy) -> String {
     let call = match t {
         IrTy::Ref(Rt::Chan(_)) => format!("rt_chan_retain({expr})"),
+        IrTy::Iface(_) => format!("rt_iface_retain({expr})"),
         _ => format!("rc_inc({})", object(expr, t)),
     };
     if_any(types, expr, t, call)
@@ -85,6 +96,7 @@ pub(super) fn release(types: &[TypeDef], expr: &str, t: IrTy) -> String {
 fn release_object(types: &[TypeDef], expr: &str, t: IrTy) -> String {
     match t {
         IrTy::Ref(Rt::Chan(_)) => format!("rt_chan_release({expr})"),
+        IrTy::Iface(_) => format!("rt_iface_release({expr})"),
         _ => format!("rc_dec({})", typed(types, expr, t)),
     }
 }
@@ -325,13 +337,16 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
     // of an interface value holding it (runtime/rt.h, RtIface). The table has
     // one slot per distinct interface method name in the program, so a
     // dispatch index is a compile-time constant.
-    if !m.iface_slots.is_empty() {
-        writeln!(
-            o,
-            "typedef struct {{ RtVt h; AnyFn fn[{}]; }} ProgVt;",
-            m.iface_slots.len()
-        )
-        .unwrap();
+    // No slot at all when every interface is without methods.
+    let has_iface = m.types.iter().any(|t| t.is_interface);
+    let slots = m.iface_slots.len();
+    if has_iface {
+        let fns = if slots > 0 {
+            format!(" AnyFn fn[{slots}];")
+        } else {
+            String::new()
+        };
+        writeln!(o, "typedef struct {{ RtVt h;{fns} }} ProgVt;").unwrap();
     }
     for (i, t) in m.types.iter().enumerate() {
         if t.has_no_object() {
@@ -379,7 +394,7 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
              {{ {body}, &ti_T{i}, 0, 0, {tail} }};"
         )
         .unwrap();
-        if !m.iface_slots.is_empty() {
+        if has_iface {
             let entries: Vec<String> = t
                 .vtable
                 .iter()
@@ -388,11 +403,15 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
                     None => "NULL".to_string(),
                 })
                 .collect();
+            let fns = if slots > 0 {
+                format!(", {{ {} }}", entries.join(", "))
+            } else {
+                String::new()
+            };
             writeln!(
                 o,
                 "static const ProgVt vt_T{i} __attribute__((unused)) = \
-                 {{ {{ &ti_T{i} }}, {{ {} }} }};",
-                entries.join(", ")
+                 {{ {{ &ti_T{i} }}{fns} }};"
             )
             .unwrap();
         }

@@ -160,6 +160,11 @@ impl Lowerer {
         if !matches!(want, IrTy::Iface(_)) || from == want {
             return v;
         }
+        if let IrTy::Val(_) = from {
+            // No header and no table to go with one: only an interface
+            // without methods gets here (`value_enums` sees to the others).
+            self.ask_boxed(v.ty);
+        }
         let dst = self.new_val(want);
         self.push(Inst::ToIface { dst, src: v.val() });
         for t in &mut self.stmt_temps {

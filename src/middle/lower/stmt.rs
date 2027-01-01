@@ -426,6 +426,7 @@ impl Lowerer {
                 let slots = self.bind_args(name, &params, args, *span)?;
                 let mut vals = Vec::new();
                 for (a, p) in slots.iter().zip(params.iter()) {
+                    let mark = self.stmt_temps.len();
                     let v = self.lower_slot(a, p, &module)?;
                     self.refuse_simd_outside_locals(v.ty, a.span(), "a spawn argument")?;
                     self.refuse_unfrozen_spawn_arg(a, p, v.ty)?;
@@ -435,6 +436,7 @@ impl Lowerer {
                     // A spawn hands every reference to the new thread, which
                     // becomes the only one that may reach it. A channel is
                     // exempt -- it is how threads share.
+                    self.flush_strs_since(mark, &v);
                     self.transfer(&v, a, *span)?;
                     let v = self.coerce(v, p.ty);
                     vals.push(v.val());

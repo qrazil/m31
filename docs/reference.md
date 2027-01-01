@@ -2283,13 +2283,13 @@ A `str` is valid UTF-8 text (§3.2a). **Sizes and offsets are in bytes**;
 |---|---|
 | `s.size()` | length in **bytes** |
 | `s.chars()` | `List<int>`, the Unicode scalar values in order; `s.chars().size()` is the code point count |
-| `s.substr(from, to)` | half-open byte range; **traps** if out of bounds, or if either offset is inside a character |
+| `s.substr(from, to)` | a piece, half-open byte range; **traps** if out of bounds, or if either offset is inside a character |
 | `s.contains(sub)` | substring search; an empty needle is found |
 | `s.index_of(sub)` | `Option<int>`, a byte offset — always on a character boundary |
 | `s.index_of(sub, from: i)` | the same, for the first match starting at or after byte offset `i`; searched in place, so a loop resuming at `hit + sub.size()` stays linear; an empty `sub` is found at `i`; **traps** if `i` is out of range or inside a character, as `substr` does |
 | `s.starts_with(p)`, `s.ends_with(p)` | |
-| `s.split(sep)` | `List<str>`; keeps empty fields, **traps** on an empty separator |
-| `s.trim()` | ASCII whitespace from both ends |
+| `s.split(sep)` | `List<str>` of pieces; keeps empty fields, **traps** on an empty separator |
+| `s.trim()` | a piece, without the ASCII whitespace at both ends |
 | `s.to_upper()`, `s.to_lower()` | ASCII only; any other character is left alone |
 | `s.repeat(n)` | |
 | `s.byte_at(i)` | one byte as an `int`, anywhere, including inside a character; **traps** out of range |
@@ -2311,7 +2311,23 @@ And on a collection of `str`:
 |---|---|
 | `xs.join(sep)` | the inverse of `split` — the parts always rejoin |
 
-A `str` is immutable, so every one of these returns a new string.
+A `str` is immutable, so none of these changes `s`.
+
+**`substr`, `split` and `trim` do not copy.** What they give back is a piece:
+a small object that refers to the string it was cut from, and to the bytes
+there. The same goes for what is built on them, like `text.split_whitespace`.
+A piece is a `str` in every way, and since nobody can change either, it cannot
+be told from a copy, with two exceptions:
+
+  - **it keeps the whole source in memory**, however short it is. A piece of
+    a large text that is stored for long — a map's key, a setting, a cache —
+    is better stored as `clone(piece)`, which has bytes of its own;
+  - **it cannot cross a thread boundary while the source is in use** (§8.3),
+    because the two share a reference count. That traps, and the message says
+    to clone it.
+
+A piece of a piece refers to the first source. A piece of a literal refers to
+nothing that could be kept or counted.
 
 **Offsets are bytes because that is what a UTF-8 string is**: O(1), and the
 unit of every file and socket. Code point offsets would make `substr` O(n)
@@ -2762,7 +2778,14 @@ local declared in that block, or a `case` binding (below). Refused:
   - a local declared in an **enclosing** block, because a loop body or one
     arm of an `if` would move the same reference twice.
 
-The fix for both is `clone(x)`, which hands over a copy — *unless* the type
+Nothing else may refer to a moved value, or to anything it reaches; that is
+checked when it is moved, and **traps**. A piece of a string (§6.5) reaches
+its source, so `send(c, line.substr(0, 5))` traps while `line` is in use and
+`send(c, clone(line.substr(0, 5)))` does not. A source that is only a
+temporary of the same argument is no obstacle: `send(c, next().trim())` is
+fine.
+
+The fix for all of these is `clone(x)`, which hands over a copy — *unless* the type
 owns a resource (§7.1), which `clone` refuses outright. Then there is no
 copy to send and no alias that helps: only the value's owner can hand it on,
 so it must be moved where it is made. The diagnostic says so rather than

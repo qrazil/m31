@@ -31,10 +31,10 @@
  *   `index_of_from(s, needle, at)` -- is the built-in `s.index_of(sub,
  *       from: i)` since 0.15.0 (reference §6.5), which is where this paragraph
  *       always said it belonged. Written here it could only be
- *       `s.substr(at, s.size()).index_of(needle)`, which copies the rest of the
- *       string on every call: a loop over every occurrence, the only reason to
- *       want it, would be QUADRATIC. A library function whose obvious use is
- *       quadratic is worse than no function. The search belongs to the runtime,
+ *       `s.substr(at, s.size()).index_of(needle)`, which, until `substr` stopped
+ *       copying in 0.17.0, copied the rest of the string on every call: a loop
+ *       over every occurrence, the only reason to want it, was QUADRATIC. A
+ *       library function whose obvious use is quadratic is worse than none. The search belongs to the runtime,
  *       and the built-in searches in place, so a find-all loop is linear.
  *
  *   `count(s, needle)`             is `s.split(needle).size() - 1`, one line,
@@ -230,21 +230,17 @@ pub List<str> lines(str text) {
  * two definitions of space in one language would be the worse answer. */
 pub List<str> split_whitespace(str text) {
     List<str> out = [];
-    /* The scan reads a `bytes` copy: one copy of the text, then an inline
-     * load a byte, where `byte_at` is a call into the runtime a byte. Each
-     * word is still one `substr`, which is the word's own allocation. */
-    bytes octets = text.to_bytes();
-    int byte_count = octets.size();
+    int byte_count = text.size();
     int index = 0;
     while (index < byte_count) {
-        while (index < byte_count && is_space(octets[index])) {
+        while (index < byte_count && is_space(text.byte_at(index))) {
             index = index + 1;
         }
         if (index >= byte_count) {
             return out;
         }
         int from = index;
-        while (index < byte_count && !is_space(octets[index])) {
+        while (index < byte_count && !is_space(text.byte_at(index))) {
             index = index + 1;
         }
         out.push(text.substr(from, index));

@@ -1535,10 +1535,12 @@ impl Lowerer {
                 Ok(Val::void())
             }
             "send" => {
+                let mark = self.stmt_temps.len();
                 let v = self.lower_expr_as(&args.pos[1], elem)?;
                 if !self.assignable(v.ty, elem) {
                     return Err(Diag::new(args.pos[1].span(), self.mismatch(elem, v.ty)));
                 }
+                self.flush_strs_since(mark, &v);
                 self.transfer(&v, &args.pos[1], span)?;
                 let v = self.coerce(v, elem);
                 self.push(Inst::Call {

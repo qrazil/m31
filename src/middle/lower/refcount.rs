@@ -4,7 +4,7 @@
 use super::{Lowerer, PayloadBind, Val, NO_CLONE, OWNER_MOVES};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{Inst, IrTy, Value};
+use crate::middle::ir::{Inst, IrTy, Rt, Value};
 
 impl Lowerer {
     /// Hand a reference across a thread boundary -- `send` or `spawn`.
@@ -372,6 +372,15 @@ impl Lowerer {
         self.box_named(name, span, why)
     }
 
+    /// `box_it` where nothing stops: lowering goes on, and what it makes is
+    /// thrown away because the type was asked for.
+    pub(super) fn ask_boxed(&self, t: Ty) {
+        if let Ty::User(i) = self.underlying(t) {
+            let name = self.ty_exprs[i as usize].name.clone();
+            self.demote.borrow_mut().insert(name);
+        }
+    }
+
     /// `box_it`, by the type's name.
     fn box_named(&mut self, name: String, span: Span, why: &str) -> Diag {
         self.demote.borrow_mut().insert(name.clone());
@@ -459,6 +468,28 @@ impl Lowerer {
         let temps: Vec<Value> = self.stmt_temps.split_off(mark);
         for v in temps {
             self.rc_dec(v);
+        }
+    }
+
+    /// Release the strings registered since `mark`, except `keep`, which was
+    /// made from them and is about to cross to another thread.
+    ///
+    /// `send(c, line().trim())`: what crosses is a piece of `line()`'s result
+    /// (runtime/rt.h, StrPiece), and the uniqueness check counts the
+    /// references to that too. Left to the statement's flush, this very
+    /// statement would be the one that still holds it. Only strings: nobody
+    /// can see when one goes, unlike a value with a destructor.
+    pub(super) fn flush_strs_since(&mut self, mark: usize, keep: &Val) {
+        if !keep.owned {
+            return;
+        }
+        for v in self.stmt_temps.split_off(mark) {
+            let is_str = self.types[v.0 as usize] == IrTy::Ref(Rt::Str);
+            if is_str && v != keep.val() {
+                self.rc_dec(v);
+            } else {
+                self.stmt_temps.push(v);
+            }
         }
     }
 

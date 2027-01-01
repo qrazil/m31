@@ -699,9 +699,10 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
 /// An enum whose payloads are all scalars can be a **value** -- a tag and a
 /// union, passed and returned by copy, never allocated and never refcounted.
 /// `value_enums` works out which enums those are from the type table alone.
-/// One thing it cannot see from there takes a type back to being a heap
+/// Two things it cannot see from there take a type back to being a heap
 /// object: crossing a thread boundary (`Lowerer::transfer`), which needs an
-/// object to check for uniqueness. Rather than predict where that happens,
+/// object to check for uniqueness, and going into an interface without methods
+/// (`Lowerer::coerce`), whose value is an object and a method table. Rather than predict where that happens,
 /// this lowers the program, and lowers it again with that type boxed if it
 /// turns up. The boxed set only ever grows and is bounded by the number of
 /// types, so this terminates; in practice it runs once.
@@ -722,47 +723,44 @@ pub fn lower_program(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
         lw.demote = Rc::clone(&asked);
         let log = graph.is_some().then(loops::LoopLog::default);
         lw.type_loops = log.clone();
-        match lw.lower_program(p) {
-            Ok(mut m) => {
-                if let (Some(graph), Some(log)) = (graph.as_deref_mut(), &log) {
-                    *graph = loops::finish(log, &m);
-                }
-                // docs/perf-board.md item 1, second half: hoist an
-                // Array/List/bytes' data pointer and length out of a loop
-                // that does nothing opaque to it. Pure IR-to-IR, after
-                // lowering and before `verify`, so `verify` checks this
-                // pass's output too.
-                // The loop passes of JF2 (compiler_opt_audit.md items B
-                // and G, perf-board item 2) run around it.
-                // Before the hoist: run a copy of a loop without its frozen
-                // checks when nothing in it can freeze anything, then keep
-                // its loop-carried fields in registers, so the hoist sees
-                // the loop without its field traffic. First of all, guard
-                // each loop with a copy of its test, so that the work those
-                // passes put ahead of a loop is skipped with the loop.
-                crate::middle::invert::guard_loops(&mut m);
-                crate::middle::unswitch::unswitch_frozen_checks(&mut m);
-                crate::middle::promote::promote_loop_fields(&mut m);
-                crate::middle::hoist::hoist_seq_metadata(&mut m);
-                // After it: remove the bounds checks the program's own
-                // comparisons prove, once every access has its final shape.
-                crate::middle::prove::prove(&mut m);
-                m.verify();
-                return Ok(m);
-            }
-            Err(d) => {
-                let names = asked.borrow().clone();
-                if names.is_empty() {
-                    return Err(d); // a real diagnostic, for the person
-                }
-                let before = boxed.len();
-                boxed.extend(names);
-                assert!(
-                    boxed.len() > before,
-                    "internal error: lowering asked to box an enum that is already boxed"
-                );
-            }
+        let lowered = lw.lower_program(p);
+        // Asked for whether the attempt ended in an error or not.
+        let names = asked.borrow().clone();
+        if !names.is_empty() {
+            let before = boxed.len();
+            boxed.extend(names);
+            assert!(
+                boxed.len() > before,
+                "internal error: lowering asked to box an enum that is already boxed"
+            );
+            continue;
         }
+        let mut m = lowered?; // an error is a real diagnostic, for the person
+        if let (Some(graph), Some(log)) = (graph.as_deref_mut(), &log) {
+            *graph = loops::finish(log, &m);
+        }
+        // docs/perf-board.md item 1, second half: hoist an
+        // Array/List/bytes' data pointer and length out of a loop
+        // that does nothing opaque to it. Pure IR-to-IR, after
+        // lowering and before `verify`, so `verify` checks this
+        // pass's output too.
+        // The loop passes of JF2 (compiler_opt_audit.md items B
+        // and G, perf-board item 2) run around it.
+        // Before the hoist: run a copy of a loop without its frozen
+        // checks when nothing in it can freeze anything, then keep
+        // its loop-carried fields in registers, so the hoist sees
+        // the loop without its field traffic. First of all, guard
+        // each loop with a copy of its test, so that the work those
+        // passes put ahead of a loop is skipped with the loop.
+        crate::middle::invert::guard_loops(&mut m);
+        crate::middle::unswitch::unswitch_frozen_checks(&mut m);
+        crate::middle::promote::promote_loop_fields(&mut m);
+        crate::middle::hoist::hoist_seq_metadata(&mut m);
+        // After it: remove the bounds checks the program's own
+        // comparisons prove, once every access has its final shape.
+        crate::middle::prove::prove(&mut m);
+        m.verify();
+        return Ok(m);
     }
 }
 
@@ -815,6 +813,9 @@ fn value_enums(p: &Program, forced: &BTreeSet<String>) -> HashMap<String, u32> {
     // over-approximating here costs a boxed enum and never correctness.
     let mut forced: BTreeSet<String> = forced.clone();
     for iface in p.types.iter().filter(|t| t.is_interface) {
+        // Every type satisfies an interface without methods. Boxing them all
+        // for that would be wasteful, so a conversion asks for it where it
+        // happens (`Lowerer::coerce`).
         if iface.methods.is_empty() {
             continue;
         }

@@ -1,0 +1,5 @@
+// The same through a list: none of the pieces is shared, their source is.
+void take(List<str> parts) { print(parts.size()); }
+str line = "one two " + str(3);
+spawn take(line.split(" "));
+print("not reached: " + line);

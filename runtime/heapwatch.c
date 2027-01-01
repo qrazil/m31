@@ -2374,6 +2374,12 @@ static void hw_spread_visit(void *ctx, Obj *c, const TypeInfo *ty) {
     if (c != NULL && (c->flags & RC_F_IMMORTAL) == 0 && hw_epoch_bits(c) < w->target) hw_spread_push(w, c);
 }
 
+static void hw_spread_children(HwSpread *w, Obj *o) {
+    const TypeInfo *ty = rt_hw_ty(o);
+    if (ty->walk != NULL) ty->walk(o, hw_spread_visit, w);
+    if ((o->flags & RC_F_PIECE) != 0) hw_spread_visit(w, ((StrPiece *)o)->owner, ty);
+}
+
 static void hw_adopt(Obj *v, unsigned target) {
     HwHot *h = rt_hw_task_slot;
     HwSpread w;
@@ -2400,7 +2406,7 @@ static void hw_adopt(Obj *v, unsigned target) {
         hw_set_epoch(o, target);
         o->hw |= RC_HW_NOTE;
         if (site != 0) hw_epoch_sample(o, site, 1);
-        if (rt_hw_ty(o)->walk != NULL) rt_hw_ty(o)->walk(o, hw_spread_visit, &w);
+        hw_spread_children(&w, o);
     }
     if (w.todo != w.small) free(w.todo);
 }
@@ -2434,7 +2440,7 @@ void rt_hw_send(Obj *v) {
         if (site != 0) hw_epoch_sample(o, site, -1);
         hw_set_epoch(o, RC_EPOCH_TRANSIT);
         if (__atomic_load_n(&rt_hw_tracing, __ATOMIC_RELAXED)) hw_trace_owner(o, NULL, false);
-        if (rt_hw_ty(o)->walk != NULL) rt_hw_ty(o)->walk(o, hw_spread_visit, &w);
+        hw_spread_children(&w, o);
     }
     if (w.todo != w.small) free(w.todo);
 }
