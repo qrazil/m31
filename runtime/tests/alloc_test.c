@@ -191,11 +191,11 @@ static long resident(void) {
 #define SPIKE_BLOCKS 200000
 static pthread_barrier_t phase;
 static Entry *spikes[THREADS_MAX];
+static long start_rss;
 
 /* About 60 MB in each thread, in blocks of every class. Half the threads
  * free their own and half another's. The heap of a thread whose blocks were
- * freed for it learns of it when it next uses up a page, so each allocates a
- * little at the end. */
+ * freed for it learns of it when it next uses up a page or is idle. */
 static void *spike(void *arg) {
     int me = (int)(intptr_t)arg;
     Entry *t = spikes[me];
@@ -214,9 +214,27 @@ static void *spike(void *arg) {
                            : me % 4 == 3 ? me - 1 : me];
         for (int i = 0; i < SPIKE_BLOCKS; i++) entry_free(&of[i]);
         pthread_barrier_wait(&phase);
-        void *few[600];
-        for (int i = 0; i < 600; i++) few[i] = rt_buf_alloc(8);
-        for (int i = 0; i < 600; i++) rt_buf_free(few[i], 8);
+        /* An idle carrier, in rounds 0 and 2, and one with some work. */
+        for (int ms = 0; ms < 1500; ms += 5) {
+            if (round == 1) {
+                Entry few[64];
+                for (int i = 0; i < 6400; i++) {
+                    Entry *e = &few[i % 64];
+                    if (i >= 64) rt_buf_free(e->p, e->n);
+                    e->n = 1 + (uint32_t)(rnd(&s) >> 8) % 8000;
+                    e->p = rt_buf_alloc(e->n);
+                    CHECK(e->p != NULL, "out of memory");
+                }
+                for (int i = 0; i < 64; i++) rt_buf_free(few[i].p, few[i].n);
+            } else {
+                rt_mem_idle();
+            }
+            usleep(5000);
+            if (me == 0 && (ms == 100 || ms == 1000)) {
+                printf("%s, %d ms after: %ld KB a thread\n", round == 1 ? "busy" : "idle", ms,
+                       (resident() - start_rss) / n_threads / 1024);
+            }
+        }
         pthread_barrier_wait(&phase); /* main measures */
         pthread_barrier_wait(&phase);
     }
@@ -233,7 +251,7 @@ static int spike_main(int threads) {
         CHECK(spikes[i] != NULL, "out of memory");
         memset(spikes[i], 1, SPIKE_BLOCKS * sizeof(Entry));
     }
-    long before = resident();
+    long before = start_rss = resident();
     for (int i = 0; i < n_threads; i++) {
         CHECK(pthread_create(&id[i], NULL, spike, (void *)(intptr_t)i) == 0, "pthread_create");
     }

@@ -20,24 +20,28 @@ allocates comes from glibc (the C library): `malloc` itself is not replaced.
   pages with free blocks, and spare pages. An allocation takes the first free
   block of the class's first page; nothing in it is atomic.
 - **A block freed on another thread** goes on its page's atomic `returned`
-  list. The heap that owns the page takes such blocks back each time one of
-  its classes uses up a page.
+  list. The heap that owns the page takes such blocks back when one of its
+  classes has no page left, and when its carrier is idle.
 - **Empty pages** become spare pages, which any class of that page size may
   take. Each class keeps its first page even when it is empty.
 - **Memory from the system** comes in blocks of 2 MB. Their pages are first
   touched when a class takes them. (Where transparent huge pages are set to
   `always`, the kernel may back the whole 2 MB at the first touch.)
-- **Memory goes back** when a heap has more than 1 MB of spare pages: it
-  gives pages back with `madvise` until 768 KB are left, and uses their
-  addresses again later. With the first page each class keeps, a heap
-  without live blocks holds at most 2 MB, and 4 KB for every 510 pages it
-  gave back.
-- **A large block** is mapped when it is made and unmapped when it is freed.
-  On Linux it grows with `mremap`, which moves its pages and copies nothing.
+- **Memory goes back** when a heap has more than 1 MB of spare pages: pages
+  that no class took for half a second to a second are given back with
+  `madvise`, 1 MB at a time, and their addresses are used again later. With
+  the first page each class keeps, a heap without live blocks then holds at
+  most 2 MB, and 4 KB for every 510 pages it gave back.
+- **A large block** is a mapping. On Linux it grows with `mremap`, which
+  moves its pages and copies nothing. A freed one stays in the heap of the
+  thread that freed it, 4 MB of them at most, for the next block it fits, and
+  is unmapped by the same rule as the spare pages.
 
-A heap acts only when its own thread does. When other carriers free the
-blocks of a carrier that sleeps, that memory stays with its heap until the
-carrier runs again and uses up a page.
+Each heap gives back its own memory, so none of this needs a lock. It looks at
+the clock when a page becomes spare or a large block is freed. An idle carrier
+wakes every 5 ms to look for work, and does the same then (`rt_mem_idle`). A
+carrier that computes for long, or waits in a C call that does not park,
+gives nothing back until it frees a page or has nothing to run.
 
 ### Who frees what
 
@@ -91,52 +95,52 @@ doubling a large buffer does not touch its bytes. `gates.sh` runs it.
 Measured 2027-01-01 on an i7-8750H, gcc -O2, pinned to one core, the builds
 run in turn.
 
+"At once" is the same allocator when it gives spare pages back as soon as a
+heap has more than 1 MB of them and keeps no large block. "Small only" has the
+small classes alone, leaves larger blocks to glibc and gives nothing back.
+
 ns per object, one allocation and one free together, through `rt_alloc` and
 `rc_free` (`./dev alloc-bench`, median of 7):
 
-| case | own | glibc | own / glibc |
-|---|---|---|---|
-| 24 bytes, freed at once | 5.7 | 17.7 | 0.32 |
-| 1000 bytes, freed at once | 10.4 | 16.3 | 0.64 |
-| 64 KB, every page written, freed at once | 37132 | 67.8 | 547 |
-| 1000 of 24 bytes, then freed | 6.6 | 23.4 | 0.28 |
-| 1 000 000 of 24 bytes, then freed | 22.0 | 26.5 | 0.83 |
-| 100 000 live of 16 to 256 bytes, one at random replaced | 93.8 | 77.3 | 1.21 |
-| made on one thread, freed on another | 29.1 | 93.7 | 0.31 |
+| case | now | at once | small only | glibc |
+|---|---|---|---|---|
+| 24 bytes, freed at once | 5.5 | 5.8 | 5.2 | 18.0 |
+| 1000 bytes, freed at once | 9.2 | 8.7 | 17.3 | 16.4 |
+| 64 KB, every page written, freed at once | 52.0 | 36599 | 59.8 | 61.0 |
+| 1000 of 24 bytes, then freed | 6.3 | 6.2 | 5.4 | 23.4 |
+| 1 000 000 of 24 bytes, then freed | 8.4 | 21.3 | 8.0 | 25.6 |
+| 100 000 live of 16 to 256 bytes, one at random replaced | 72.7 | 74.6 | 71.9 | 76.9 |
+| made on one thread, freed on another | 16.3 | 29.1 | 15.1 | 89.8 |
 
 mimalloc was not installed and is not compared.
 
 Whole programs from `bench/parity/workloads`, median user and system time of
-11 rounds, in seconds. "Small only" is the step before, which had the small
-classes, left larger blocks to glibc and gave nothing back. "Keeps" is the
-allocator as it is, with the return of spare pages switched off.
+11 rounds, in seconds:
 
-| program | glibc | small only | now | keeps | C twin | now / C |
-|---|---|---|---|---|---|---|
-| records | 1.981 | 0.409 | 0.842 | 0.507 | 1.309 | 0.64 |
-| trees | 0.685 | 0.284 | 0.432 | 0.308 | 0.359 | 1.20 |
-| hashmap | 0.884 | 0.887 | 1.111 | | 0.786 | 1.41 |
-| stdlib_text | 2.418 | 1.685 | 1.692 | | 1.193 | 1.42 |
-| stdlib_format | 1.158 | 0.837 | 0.857 | | 1.135 | 0.76 |
+| program | now | at once | small only | C twin | now / C |
+|---|---|---|---|---|---|
+| records | 0.520 | 0.827 | 0.423 | 1.349 | 0.39 |
+| trees | 0.349 | 0.490 | 0.337 | 0.418 | 0.83 |
+| hashmap | 1.102 | 1.104 | 0.875 | 0.766 | 1.44 |
+| stdlib_text | 1.693 | 1.679 | 1.693 | 1.150 | 1.47 |
 
-### What giving memory back costs
+What separates the columns is page faults: memory that went back is faulted
+in, and cleared, when it is used again. `hashmap` still has 193 000 where
+"small only" has 50 000, because its tables are larger than the large blocks a
+heap keeps. Keeping 64 MB of them instead of 4 MB took it to 0.97 s, with 78
+MB of memory at the peak instead of 45.
 
-`records` and `trees` became slower than with the small classes alone, which
-was not the aim. The cause is page faults: memory that went back to the
-system is faulted in, and cleared, when it is used again.
+glibc gives memory back in the C twins too. Told to keep it
+(`MALLOC_TRIM_THRESHOLD_` and `MALLOC_MMAP_THRESHOLD_`), the twin of `records`
+took 0.97 s.
 
-- **Spare pages.** `records` frees 40 MB between its rounds and `trees` about
-  10 MB, and both then ask for it again. Returning it takes `records` from
-  49 000 page faults to 196 000, and `trees` from 3 000 to 56 000.
-- **Large blocks.** Each is a new mapping, where glibc soon keeps blocks of
-  a size the program has freed before. `hashmap` goes from 51 000 faults to
-  198 000 with its tables, and a program that often makes and drops buffers
-  a little above 32 KB pays the most (the 64 KB case above).
+Resident memory of a program that builds two million records, drops them, and
+then sleeps (idle) or goes on building small lists (busy):
 
-So of the C twin's time `records` takes 0.64 when memory goes back, and 0.39
-when it is kept. glibc gives memory back in the C twin too; told to keep it
-(`MALLOC_TRIM_THRESHOLD_` and `MALLOC_MMAP_THRESHOLD_`), the twin takes
-0.968 s, and "keeps" is 0.52 of that.
+| | peak | 0.1 s after | 1 s | 1.5 s | 2 s |
+|---|---|---|---|---|---|
+| idle | 83 MB | 68 MB | 67 MB | 7 MB | 7 MB |
+| busy | 83 MB | 68 MB | 62 MB | 7 MB | 7 MB |
 
 ### The `records` workload was changed
 

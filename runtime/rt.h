@@ -89,6 +89,9 @@
 #define RC_SPARE_SOURCE 0x00ffu /* where the block is from: 0 is glibc's malloc (runtime/alloc.h) */
 #define RC_SPARE_GUEST  0x8000u /* an arena holds it, directly or through others of the heap */
 
+/* A carrier calls this each time it finds nothing to run (runtime/alloc.c). */
+void rt_mem_idle(void);
+
 /* A piece of another object: it has no data of its own, points into the
  * object's, and holds a reference to it (struct StrPiece). A str is the only
  * type with pieces so far. Next to the flags every mutation path tests, so
