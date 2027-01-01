@@ -978,7 +978,7 @@ extern const TypeInfo rt_lst_val_type;
 extern const TypeInfo rt_lst_ref_type;
 /* Never an object's type: the `elem` of a collection of interface values. */
 extern const TypeInfo rt_iface_type;
-extern const RtVt rt_arr_val_vt, rt_arr_ref_vt, rt_lst_val_vt, rt_lst_ref_vt, rt_map_vt, rt_chan_vt;
+extern const RtVt rt_arr_val_vt, rt_arr_ref_vt, rt_lst_val_vt, rt_lst_ref_vt, rt_map_vt, rt_omap_vt, rt_chan_vt;
 
 /* `fill` is the initial value of every element. There is no null in the
  * language, so an array cannot start with empty slots: the caller must say
@@ -1315,6 +1315,23 @@ int64_t rt_map_len(Obj *o);
 Obj    *rt_map_keys(Obj *o);
 Obj    *rt_map_values(Obj *o);
 void    rt_map_clear(Obj *o);
+
+/* An OrderedMap is a Map whose slots are used from the front, in the order
+ * the keys were first set: `used` of them, of which a removed one stays
+ * SLOT_DEAD until the next growth packs the rest. Above 8 slots a hash index
+ * of `2 * cap` words follows them in the same block (rt.c, "ordered map").
+ * So everything that only walks the slots -- len, keys, values, clear, drop
+ * -- is the Map's own function, and the ones here are those that search. */
+extern const TypeInfo rt_omap_type;
+
+Obj    *rt_omap_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
+Obj    *rt_omap_clone(Obj *o);
+void    rt_omap_set(Obj *o, int64_t k, int64_t v);
+void    rt_omap_set2(Obj *o, int64_t k, RtIface v);
+int64_t rt_omap_get(Obj *o, int64_t k);
+RtIface rt_omap_get2(Obj *o, int64_t k);
+bool    rt_omap_has(Obj *o, int64_t k);
+void    rt_omap_remove(Obj *o, int64_t k);
 int64_t rt_list_pop(Obj *o);
 void    rt_list_insert(Obj *o, int64_t i, int64_t v);
 int64_t rt_list_remove_at(Obj *o, int64_t i);

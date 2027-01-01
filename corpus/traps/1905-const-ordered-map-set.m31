@@ -1,0 +1,10 @@
+// A constant OrderedMap refuses a change through a parameter, where the
+// compiler cannot see it.
+
+const OrderedMap<str, int> ORDER = {"b": 1, "a": 2};
+
+void add(OrderedMap<str, int> m) {
+    m.set("c", 3);
+}
+
+add(ORDER);

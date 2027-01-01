@@ -354,7 +354,8 @@ one they cannot now remove.
 
 We avoid it because our motivation is containers, and containers need nothing
 of their element type. `Chan<T>` only moves values. `List<T>` needs nothing.
-Only `Map<K,V>` needs anything of `K`, and `List<T>.sort()` anything of `T`.
+Only `Map<K,V>` and `OrderedMap<K,V>` need anything of `K`, and
+`List<T>.sort()` anything of `T`.
 
 Neither turned out to need an interface either. Both are answered by
 **reserved method names** (docs/reference.md §4.4a): a key type declares

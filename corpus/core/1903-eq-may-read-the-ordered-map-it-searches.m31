@@ -1,0 +1,59 @@
+// `hash` and `eq` may read the OrderedMap that is calling them
+// (corpus/core/1002 is the same for a Map): with few entries, where only
+// `eq` runs, and while the map grows its index, where `hash` runs for every
+// entry and the map still answers as it was.
+
+type Box {
+    OrderedMap<Key, int> m;
+    int reads;
+    bool armed;
+}
+
+type Key {
+    int k;
+    Box b;
+}
+
+void Box.look() {
+    // Not from inside itself: a read calls `hash` and `eq` again.
+    if (armed) {
+        armed = false;
+        int size = m.size();
+        if (m.keys().size() == size && m.values().size() == size &&
+            (size == 0 || m.contains(Key(0, this)))) {
+            reads = reads + 1;
+        } else {
+            print("the map was not whole");
+        }
+        armed = true;
+    }
+}
+
+int Key.hash() {
+    b.look();
+    return k;
+}
+
+bool Key.eq(Key o) {
+    b.look();
+    return k == o.k;
+}
+
+Box b = Box({}, 0, true);
+int i = 0;
+while (i < 40) {
+    b.m.set(Key(i, b), i * 10);
+    i = i + 1;
+}
+b.m.remove(Key(4, b));
+print(b.m.size());
+print(b.m.get(Key(39, b)).or(-1));
+print(b.m.contains(Key(4, b)));
+print(b.reads > 40);
+int sum = 0;
+for (int v in b.m.values()) {
+    sum = sum + v;
+}
+print(sum);
+// Each Key points back at the Box that holds the map: broken by hand.
+b.m.clear();

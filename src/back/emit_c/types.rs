@@ -22,6 +22,7 @@ pub(super) fn type_info(types: &[TypeDef], t: IrTy) -> String {
         IrTy::Ref(Rt::Array(d)) => format!("&rt_arr_{}_type", refs(d)),
         IrTy::Ref(Rt::List(d)) => format!("&rt_lst_{}_type", refs(d)),
         IrTy::Ref(Rt::Map(_)) => "&rt_map_type".to_string(),
+        IrTy::Ref(Rt::OrderedMap(_)) => "&rt_omap_type".to_string(),
         IrTy::Ref(Rt::Chan(_)) => "&rt_chan_type".to_string(),
         IrTy::Ref(Rt::User(i)) => format!("&ti_T{i}"),
         IrTy::Iface(_) => "&rt_iface_type".to_string(),

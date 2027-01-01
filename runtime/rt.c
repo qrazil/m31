@@ -1284,6 +1284,7 @@ const RtVt rt_arr_ref_vt = { &rt_arr_ref_type };
 const RtVt rt_lst_val_vt = { &rt_lst_val_type };
 const RtVt rt_lst_ref_vt = { &rt_lst_ref_type };
 const RtVt rt_map_vt = { &rt_map_type };
+const RtVt rt_omap_vt = { &rt_omap_type };
 const RtVt rt_chan_vt = { &rt_chan_type };
 
 /* Bytes for `n` elements of `per` slots each plus a `head` header, trapping rather than wrapping.
@@ -2196,6 +2197,8 @@ static void map_walk(Obj *o, VisitFn visit, void *ctx) {
 
 const TypeInfo rt_map_type = { map_drop, map_walk, NULL, NULL, NULL, NULL, NULL,
                                 &rt_map_type, 0, 7, "Map", NULL, 0 };
+const TypeInfo rt_omap_type = { map_drop, map_walk, NULL, NULL, NULL, NULL, NULL,
+                                &rt_omap_type, 0, 8, "OrderedMap", NULL, 0 };
 
 static uint64_t hash_int(int64_t x) {
     /* splitmix64's finaliser: cheap and mixes the low bits, which matters
@@ -2206,7 +2209,10 @@ static uint64_t hash_int(int64_t x) {
     return z ^ (z >> 31);
 }
 
-static uint64_t hash_key(const Map *m, int64_t k) {
+/* Forced inline, with key_eq: a Map searches through one copy of each in
+ * map_probe, and an OrderedMap's calls would otherwise make gcc put both out
+ * of line there (hashmap 2% slower). */
+RT_ACCESSOR uint64_t hash_key(const Map *m, int64_t k) {
     if (m->key == MK_OBJ) {
         /* The compiler refuses a map whose key type has no `hash`, so this
          * can only fail if the compiler and this file have gone out of step
@@ -2230,7 +2236,7 @@ static uint64_t hash_key(const Map *m, int64_t k) {
     return h;
 }
 
-static bool key_eq(const Map *m, int64_t a, int64_t b) {
+RT_ACCESSOR bool key_eq(const Map *m, int64_t a, int64_t b) {
     if (m->key == MK_OBJ) {
         /* The same `eq` that `==` calls, so a map cannot disagree with the
          * operator about which keys are the same one. */
@@ -2242,8 +2248,9 @@ static bool key_eq(const Map *m, int64_t a, int64_t b) {
     return rt_str_eq((Obj *)(intptr_t)a, (Obj *)(intptr_t)b);
 }
 
-Obj *rt_map_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty) {
-    Map *m = (Map *)rt_alloc(sizeof(Map), &rt_map_type);
+static inline Obj *map_new(const TypeInfo *ty, int64_t key, const TypeInfo *key_ty,
+                           const TypeInfo *val_ty) {
+    Map *m = (Map *)rt_alloc(sizeof(Map), ty);
     m->slots = NULL;
     m->cap = 0;
     m->len = 0;
@@ -2252,6 +2259,20 @@ Obj *rt_map_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty) {
     m->key_ty = key_ty;
     m->val_ty = val_ty;
     return (Obj *)m;
+}
+
+Obj *rt_map_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty) {
+    return map_new(&rt_map_type, key, key_ty, val_ty);
+}
+
+/* An OrderedMap of this many slots or fewer has no index. */
+#define OMAP_SMALL 8
+
+/* The block behind `slots`: the slots, and an OrderedMap's index. */
+static size_t map_bytes(const TypeInfo *ty, int64_t cap) {
+    size_t slot = sizeof(MapSlot);
+    if (ty == &rt_omap_type && cap > OMAP_SMALL) slot += 2 * sizeof(uint64_t);
+    return (size_t)cap * slot;
 }
 
 /* Index of the slot holding `k`, or of the first free slot for it. */
@@ -2313,30 +2334,11 @@ static int64_t grown(int64_t cap) {
     return cap < 32 ? cap * 4 : cap * 2;
 }
 
-/* Every entry point below marks the map for the length of its own probe
- * (rc_guard_take, above). `map_probe` runs the program's `hash` and `eq` and
- * then hands back a slot INDEX, which the caller reads and writes after the
- * callback has returned; a `set` or a `remove` from inside that callback
- * rehashes the table and the index means nothing any more. `map_rehash`
- * probes too, so a `set` is marked across the rehash as well as the probe.
- *
- * `get` and `has` change nothing but are marked all the same: they hold an
- * index across program code exactly as `set` does. */
-static inline void map_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
-    rt_check_mutable(o);
-    bool guard = rc_guard_take(o, RC_F_PROBING);
+/* Slot `i` takes `k` and `v`: it holds the key already (`found`), or is free.
+ * The mark the caller took comes off in here, before anything is released. */
+static inline void map_store(Obj *o, int64_t i, bool found, int64_t k, int64_t v, int64_t vt,
+                             bool guard) {
     Map *m = (Map *)o;
-    /* Rehash before probing, so a full table can never spin forever. Double
-     * only when live entries are what fills it; when the load is mostly
-     * tombstones, sweep them at the current capacity instead. */
-    if (m->cap == 0) {
-        map_rehash(m, 8);
-    } else if ((m->used + 1) * 10 >= m->cap * 7) {
-        map_rehash(m, (m->len + 1) * 10 >= m->cap * 4 ? grown(m->cap) : m->cap);
-    }
-
-    bool found;
-    int64_t i = map_probe(m, k, &found);
     if (found) {
         /* Retain BEFORE releasing. `m.set(k, m.get(k))` hands us the value
          * the slot already holds; releasing first would free it and the
@@ -2373,6 +2375,33 @@ static inline void map_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
     HW_ONLY(if (hw_watching() && m->key_ty != NULL) hw_hold(o, k, HW_WHERE_KEY);)
     HW_ONLY(if (hw_watching() && m->val_ty != NULL) hw_hold(o, v, HW_WHERE_VALUE);)
     rc_guard_drop(o, RC_F_PROBING, guard);
+}
+
+/* Every entry point below marks the map for the length of its own probe
+ * (rc_guard_take, above). `map_probe` runs the program's `hash` and `eq` and
+ * then hands back a slot INDEX, which the caller reads and writes after the
+ * callback has returned; a `set` or a `remove` from inside that callback
+ * rehashes the table and the index means nothing any more. `map_rehash`
+ * probes too, so a `set` is marked across the rehash as well as the probe.
+ *
+ * `get` and `has` change nothing but are marked all the same: they hold an
+ * index across program code exactly as `set` does. */
+static inline void map_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
+    rt_check_mutable(o);
+    bool guard = rc_guard_take(o, RC_F_PROBING);
+    Map *m = (Map *)o;
+    /* Rehash before probing, so a full table can never spin forever. Double
+     * only when live entries are what fills it; when the load is mostly
+     * tombstones, sweep them at the current capacity instead. */
+    if (m->cap == 0) {
+        map_rehash(m, 8);
+    } else if ((m->used + 1) * 10 >= m->cap * 7) {
+        map_rehash(m, (m->len + 1) * 10 >= m->cap * 4 ? grown(m->cap) : m->cap);
+    }
+
+    bool found;
+    int64_t i = map_probe(m, k, &found);
+    map_store(o, i, found, k, v, vt, guard);
 }
 
 void rt_map_set(Obj *o, int64_t k, int64_t v) {
@@ -2414,17 +2443,9 @@ bool rt_map_has(Obj *o, int64_t k) {
     return found;
 }
 
-void rt_map_remove(Obj *o, int64_t k) {
-    rt_check_mutable(o);
+/* Entry `i` goes. The mark comes off in here, as in map_store. */
+static inline void map_cut(Obj *o, int64_t i, bool guard) {
     Map *m = (Map *)o;
-    if (m->cap == 0) return;
-    bool guard = rc_guard_take(o, RC_F_PROBING);
-    bool found;
-    int64_t i = map_probe(m, k, &found);
-    if (!found) {
-        rc_guard_drop(o, RC_F_PROBING, guard);
-        return;
-    }
     MapSlot gone = m->slots[i];
     /* Both types are read BEFORE the first release, so that nothing after it
      * reads the map again: the value's sat after the key's release, and a key
@@ -2446,6 +2467,20 @@ void rt_map_remove(Obj *o, int64_t k) {
     rc_guard_drop(o, RC_F_PROBING, guard);
     if (key_ty != NULL) elem_dec(gone.k, 0, key_ty);
     if (val_ty != NULL) elem_dec(gone.v, gone.vt, val_ty);
+}
+
+void rt_map_remove(Obj *o, int64_t k) {
+    rt_check_mutable(o);
+    Map *m = (Map *)o;
+    if (m->cap == 0) return;
+    bool guard = rc_guard_take(o, RC_F_PROBING);
+    bool found;
+    int64_t i = map_probe(m, k, &found);
+    if (!found) {
+        rc_guard_drop(o, RC_F_PROBING, guard);
+        return;
+    }
+    map_cut(o, i, guard);
 }
 
 int64_t rt_map_len(Obj *o) {
@@ -2518,13 +2553,14 @@ void rt_map_clear(Obj *o) {
  * has the same way out as a constant array: `clone(TABLE)` is the mutable
  * copy. The table is copied as it stands, tombstones and all; the copy
  * sweeps them on its first rehash the way the original would have. */
-Obj *rt_map_clone(Obj *o) {
+static Obj *map_clone(Obj *o, const TypeInfo *ty) {
     const Map *m = (const Map *)o;
-    Map *c = (Map *)rt_map_new(m->key, m->key_ty, m->val_ty);
+    Map *c = (Map *)map_new(ty, m->key, m->key_ty, m->val_ty);
     if (m->cap == 0) return (Obj *)c;
-    c->slots = malloc((size_t)m->cap * sizeof(MapSlot));
+    size_t bytes = map_bytes(ty, m->cap);
+    c->slots = malloc(bytes);
     if (c->slots == NULL) rt_trap("out of memory");
-    memcpy(c->slots, m->slots, (size_t)m->cap * sizeof(MapSlot));
+    memcpy(c->slots, m->slots, bytes);
     c->cap = m->cap;
     c->len = m->len;
     c->used = m->used;
@@ -2535,6 +2571,154 @@ Obj *rt_map_clone(Obj *o) {
     }
     HW_ONLY(if (hw_tracing()) hw_fresh_collection((Obj *)c);)
     return (Obj *)c;
+}
+
+Obj *rt_map_clone(Obj *o) {
+    return map_clone(o, &rt_map_type);
+}
+
+/* ---- ordered map ------------------------------------------------------
+ *
+ * A Map (rt.h) whose slots are filled from the front, so that walking them
+ * is walking the entries in insertion order. `cap` is 0, 8 or a larger power
+ * of two. Up to 8 slots a search compares the key with each entry. Above
+ * that, `2 * cap` words follow the slots in the same block:
+ *
+ *     low half of the key's hash << 32 | the entry's position + 1
+ *
+ * and 0 for a free one. The hash half says where the word goes (linear
+ * probing) and keeps a search from reading entries that cannot match.
+ *
+ * A removed entry turns SLOT_DEAD and its word stays, which is what keeps a
+ * probe going past it. Every entry ever added since the last growth has one
+ * word, so the index is at most half full and a probe always ends.
+ *
+ * A module constant is laid out by the compiler the same way
+ * (src/middle/lower/consts.rs, `add_ordered_map`). */
+static uint64_t *omap_index(const Map *m) {
+    return (uint64_t *)(void *)(m->slots + m->cap);
+}
+
+static void omap_index_add(Map *m, uint32_t h, int64_t pos) {
+    uint64_t *index = omap_index(m);
+    uint64_t mask = (uint64_t)m->cap * 2 - 1;
+    uint64_t i = h & mask;
+    while (index[i] != 0) i = (i + 1) & mask;
+    index[i] = (uint64_t)h << 32 | (uint64_t)(pos + 1);
+}
+
+/* The position of `k`, or -1. `*h` is its hash if there is an index. */
+static inline int64_t omap_find(const Map *m, int64_t k, uint32_t *h) {
+    if (m->cap <= OMAP_SMALL) {
+        for (int64_t i = 0; i < m->used; i++) {
+            if (m->slots[i].state == SLOT_FULL && key_eq(m, m->slots[i].k, k)) return i;
+        }
+        return -1;
+    }
+    *h = (uint32_t)hash_key(m, k);
+    const uint64_t *index = omap_index(m);
+    uint64_t mask = (uint64_t)m->cap * 2 - 1;
+    for (uint64_t i = *h & mask; index[i] != 0; i = (i + 1) & mask) {
+        if ((uint32_t)(index[i] >> 32) != *h) continue;
+        int64_t at = (int64_t)(uint32_t)index[i] - 1;
+        if (m->slots[at].state == SLOT_FULL && key_eq(m, m->slots[at].k, k)) return at;
+    }
+    return -1;
+}
+
+/* Every slot is used: move the live entries to a new block, twice the size
+ * or more only if they fill over half of this one. The new block is put in
+ * place when it is complete, because the program's `hash` runs in here and
+ * may read the map. */
+static void omap_grow(Map *m) {
+    Map n = *m;
+    n.cap = m->cap == 0 ? OMAP_SMALL : m->len * 2 > m->cap ? grown(m->cap) : m->cap;
+    /* A word of the index has 32 bits for a position and 32 for the hash. */
+    if (n.cap > INT64_C(1) << 31) rt_trap("map too large");
+    n.slots = calloc(1, map_bytes(&rt_omap_type, n.cap));
+    if (n.slots == NULL) rt_trap("out of memory");
+    n.used = 0;
+    for (int64_t i = 0; i < m->used; i++) {
+        if (m->slots[i].state != SLOT_FULL) continue;
+        if (n.cap > OMAP_SMALL) omap_index_add(&n, (uint32_t)hash_key(m, m->slots[i].k), n.used);
+        n.slots[n.used++] = m->slots[i];
+    }
+    free(m->slots);
+    m->slots = n.slots;
+    m->cap = n.cap;
+    m->used = n.used;
+}
+
+static inline void omap_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
+    rt_check_mutable(o);
+    bool guard = rc_guard_take(o, RC_F_PROBING);
+    Map *m = (Map *)o;
+    uint32_t h = 0;
+    int64_t i = omap_find(m, k, &h);
+    bool found = i >= 0;
+    if (!found) {
+        if (m->used == m->cap) {
+            bool hashed = m->cap > OMAP_SMALL;
+            omap_grow(m);
+            if (!hashed && m->cap > OMAP_SMALL) h = (uint32_t)hash_key(m, k);
+        }
+        i = m->used;
+        if (m->cap > OMAP_SMALL) omap_index_add(m, h, i);
+    }
+    map_store(o, i, found, k, v, vt, guard);
+}
+
+void rt_omap_set(Obj *o, int64_t k, int64_t v) {
+    omap_put(o, k, v, 0);
+}
+
+void rt_omap_set2(Obj *o, int64_t k, RtIface v) {
+    omap_put(o, k, (int64_t)(intptr_t)v.o, (int64_t)(intptr_t)v.vt);
+}
+
+static inline int64_t omap_at(Obj *o, int64_t k) {
+    bool guard = rc_guard_take(o, RC_F_PROBING);
+    uint32_t h;
+    int64_t i = omap_find((const Map *)o, k, &h);
+    rc_guard_drop(o, RC_F_PROBING, guard);
+    return i;
+}
+
+int64_t rt_omap_get(Obj *o, int64_t k) {
+    int64_t i = omap_at(o, k);
+    if (i < 0) rt_trap("key not in map");
+    return ((Map *)o)->slots[i].v;
+}
+
+RtIface rt_omap_get2(Obj *o, int64_t k) {
+    int64_t i = omap_at(o, k);
+    if (i < 0) rt_trap("key not in map");
+    const MapSlot *s = &((Map *)o)->slots[i];
+    return slot_iface(s->v, (int64_t)s->vt);
+}
+
+bool rt_omap_has(Obj *o, int64_t k) {
+    return omap_at(o, k) >= 0;
+}
+
+void rt_omap_remove(Obj *o, int64_t k) {
+    rt_check_mutable(o);
+    bool guard = rc_guard_take(o, RC_F_PROBING);
+    uint32_t h;
+    int64_t i = omap_find((const Map *)o, k, &h);
+    if (i < 0) {
+        rc_guard_drop(o, RC_F_PROBING, guard);
+        return;
+    }
+    map_cut(o, i, guard);
+}
+
+Obj *rt_omap_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty) {
+    return map_new(&rt_omap_type, key, key_ty, val_ty);
+}
+
+Obj *rt_omap_clone(Obj *o) {
+    return map_clone(o, &rt_omap_type);
 }
 
 /* ---- concurrency ------------------------------------------------------
@@ -3329,9 +3513,9 @@ static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty) {
         rt_copy_register(m, o, n);
         return n;
     }
-    if (ty == &rt_map_type) {
+    if (ty == &rt_map_type || ty == &rt_omap_type) {
         const Map *src = (const Map *)o;
-        Map *n = (Map *)rt_map_new(src->key, src->key_ty, src->val_ty);
+        Map *n = (Map *)map_new(ty, src->key, src->key_ty, src->val_ty);
         rt_copy_register(m, o, (Obj *)n);
         /* The table is copied SLOT FOR SLOT, not rehashed, so every key
          * copy has to land where the original sat. For a user-typed key
@@ -3341,8 +3525,12 @@ static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty) {
          * on anything but the key's value -- an address, a counter -- breaks
          * that contract and would lose its entries here first. */
         if (src->cap > 0) {
-            n->slots = calloc((size_t)src->cap, sizeof(MapSlot));
+            size_t bytes = map_bytes(ty, src->cap);
+            size_t table = (size_t)src->cap * sizeof(MapSlot);
+            n->slots = calloc(1, bytes);
             if (n->slots == NULL) rt_trap("out of memory");
+            /* An OrderedMap's index: positions and hashes, equal in the copy. */
+            memcpy((char *)n->slots + table, (const char *)src->slots + table, bytes - table);
             n->cap = src->cap;
             n->used = src->used;
             for (int64_t i = 0; i < src->cap; i++) {

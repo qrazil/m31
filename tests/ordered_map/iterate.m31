@@ -1,0 +1,65 @@
+import date;
+
+/* Time of reading every entry in a fixed order: an OrderedMap through keys()
+ * and values(), a Map through its sorted keys and a `get` for each. Prints
+ * ns per entry and the ratio, for maps of a few to 100 000 str keys.
+ *
+ *     ./build.sh tests/ordered_map/iterate.m31 -o tmp/iterate && tmp/iterate */
+int ordered(OrderedMap<str, int> map) {
+    List<int> values = map.values();
+    int sum = 0;
+    int at = 0;
+    for (str key in map.keys()) {
+        sum = sum + key.size() + values[at];
+        at = at + 1;
+    }
+    return sum;
+}
+
+int sorted(Map<str, int> map) {
+    List<str> keys = map.keys();
+    keys.sort();
+    int sum = 0;
+    for (str key in keys) {
+        sum = sum + key.size() + map.get(key).or(0);
+    }
+    return sum;
+}
+
+void compare(int size) {
+    OrderedMap<str, int> first = {};
+    Map<str, int> second = {};
+    for (int number in 0 .. size) {
+        str key = "key_" + (number * 7919 % 1_000_003).to_str();
+        first.set(key, number);
+        second.set(key, number);
+    }
+    int rounds = 2_000_000 / size;
+    int best_first = 1 << 62;
+    int best_second = 1 << 62;
+    int difference = 0;
+    for (int attempt in 0 .. 5) {
+        int started = date.now_ns();
+        for (int round in 0 .. rounds) {
+            difference = difference + ordered(first);
+        }
+        int middle = date.now_ns();
+        for (int round in 0 .. rounds) {
+            difference = difference - sorted(second);
+        }
+        int ended = date.now_ns();
+        if (middle - started < best_first) {
+            best_first = middle - started;
+        }
+        if (ended - middle < best_second) {
+            best_second = ended - middle;
+        }
+    }
+    float entries = float(size * rounds);
+    print(size.to_str() + " entries: OrderedMap " + (float(best_first) / entries).to_str() + " ns, Map " + (float(best_second) / entries).to_str() + " ns, ratio " + (float(best_second) / float(best_first)).to_str() + ", sums differ by " + difference.to_str());
+}
+
+Array<int> sizes = [3, 8, 20, 1000, 100_000];
+for (int size in sizes) {
+    compare(size);
+}

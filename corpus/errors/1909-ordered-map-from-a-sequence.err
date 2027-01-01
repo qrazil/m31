@@ -1,0 +1,4 @@
+corpus/errors/1909-ordered-map-from-a-sequence.m31:1:26: OrderedMap<str, int> is a map; write its entries as {k: v}
+  |
+1 | OrderedMap<str, int> m = ["a", "b"];
+  |                          ^

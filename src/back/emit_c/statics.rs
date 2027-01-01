@@ -258,6 +258,52 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                 )
                 .unwrap();
             }
+            // The index goes in the same block, behind room for `cap`
+            // entries: what the runtime allocates as one (rt.c, map_bytes).
+            StaticObj::OrderedMap {
+                key_is_str,
+                val,
+                cap,
+                entries,
+                index,
+            } => {
+                let slots_ref = if entries.is_empty() {
+                    "NULL".to_string()
+                } else {
+                    let e: Vec<String> = entries
+                        .iter()
+                        .map(|(k, v)| format!("{{ {}, {}, SLOT_FULL, 0 }}", slot(k), slot(v)))
+                        .collect();
+                    let (member, words) = if index.is_empty() {
+                        (String::new(), String::new())
+                    } else {
+                        let words = index.iter().map(|w| format!("UINT64_C({w})")).collect();
+                        (
+                            format!("uint64_t index[{}]; ", index.len()),
+                            format!(",\n    {{\n{}\n    }}", rows(words)),
+                        )
+                    };
+                    writeln!(
+                        o,
+                        "static const struct {{ MapSlot slots[{cap}]; {member}}} k{i}_block = \
+                         {{\n    {{\n{}\n    }}{words}\n}};",
+                        rows(e)
+                    )
+                    .unwrap();
+                    format!("(MapSlot *)k{i}_block.slots")
+                };
+                writeln!(
+                    o,
+                    "static const Map k{i} __attribute__((unused)) = \
+                     {{ RT_STATIC_HDR(0, &rt_omap_type), {slots_ref}, {cap}, {len}, {len}, \
+                     {ks}, {vs}, {kind} }};",
+                    len = entries.len(),
+                    kind = if *key_is_str { "MK_STR" } else { "MK_INT" },
+                    ks = if *key_is_str { "&rt_str_type" } else { "NULL" },
+                    vs = type_info(&m.types, *val),
+                )
+                .unwrap();
+            }
             // A user struct, laid out as `Inst::Alloc` would leave it: the
             // header, then each field as the struct declares it. A field
             // pointing at another static is `(Obj *)&k{j}`, which comes

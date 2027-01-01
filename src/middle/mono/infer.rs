@@ -149,7 +149,9 @@ impl Mono {
             Expr::MapLit(items, _) => {
                 let kv = written
                     .as_ref()
-                    .filter(|e| e.name == "Map" && e.args.len() == 2)
+                    .filter(|e| {
+                        matches!(e.name.as_str(), "Map" | "OrderedMap") && e.args.len() == 2
+                    })
                     .map(|e| (e.args[0], e.args[1]));
                 if let (Some((k, v)), Some((ka, va))) = (kv, items.first()) {
                     self.unify_arg(k, ka, tparams, sub, span, found);
