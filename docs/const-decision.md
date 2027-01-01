@@ -523,8 +523,8 @@ second name (`lock`, src/middle/views.rs). An argument is one unless
 
 If one is left, the call is put between `rt_freeze_enter` and
 `rt_freeze_leave`, the lock of a `const` block. A write through the second
-name then traps with `cannot modify a constant`, and if there is none, the
-call only took longer.
+name then traps with ``cannot change an object while it is read through a
+`const` view``, and if there is none, the call only took longer.
 
 **The price** is a block's: a walk of everything the argument leads to, at
 every call. A call in a loop may be worth a look, so `m31c -emit-c FILE

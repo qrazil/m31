@@ -1346,7 +1346,7 @@ as cycles are not collected (§7.1), it lives until the program ends.
   - **A change it cannot see traps**: the value passed to a parameter that
     is not `const` (§4.2), or held by another name, or a method that assigns
     a field of its frozen receiver. The trap is `cannot modify
-    a constant`.
+    a constant`, or the one of §4.2 where a `const` block froze it.
   - **`clone(x)` is the copy that can be changed.** It is shallow, like
     every clone: a clone of a frozen `List<Point>` is a new list holding the
     same, still frozen, Points.
@@ -1538,7 +1538,8 @@ argument of the call can be a second name for a part of it, since a program
 has no global variables that change and threads share nothing (§8). Where the
 compiler cannot rule that out, it freezes the argument for the call, as a
 `const` block does (§4.1a), and a change through the second name traps with
-`cannot modify a constant`:
+``cannot change an object while it is read through a `const` view``. `m31c
+-emit-c FILE --verbose` lists the calls in loops that do this, by line:
 
 ```c
 void add(const Box from, Box to) { to.n = to.n + from.n; }
