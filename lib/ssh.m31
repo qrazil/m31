@@ -1803,7 +1803,7 @@ sshcipher.Cipher make_cipher(Exchange exchange, bytes session_id, str name, str 
 
 /* The rest of the handshake, given an exchange whose host key the caller has
  * accepted: key derivation, then NEWKEYS both ways. */
-Result<Transport, Error> finish_handshake(Wire connection, Exchange exchange, random.System rng) {
+Result<Transport, Error> finish_handshake(Wire connection, Exchange exchange, random.System rng, Arena arena) {
     int send_seq = 2;
     int recv_seq = 2;
     sshcipher.Cipher send_cipher = make_cipher(exchange, exchange.exchange_digest, exchange.suite.cipher_client_to_server, exchange.suite.mac_client_to_server, 'A', 'C', 'E');
@@ -1819,7 +1819,7 @@ Result<Transport, Error> finish_handshake(Wire connection, Exchange exchange, ra
         send_seq = 0;
         recv_seq = 0;
     }
-    return Result<Transport, Error>.Ok(Transport(connection, send_seq, recv_seq, send_cipher, recv_cipher, exchange.exchange_digest, rng, exchange.suite, exchange.versions, exchange.offer, exchange.host_key.blob, 0, DEFAULT_REKEY_LIMIT, [], false, 0));
+    return Result<Transport, Error>.Ok(arena.make(Transport(connection, send_seq, recv_seq, send_cipher, recv_cipher, exchange.exchange_digest, rng, exchange.suite, exchange.versions, exchange.offer, exchange.host_key.blob, 0, DEFAULT_REKEY_LIMIT, [], false, 0)));
 }
 
 /** What decides, mid-handshake, whether the server's host key is trusted:
@@ -1835,8 +1835,13 @@ pub interface HostKeyCheck {
 /** The handshake over a connection the caller already made (so it can tell a
  * refused connection from an unreachable one), with the host-key decision
  * handed to `check` instead of a fixed list and the algorithms `offer`.
- * One connection, one key exchange: nothing is asked of the server twice. */
-pub Result<Transport, Error> connect_with_offer(Wire connection, HostKeyCheck check, Offer offer, int timeout_ms = 0) {
+ * One connection, one key exchange: nothing is asked of the server twice.
+ *
+ * The transport is built in `arena`, one of its own unless given. The
+ * transports of a chain of hops lead to each other, so they have to be in the
+ * same one: over a `sshjump.ChannelWire` pass the arena given to
+ * `sshjump.open`; any other traps. */
+pub Result<Transport, Error> connect_with_offer(Wire connection, HostKeyCheck check, Offer offer, int timeout_ms = 0, Arena arena = Arena()) {
     if (timeout_ms > 0) {
         match (connection.set_read_timeout(timeout_ms)) {
             case Ok(bool is_set): {
@@ -1851,14 +1856,14 @@ pub Result<Transport, Error> connect_with_offer(Wire connection, HostKeyCheck ch
     if (!check.is_acceptable(exchange.host_key)) {
         return Result<Transport, Error>.Err(Error.HostKeyMismatch);
     }
-    Transport transport = finish_handshake(connection, exchange, rng)?;
+    Transport transport = finish_handshake(connection, exchange, rng, arena)?;
     transport.read_budget_ms = timeout_ms;
     return Result<Transport, Error>.Ok(transport);
 }
 
 /// `connect_with_offer` with `default_offer()`.
-pub Result<Transport, Error> connect_over(Wire connection, HostKeyCheck check, int timeout_ms = 0) {
-    return connect_with_offer(connection, check, default_offer(), timeout_ms: timeout_ms);
+pub Result<Transport, Error> connect_over(Wire connection, HostKeyCheck check, int timeout_ms = 0, Arena arena = Arena()) {
+    return connect_with_offer(connection, check, default_offer(), timeout_ms: timeout_ms, arena: arena);
 }
 
 // A fixed list of acceptable raw ed25519 keys, as `connect_any` takes.

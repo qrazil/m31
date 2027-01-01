@@ -854,7 +854,7 @@ Result<str, str> authenticate(ssh.Transport transport, str user, str host_name, 
 
 /* Handshake, host-key decision and authentication over `wire` for one hop;
  * the authenticated transport, or a one-line reason. */
-Result<ssh.Transport, str> open_hop(ssh.Wire wire, Hop hop, str home, bool is_quiet, bool is_interactive, bool is_target, Report report) {
+Result<ssh.Transport, str> open_hop(ssh.Wire wire, Hop hop, str home, bool is_quiet, bool is_interactive, bool is_target, Report report, Arena arena) {
     HostCheck check = check_for(hop, home, is_quiet, is_interactive, report)?;
     List<Candidate> candidates = gather(hop.settings, home, is_quiet, report);
     if (candidates.size() == 0) {
@@ -865,7 +865,7 @@ Result<ssh.Transport, str> open_hop(ssh.Wire wire, Hop hop, str home, bool is_qu
         handshake_ms = hop.settings.connect_timeout * 1000;
     }
     ssh.Offer offer = ssh.offer_preferring(check.hosts.algorithms_for(hop.host_name, hop.port));
-    match (ssh.connect_with_offer(wire, check, offer, timeout_ms: handshake_ms)) {
+    match (ssh.connect_with_offer(wire, check, offer, timeout_ms: handshake_ms, arena: arena)) {
         case Err(ssh.Error error): {
             if (check.failure != "") {
                 return Result<ssh.Transport, str>.Err(check.failure);
@@ -922,13 +922,14 @@ Result<ssh.Wire, str> first_wire(Hop first) {
 /* Walks `hops`: the first over TCP (or its ProxyCommand), then each next hop
  * over a direct-tcpip channel on the previous one. Every hop's host key is
  * checked against its own `known_hosts` entry and every hop authenticates
- * for itself. */
+ * for itself. All of them are in one arena: see `sshjump`. */
 Result<ssh.Transport, str> establish(List<Hop> hops, str home, bool is_quiet, bool is_interactive, Report report) {
     ssh.Wire wire = first_wire(hops[0])?;
+    Arena arena = Arena();
     int index = 0;
     while (true) {
         bool is_target = index == hops.size() - 1;
-        match (open_hop(wire, hops[index], home, is_quiet, is_interactive, is_target, report)) {
+        match (open_hop(wire, hops[index], home, is_quiet, is_interactive, is_target, report, arena)) {
             case Err(str reason): {
                 return Result<ssh.Transport, str>.Err(reason);
             }
@@ -937,7 +938,7 @@ Result<ssh.Transport, str> establish(List<Hop> hops, str home, bool is_quiet, bo
                     return Result<ssh.Transport, str>.Ok(transport);
                 }
                 Hop next = hops[index + 1];
-                match (sshjump.open(transport, next.host_name, next.port)) {
+                match (sshjump.open(transport, next.host_name, next.port, arena)) {
                     case Err(str reason): {
                         return Result<ssh.Transport, str>.Err("jump host " + hops[index].alias + " could not reach " + display_name(next.host_name, next.port) + ": " + reason);
                     }

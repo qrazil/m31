@@ -444,26 +444,7 @@ Result<bool, Error> parse_global_want_reply(bytes payload) {
 /// An open session channel running one command. Every field is private.
 pub type Channel {
     ssh.Link link;
-    int remote_id;
-    int remote_window;
-    int remote_max_packet;
-    int local_window;
-    bytes output_buffer;
-    bytes error_buffer;
-    bool has_received_eof;
-    bool has_received_close;
-    bool has_sent_eof;
-    bool has_sent_close;
-    Exit status;
-    /** Answers to our keepalive global requests that arrived and were not
-     * yet collected with `take_keepalive_replies`. */
-    int keepalive_replies = 0;
-    /// Whether the server granted a pty (`open_session` with `want_pty`).
-    bool has_pty = false;
-    /** Window credit is returned when the caller has *consumed* data
-     * (`acknowledge`), not on receipt: what a multiplexer needs so a slow
-     * local socket pushes back on the server. */
-    bool is_manual_window = false;
+    Flow flow;
 }
 
 /* Handles one message that arrived on the channel, updating buffers, windows
@@ -475,11 +456,11 @@ Result<void, Error> Channel.dispatch(bytes payload) {
     int kind = payload[0];
     if (kind == SSH_MESSAGE_CHANNEL_DATA) {
         bytes data = parse_data(payload)?;
-        if (has_received_eof) {
+        if (flow.has_received_eof) {
             return Result<void, Error>.Err(Error.UnexpectedMessage);
         }
         take_window(data.size())?;
-        output_buffer.extend(data);
+        flow.output_buffer.extend(data);
         replenish()?;
     } else if (kind == SSH_MESSAGE_CHANNEL_EXTENDED_DATA) {
         int code = parse_extended_code(payload)?;
@@ -487,42 +468,42 @@ Result<void, Error> Channel.dispatch(bytes payload) {
             return Result<void, Error>.Err(Error.BadMessage);
         }
         bytes data = parse_extended_data(payload)?;
-        if (has_received_eof) {
+        if (flow.has_received_eof) {
             return Result<void, Error>.Err(Error.UnexpectedMessage);
         }
         take_window(data.size())?;
-        error_buffer.extend(data);
+        flow.error_buffer.extend(data);
         replenish()?;
     } else if (kind == SSH_MESSAGE_CHANNEL_WINDOW_ADJUST) {
         int add = parse_window_adjust(payload)?;
-        if (remote_window + add > MAX_U32) {
+        if (flow.remote_window + add > MAX_U32) {
             return Result<void, Error>.Err(Error.BadMessage);
         }
-        remote_window = remote_window + add;
+        flow.remote_window = flow.remote_window + add;
     } else if (kind == SSH_MESSAGE_CHANNEL_EOF) {
         expect_channel(payload, SSH_MESSAGE_CHANNEL_EOF)?;
-        has_received_eof = true;
+        flow.has_received_eof = true;
     } else if (kind == SSH_MESSAGE_CHANNEL_CLOSE) {
         expect_channel(payload, SSH_MESSAGE_CHANNEL_CLOSE)?;
-        has_received_eof = true;
-        has_received_close = true;
-        if (!has_sent_close) {
-            send_on(link, build_simple(SSH_MESSAGE_CHANNEL_CLOSE, remote_id))?;
-            has_sent_close = true;
+        flow.has_received_eof = true;
+        flow.has_received_close = true;
+        if (!flow.has_sent_close) {
+            send_on(link, build_simple(SSH_MESSAGE_CHANNEL_CLOSE, flow.remote_id))?;
+            flow.has_sent_close = true;
         }
     } else if (kind == SSH_MESSAGE_CHANNEL_REQUEST) {
         Request request = parse_request(payload)?;
         match (request.exit) {
             case Unknown: {
                 if (request.should_reply) {
-                    send_on(link, build_simple(SSH_MESSAGE_CHANNEL_FAILURE, remote_id))?;
+                    send_on(link, build_simple(SSH_MESSAGE_CHANNEL_FAILURE, flow.remote_id))?;
                 }
             }
             case Status(int code): {
-                status = request.exit;
+                flow.status = request.exit;
             }
             case Signal(str name): {
-                status = request.exit;
+                flow.status = request.exit;
             }
         }
     } else if (kind == SSH_MESSAGE_GLOBAL_REQUEST) {
@@ -530,7 +511,7 @@ Result<void, Error> Channel.dispatch(bytes payload) {
     } else if (kind == SSH_MESSAGE_REQUEST_SUCCESS || kind == SSH_MESSAGE_REQUEST_FAILURE) {
         /* The answer to a keepalive (this client sends no other global
          * request). An unsolicited one is harmless and counted the same. */
-        keepalive_replies = keepalive_replies + 1;
+        flow.keepalive_replies = flow.keepalive_replies + 1;
     } else {
         return Result<void, Error>.Err(Error.UnexpectedMessage);
     }
@@ -544,24 +525,24 @@ Result<void, Error> Channel.take_window(int byte_count) {
     if (byte_count > LOCAL_MAX_PACKET) {
         return Result<void, Error>.Err(Error.DataTooLarge);
     }
-    if (byte_count > local_window) {
+    if (byte_count > flow.local_window) {
         /* More than the credit we granted: a peer ignoring the window would
          * otherwise grow the buffers without bound. */
         return Result<void, Error>.Err(Error.DataTooLarge);
     }
-    local_window = local_window - byte_count;
+    flow.local_window = flow.local_window - byte_count;
     return Result<void, Error>.Ok;
 }
 
 // Tops the window we granted back up once it is down to half.
 Result<void, Error> Channel.replenish() {
-    if (is_manual_window) {
+    if (flow.is_manual_window) {
         return Result<void, Error>.Ok;
     }
-    if (local_window <= LOCAL_WINDOW / 2 && !has_sent_close) {
-        int add = LOCAL_WINDOW - local_window;
-        send_on(link, build_window_adjust(remote_id, add))?;
-        local_window = LOCAL_WINDOW;
+    if (flow.local_window <= LOCAL_WINDOW / 2 && !flow.has_sent_close) {
+        int add = LOCAL_WINDOW - flow.local_window;
+        send_on(link, build_window_adjust(flow.remote_id, add))?;
+        flow.local_window = LOCAL_WINDOW;
     }
     return Result<void, Error>.Ok;
 }
@@ -578,24 +559,24 @@ Result<void, Error> Channel.pump() {
 pub Result<int, Error> Channel.write(bytes data) {
     int sent = 0;
     while (sent < data.size()) {
-        if (has_sent_eof || has_sent_close || has_received_close) {
+        if (flow.has_sent_eof || flow.has_sent_close || flow.has_received_close) {
             return Result<int, Error>.Err(Error.Closed);
         }
-        if (remote_window == 0) {
+        if (flow.remote_window == 0) {
             pump()?;
         } else {
             int chunk = data.size() - sent;
-            if (chunk > remote_window) {
-                chunk = remote_window;
+            if (chunk > flow.remote_window) {
+                chunk = flow.remote_window;
             }
-            if (chunk > remote_max_packet) {
-                chunk = remote_max_packet;
+            if (chunk > flow.remote_max_packet) {
+                chunk = flow.remote_max_packet;
             }
             if (chunk > SEND_CHUNK) {
                 chunk = SEND_CHUNK;
             }
-            send_on(link, build_data(remote_id, data.substr(sent, sent + chunk)))?;
-            remote_window = remote_window - chunk;
+            send_on(link, build_data(flow.remote_id, data.substr(sent, sent + chunk)))?;
+            flow.remote_window = flow.remote_window - chunk;
             sent = sent + chunk;
         }
     }
@@ -608,23 +589,23 @@ pub Result<int, Error> Channel.write(bytes data) {
  * stall the loop: keep the rest and try again after the next
  * `WINDOW_ADJUST`. */
 pub Result<int, Error> Channel.write_available(bytes data) {
-    if (has_sent_eof || has_sent_close || has_received_close) {
+    if (flow.has_sent_eof || flow.has_sent_close || flow.has_received_close) {
         return Result<int, Error>.Err(Error.Closed);
     }
     int sent = 0;
-    while (sent < data.size() && remote_window > 0) {
+    while (sent < data.size() && flow.remote_window > 0) {
         int chunk = data.size() - sent;
-        if (chunk > remote_window) {
-            chunk = remote_window;
+        if (chunk > flow.remote_window) {
+            chunk = flow.remote_window;
         }
-        if (chunk > remote_max_packet) {
-            chunk = remote_max_packet;
+        if (chunk > flow.remote_max_packet) {
+            chunk = flow.remote_max_packet;
         }
         if (chunk > SEND_CHUNK) {
             chunk = SEND_CHUNK;
         }
-        send_on(link, build_data(remote_id, data.substr(sent, sent + chunk)))?;
-        remote_window = remote_window - chunk;
+        send_on(link, build_data(flow.remote_id, data.substr(sent, sent + chunk)))?;
+        flow.remote_window = flow.remote_window - chunk;
         sent = sent + chunk;
     }
     return Result<int, Error>.Ok(sent);
@@ -632,14 +613,14 @@ pub Result<int, Error> Channel.write_available(bytes data) {
 
 /// Signals end of stdin. A second call is a no-op.
 pub Result<void, Error> Channel.close_write() {
-    if (has_sent_eof) {
+    if (flow.has_sent_eof) {
         return Result<void, Error>.Ok;
     }
-    if (has_sent_close || has_received_close) {
+    if (flow.has_sent_close || flow.has_received_close) {
         return Result<void, Error>.Err(Error.Closed);
     }
-    send_on(link, build_simple(SSH_MESSAGE_CHANNEL_EOF, remote_id))?;
-    has_sent_eof = true;
+    send_on(link, build_simple(SSH_MESSAGE_CHANNEL_EOF, flow.remote_id))?;
+    flow.has_sent_eof = true;
     return Result<void, Error>.Ok;
 }
 
@@ -650,10 +631,10 @@ pub Result<bytes, Error> Channel.read(int max) {
     if (max < 1) {
         return Result<bytes, Error>.Err(Error.BadArgument);
     }
-    while (output_buffer.size() == 0 && !has_received_eof) {
+    while (flow.output_buffer.size() == 0 && !flow.has_received_eof) {
         pump()?;
     }
-    return Result<bytes, Error>.Ok(take_front(output_buffer, max));
+    return Result<bytes, Error>.Ok(take_front(flow.output_buffer, max));
 }
 
 /// As `read`, for stderr.
@@ -661,10 +642,10 @@ pub Result<bytes, Error> Channel.read_error(int max) {
     if (max < 1) {
         return Result<bytes, Error>.Err(Error.BadArgument);
     }
-    while (error_buffer.size() == 0 && !has_received_eof) {
+    while (flow.error_buffer.size() == 0 && !flow.has_received_eof) {
         pump()?;
     }
-    return Result<bytes, Error>.Ok(take_front(error_buffer, max));
+    return Result<bytes, Error>.Ok(take_front(flow.error_buffer, max));
 }
 
 /// All of stdout until EOF.
@@ -695,29 +676,29 @@ pub Result<bytes, Error> Channel.read_all_error() {
  * and returns how the command ended. Output that arrives meanwhile stays
  * readable. Call `close_write` first for a command that waits on stdin. */
 pub Result<Exit, Error> Channel.wait() {
-    while (!has_received_close) {
+    while (!flow.has_received_close) {
         pump()?;
     }
-    return Result<Exit, Error>.Ok(status);
+    return Result<Exit, Error>.Ok(flow.status);
 }
 
 /** What is known about the exit so far (`Exit.Unknown` until the server has
  * sent it, which it does before closing). */
 pub Exit Channel.exit() {
-    return status;
+    return flow.status;
 }
 
 /** Gives up on the command: sends `CLOSE`, then reads and discards whatever
  * arrives until the server's `CLOSE` comes back. Idempotent. */
 pub Result<void, Error> Channel.close() {
-    if (!has_sent_close) {
-        send_on(link, build_simple(SSH_MESSAGE_CHANNEL_CLOSE, remote_id))?;
-        has_sent_close = true;
+    if (!flow.has_sent_close) {
+        send_on(link, build_simple(SSH_MESSAGE_CHANNEL_CLOSE, flow.remote_id))?;
+        flow.has_sent_close = true;
     }
-    while (!has_received_close) {
+    while (!flow.has_received_close) {
         pump()?;
-        output_buffer.clear();
-        error_buffer.clear();
+        flow.output_buffer.clear();
+        flow.error_buffer.clear();
     }
     return Result<void, Error>.Ok;
 }
@@ -734,14 +715,14 @@ pub Result<void, Error> Channel.dispatch_message(bytes payload) {
  * credit outstanding plus what is buffered never exceeds the 2 MiB window,
  * so a consumer that stops taking data stops the sender. */
 pub Result<void, Error> Channel.acknowledge() {
-    if (has_sent_close || has_received_close) {
+    if (flow.has_sent_close || flow.has_received_close) {
         return Result<void, Error>.Ok;
     }
-    int allowed = LOCAL_WINDOW - output_buffer.size() - error_buffer.size();
-    int add = allowed - local_window;
+    int allowed = LOCAL_WINDOW - flow.output_buffer.size() - flow.error_buffer.size();
+    int add = allowed - flow.local_window;
     if (add >= 65536) {
-        send_on(link, build_window_adjust(remote_id, add))?;
-        local_window = local_window + add;
+        send_on(link, build_window_adjust(flow.remote_id, add))?;
+        flow.local_window = flow.local_window + add;
     }
     return Result<void, Error>.Ok;
 }
@@ -749,27 +730,27 @@ pub Result<void, Error> Channel.acknowledge() {
 /** Sends CLOSE without waiting for the peer's (a multiplexer's `close`).
  * Idempotent. */
 pub Result<void, Error> Channel.begin_close() {
-    if (!has_sent_close) {
-        send_on(link, build_simple(SSH_MESSAGE_CHANNEL_CLOSE, remote_id))?;
-        has_sent_close = true;
+    if (!flow.has_sent_close) {
+        send_on(link, build_simple(SSH_MESSAGE_CHANNEL_CLOSE, flow.remote_id))?;
+        flow.has_sent_close = true;
     }
     return Result<void, Error>.Ok;
 }
 
 /// Whether this side has sent EOF.
 pub bool Channel.is_eof_sent() {
-    return has_sent_eof;
+    return flow.has_sent_eof;
 }
 
 /// Whether this side has sent CLOSE.
 pub bool Channel.is_close_sent() {
-    return has_sent_close;
+    return flow.has_sent_close;
 }
 
 /** The peer's remaining window, in bytes: how much `write_available` can
  * send right now. */
 pub int Channel.send_window() {
-    return remote_window;
+    return flow.remote_window;
 }
 
 /** Reads and handles exactly one message from the server (waiting for it).
@@ -782,35 +763,35 @@ pub Result<void, Error> Channel.pump_one() {
 /** Up to `max` buffered stdout bytes, at once: empty when none are waiting
  * (which is not the end -- `is_eof` says that). */
 pub bytes Channel.take_output(int max) {
-    return take_front(output_buffer, max);
+    return take_front(flow.output_buffer, max);
 }
 
 /// As `take_output`, for stderr (a pty session has none; the server merges).
 pub bytes Channel.take_error(int max) {
-    return take_front(error_buffer, max);
+    return take_front(flow.error_buffer, max);
 }
 
 /// Whether any received data is waiting to be taken.
 pub bool Channel.has_pending() {
-    return output_buffer.size() > 0 || error_buffer.size() > 0;
+    return flow.output_buffer.size() > 0 || flow.error_buffer.size() > 0;
 }
 
 /// Whether the server has sent EOF (or closed): no more data will arrive.
 pub bool Channel.is_eof() {
-    return has_received_eof;
+    return flow.has_received_eof;
 }
 
 /// Whether the server has closed the channel (our `CLOSE` is already sent).
 pub bool Channel.is_closed() {
-    return has_received_close;
+    return flow.has_received_close;
 }
 
 /// Tells the server the terminal is now `columns` by `rows` cells.
 pub Result<void, Error> Channel.window_change(int columns, int rows) {
-    if (has_sent_close || has_received_close) {
+    if (flow.has_sent_close || flow.has_received_close) {
         return Result<void, Error>.Err(Error.Closed);
     }
-    send_on(link, build_window_change(remote_id, columns, rows))?;
+    send_on(link, build_window_change(flow.remote_id, columns, rows))?;
     return Result<void, Error>.Ok;
 }
 
@@ -822,18 +803,61 @@ pub Result<void, Error> Channel.send_keepalive() {
 
 /// How many keepalive answers arrived since the last call; resets to 0.
 pub int Channel.take_keepalive_replies() {
-    int count = keepalive_replies;
-    keepalive_replies = 0;
+    int count = flow.keepalive_replies;
+    flow.keepalive_replies = 0;
     return count;
+}
+
+/// What `channel_on` needs, with the link, to give this channel again.
+pub Flow Channel.state() {
+    return flow;
+}
+
+/** What a channel has sent, received and been granted: all of it but the
+ * link it runs over. `sshjump.ChannelWire` keeps one next to its transport
+ * instead of a whole `Channel`, whose `ssh.Link` can be any transport and so
+ * could lead back to that wire (docs/reference.md §7.5). Every field is
+ * private; `channel_on` makes it a `Channel` again. */
+pub type Flow {
+    int remote_id;
+    int remote_window;
+    int remote_max_packet;
+    int local_window;
+    bytes output_buffer;
+    bytes error_buffer;
+    bool has_received_eof;
+    bool has_received_close;
+    bool has_sent_eof;
+    bool has_sent_close;
+    Exit status;
+    /** Answers to our keepalive global requests that arrived and were not
+     * yet collected with `take_keepalive_replies`. */
+    int keepalive_replies = 0;
+    /// Whether the server granted a pty (`open_session` with `want_pty`).
+    bool has_pty = false;
+    /** Window credit is returned when the caller has *consumed* data
+     * (`acknowledge`), not on receipt: what a multiplexer needs so a slow
+     * local socket pushes back on the server. */
+    bool is_manual_window = false;
 }
 
 /** A channel the server confirmed (or one this side confirmed to a
  * server-opened request), for a multiplexer: `remote_id`, `window` and
  * `max_packet` are the peer's. Window credit is manual (see `acknowledge`). */
 pub Channel new_channel(ssh.Link link, int remote_id, int window, int max_packet) {
-    Channel channel = Channel(link, remote_id, window, max_packet, LOCAL_WINDOW, [], [], false, false, false, false, Exit.Unknown);
-    channel.is_manual_window = true;
+    Channel channel = Channel(link, new_flow(remote_id, window, max_packet));
+    channel.flow.is_manual_window = true;
     return channel;
+}
+
+Flow new_flow(int remote_id, int window, int max_packet) {
+    return Flow(remote_id, window, max_packet, LOCAL_WINDOW, [], [], false, false, false, false, Exit.Unknown);
+}
+
+/** The channel that `flow` belongs to, over its `link`. Two of them made from
+ * one `flow` are the same channel. */
+pub Channel channel_on(ssh.Link link, Flow flow) {
+    return Channel(link, flow);
 }
 
 /// `CHANNEL_OPEN_CONFIRMATION` for a server-opened channel (RFC 4254 §5.1).
@@ -959,7 +983,7 @@ Result<bytes, Error> recv_on(ssh.Link link) {
  * the `exec`. */
 pub Result<Channel, Error> exec(ssh.Link link, str command) {
     Channel channel = open_channel(link)?;
-    send_on(link, build_exec(channel.remote_id, command))?;
+    send_on(link, build_exec(channel.flow.remote_id, command))?;
     await_reply(channel, Error.ExecRefused)?;
     return Result<Channel, Error>.Ok(channel);
 }
@@ -971,13 +995,13 @@ pub Result<Channel, Error> exec(ssh.Link link, str command) {
  * server will not allocate a terminal. */
 pub Result<Channel, Error> open_pty(ssh.Link link, str term, int columns, int rows, bytes modes, str command) {
     Channel channel = open_channel(link)?;
-    send_on(link, build_pty_request(channel.remote_id, term, columns, rows, modes))?;
+    send_on(link, build_pty_request(channel.flow.remote_id, term, columns, rows, modes))?;
     await_reply(channel, Error.PtyRefused)?;
-    channel.has_pty = true;
+    channel.flow.has_pty = true;
     if (command == "") {
-        send_on(link, build_shell(channel.remote_id))?;
+        send_on(link, build_shell(channel.flow.remote_id))?;
     } else {
-        send_on(link, build_exec(channel.remote_id, command))?;
+        send_on(link, build_exec(channel.flow.remote_id, command))?;
     }
     await_reply(channel, Error.ExecRefused)?;
     return Result<Channel, Error>.Ok(channel);
@@ -987,7 +1011,7 @@ pub Result<Channel, Error> open_pty(ssh.Link link, str term, int columns, int ro
  * the channel then carries that protocol's bytes both ways. */
 pub Result<Channel, Error> subsystem(ssh.Link link, str name) {
     Channel channel = open_channel(link)?;
-    send_on(link, build_subsystem(channel.remote_id, name))?;
+    send_on(link, build_subsystem(channel.flow.remote_id, name))?;
     await_reply(channel, Error.ExecRefused)?;
     return Result<Channel, Error>.Ok(channel);
 }
@@ -997,7 +1021,7 @@ pub Result<Channel, Error> subsystem(ssh.Link link, str name) {
  * commands from the channel's stdin. */
 pub Result<Channel, Error> shell(ssh.Link link) {
     Channel channel = open_channel(link)?;
-    send_on(link, build_shell(channel.remote_id))?;
+    send_on(link, build_shell(channel.flow.remote_id))?;
     await_reply(channel, Error.ExecRefused)?;
     return Result<Channel, Error>.Ok(channel);
 }
@@ -1055,7 +1079,7 @@ Result<Channel, Error> open_with(ssh.Link link, bytes open_message) {
             return Result<Channel, Error>.Err(Error.UnexpectedMessage);
         }
     }
-    return Result<Channel, Error>.Ok(Channel(link, conf.remote_id, conf.window, conf.max_packet, LOCAL_WINDOW, [], [], false, false, false, false, Exit.Unknown));
+    return Result<Channel, Error>.Ok(Channel(link, new_flow(conf.remote_id, conf.window, conf.max_packet)));
 }
 
 /* Waits for the SUCCESS/FAILURE to the request just sent, handling anything
