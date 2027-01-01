@@ -1,0 +1,74 @@
+// A graph of any length or depth is freed without using up the stack, also
+// the small one of a green thread, whatever its links go through: a field, a
+// list, a map, an interface, a callback, or a type that holds an interface
+// and so leads back to itself only through a conversion.
+
+interface Any { }
+interface Run { int run(); }
+
+enum Tree { Leaf; Node(Tree, Tree); }
+type Link { int v; Option<Link> next; }
+type Many { List<Many> kids; str name; }
+type Keyed { Map<int, Keyed> kids; }
+type Hides { Any it; }
+
+// Types that do not lead back, nested deeper than the direct calls go.
+type Box<T> { T it; List<T> also; }
+
+const int LONG = 200000;
+
+Tree left(int n) {
+    Tree t = Tree.Leaf;
+    for (int i in 0 .. n) { t = Tree.Node(t, Tree.Node(Tree.Leaf, Tree.Leaf)); }
+    return t;
+}
+
+void chains(int n) {
+    Tree a = left(n);
+    Link b = Link(0, Option<Link>.None);
+    for (int i in 0 .. n) { b = Link(i, Option<Link>.Some(b)); }
+    Many c = Many([], "end");
+    for (int i in 0 .. n) { c = Many([c], "n" + str(i)); }
+    Keyed d = Keyed({});
+    for (int i in 0 .. n) { d = Keyed({i: d}); }
+    print(b.v);
+}
+
+void hidden(int n) {
+    Any a = Tree.Leaf;
+    for (int i in 0 .. n) { a = Hides(a); }
+    Any l = Tree.Leaf;
+    for (int i in 0 .. n) {
+        List<Any> xs = [];
+        xs.push(l);
+        l = xs;
+    }
+    Run r = () => 1;
+    for (int i in 0 .. n) {
+        Run before = r;
+        r = () => before.run();
+    }
+}
+
+void nested() {
+    Box<str> a = Box<str>("a" + str(1), ["b"]);
+    Box<Box<str>> b = Box<Box<str>>(a, [a]);
+    Box<Box<Box<str>>> c = Box<Box<Box<str>>>(b, [b, b]);
+    Box<Box<Box<Box<str>>>> d = Box<Box<Box<Box<str>>>>(c, [c]);
+    Box<Box<Box<Box<Box<str>>>>> e = Box<Box<Box<Box<Box<str>>>>>(d, [d]);
+    List<List<List<Box<Box<Box<Box<Box<str>>>>>>>> f = [[[e, e]], [[e]]];
+    print(f.size());
+}
+
+void all(int n, Chan<int> done) {
+    chains(n);
+    hidden(n);
+    nested();
+    send(done, n);
+}
+
+Chan<int> done = Chan<int>(1);
+all(LONG, done);
+print(recv(done));
+spawn all(LONG, done);
+print(recv(done));

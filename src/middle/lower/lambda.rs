@@ -156,6 +156,7 @@ impl Lowerer {
         let tid = self.typedefs.len() as u32;
         self.type_ir.insert(tname.clone(), IrTy::Ref(Rt::User(tid)));
         self.typedefs.push(TypeDef {
+            ordered: false,
             name: tname.clone(),
             fields: Vec::new(),
             variants: Vec::new(),
@@ -744,6 +745,7 @@ impl Lowerer {
         let tid = self.typedefs.len() as u32;
         self.type_ir.insert(tname.clone(), IrTy::Ref(Rt::User(tid)));
         self.typedefs.push(TypeDef {
+            ordered: false,
             name: tname.clone(),
             fields: caps
                 .iter()

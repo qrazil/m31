@@ -1,0 +1,101 @@
+// Destructors run in the same order whatever the types around them are.
+//
+// A type that cannot run a destructor is freed directly, one function calling
+// the next; one that can goes through a queue (runtime/rt.c, "releasing a
+// graph"). So a `Plain` or a list of text is gone earlier than it used to be,
+// which nobody can see, and everything that prints here is an owner first,
+// then all it held, then all they held -- also where a type that leads back
+// to itself (`Link`) holds one that does not (`Leaf`), and the other way
+// round, and through a list, a map, an array, an interface, a callback and a
+// channel.
+
+interface Any { }
+interface Run { void run(); }
+
+type Plain { str text; List<str> more; }
+type Leaf { str name; Plain plain; }
+void Leaf.drop() { print("leaf " + name + " " + plain.text); }
+
+// Two levels, and never back to itself.
+type Pair { str name; Leaf left; Plain plain; Leaf right; }
+void Pair.drop() { print("pair " + name); }
+
+// Leads back to itself.
+type Link { str name; Option<Link> next; Leaf leaf; Pair pair; }
+void Link.drop() { print("link " + name); }
+
+// No destructor of its own.
+type Silent { Pair first; Link second; Leaf third; }
+
+type Any1 { Any one; Any two; Any three; }
+type Calls { Run first; Run second; }
+
+Plain plain(str s) { return Plain("(" + s + ")", [s + "1", s + "2"]); }
+Leaf leaf(str s) { return Leaf(s, plain(s)); }
+Pair pair(str s) { return Pair(s, leaf(s + ".l"), plain(s), leaf(s + ".r")); }
+Link end(str s) { return Link(s, Option<Link>.None, leaf(s + ".leaf"), pair(s + ".pair")); }
+Link link(str s, Link next) {
+    return Link(s, Option<Link>.Some(next), leaf(s + ".leaf"), pair(s + ".pair"));
+}
+
+void say(Leaf held) { print("run " + held.name); }
+Run calls(Leaf held) { return () => say(held); }
+
+void links() {
+    print("-- links");
+    Link a = link("a", link("b", end("c")));
+}
+
+void silent() {
+    print("-- silent");
+    Silent s = Silent(pair("p"), end("e"), leaf("t"));
+}
+
+void collections() {
+    print("-- list");
+    List<List<Link>> deep = [[end("x"), end("y")], [end("z")]];
+    deep.clear();
+    print("-- list of pairs");
+    List<Pair> pairs = [pair("p"), pair("q")];
+    List<Silent> none = [];
+    pairs.clear();
+    print("-- map");
+    Map<int, Pair> by = {1: pair("m")};
+    by.set(1, pair("n"));
+    print("-- array");
+    Array<Option<Leaf>> four = [Option<Leaf>.Some(leaf("same")); 4];
+    four[2] = Option<Leaf>.Some(leaf("other"));
+}
+
+void interfaces() {
+    print("-- interfaces");
+    List<Any> inner = [];
+    inner.push(pair("in"));
+    inner.push(plain("unseen"));
+    inner.push(end("il"));
+    Any1 a = Any1(inner, leaf("two"), plain("three"));
+}
+
+void callbacks() {
+    print("-- callbacks");
+    Calls c = Calls(calls(leaf("first")), calls(leaf("second")));
+    c.first.run();
+}
+
+void channels() {
+    print("-- channel");
+    Chan<Link> c = Chan<Link>(4);
+    send(c, end("s"));
+    Link t = link("t", end("u"));
+    send(c, t);
+    Link got = recv(c);
+    print("got " + got.name);
+}
+
+links();
+silent();
+collections();
+interfaces();
+callbacks();
+channels();
+print("done");

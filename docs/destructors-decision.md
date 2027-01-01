@@ -360,6 +360,18 @@ growing the queue falls back to releasing that object in place, which
 recurses -- the old behaviour, which is correct, and better than trapping
 halfway through freeing a graph.
 
+**Since 0.17.0 the queue is for destructors only.** Whether a release can
+run one is known from the types (`src/middle/ordered.rs`): a type is
+*ordered* if it has a destructor or may hold, at any depth and also through
+an interface, a type that has one. Ordered types use the queue as described
+here. Nobody can see in which order the others go, so each has a function of
+its own that frees the object and calls the next one. After 16 calls inside
+each other (`RT_FREE_DEPTH`, runtime/rt.h) the next object goes to the queue,
+so the stack a release needs does not depend on the data, nor on whether the
+types can lead back to themselves. An ordered object is never inside one that
+is freed directly, so the order above is the same whatever else a graph
+holds; `corpus/core/1620` mixes them.
+
 **What it did cost, and should not have**: everything a destructor's body
 dropped went into the same queue. That is the next section.
 

@@ -16,11 +16,19 @@ pub(super) fn type_info(types: &[TypeDef], t: IrTy) -> String {
             "val"
         }
     };
+    let order = |def: u32| {
+        if types[def as usize].ordered {
+            "ord"
+        } else {
+            refs(def)
+        }
+    };
     match t {
         IrTy::Ref(Rt::Str) => "&rt_str_type".to_string(),
         IrTy::Ref(Rt::Bytes) => "&rt_bytes_type".to_string(),
-        IrTy::Ref(Rt::Array(d)) => format!("&rt_arr_{}_type", refs(d)),
-        IrTy::Ref(Rt::List(d)) => format!("&rt_lst_{}_type", refs(d)),
+        IrTy::Ref(Rt::Array(d)) => format!("&rt_arr_{}_type", order(d)),
+        IrTy::Ref(Rt::List(d)) => format!("&rt_lst_{}_type", order(d)),
+        IrTy::Ref(Rt::Map(d)) if types[d as usize].ordered => "&rt_map_ord_type".to_string(),
         IrTy::Ref(Rt::Map(_)) => "&rt_map_type".to_string(),
         IrTy::Ref(Rt::Chan(_)) => "&rt_chan_type".to_string(),
         IrTy::Ref(Rt::User(i)) => format!("&ti_T{i}"),
@@ -97,6 +105,13 @@ fn release_object(types: &[TypeDef], expr: &str, t: IrTy) -> String {
     match t {
         IrTy::Ref(Rt::Chan(_)) => format!("rt_chan_release({expr})"),
         IrTy::Iface(_) => format!("rt_iface_release({expr})"),
+        IrTy::Ref(Rt::User(i)) if !types[i as usize].ordered => {
+            let free = match types[i as usize].has_drop_fn() {
+                true => format!("free_T{i}"),
+                false => "rc_free".to_string(),
+            };
+            format!("rc_dec_to({expr}, &ti_T{i}, {free})")
+        }
         _ => format!("rc_dec({})", typed(types, expr, t)),
     }
 }
@@ -107,6 +122,9 @@ pub(super) fn emit_type_structs(o: &mut String, m: &Module) {
     for (i, t) in m.types.iter().enumerate() {
         if !t.has_no_object() {
             writeln!(o, "static const TypeInfo ti_T{i} __attribute__((unused));").unwrap();
+            if t.has_drop_fn() && !t.ordered {
+                writeln!(o, "static void free_T{i}(Obj *o) __attribute__((unused));").unwrap();
+            }
         }
     }
 
@@ -239,6 +257,15 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
             }
         }
         writeln!(o, "}}").unwrap();
+        // What `rc_dec_to` calls at a count of zero: this object and, in the
+        // same way, everything it was the last to hold.
+        if !t.ordered {
+            writeln!(o, "static void free_T{i}(Obj *o) {{").unwrap();
+            writeln!(o, "    if (!rt_free_enter(o, &ti_T{i})) return;").unwrap();
+            writeln!(o, "    drop_T{i}(o);").unwrap();
+            writeln!(o, "    rt_free_leave(o);").unwrap();
+            writeln!(o, "}}").unwrap();
+        }
     }
     if m.types.iter().any(TypeDef::has_drop_fn) {
         o.push('\n');
@@ -386,7 +413,11 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
         } else {
             format!("hwf_T{i}")
         };
-        let tail = format!("{}, {fields}, {nfields}", heapwatch::name_literal(t));
+        let tail = format!(
+            "{}, {fields}, {nfields}, {}",
+            heapwatch::name_literal(t),
+            t.ordered
+        );
         let body = format!("{drop}, {walk}, copy_T{i}, {resource}, {reserved}");
         writeln!(
             o,

@@ -2555,14 +2555,16 @@ When a count reaches zero the type's destructor runs, if it declares one
 (§4.4), and then the object's fields are released, each of which may reach
 zero in turn. A cycle never reaches zero, so its destructors never run.
 
-Releasing a graph does **not** recurse: the first count to reach zero owns
-the release and the rest are queued, so freeing a chain of any length costs
-one C stack frame, not one per link. What that fixes is a crash — a 100 000
-node list used to overflow the stack. What it costs is the order across
-objects: an owner is released, then everything it held, then everything
-those held — breadth-first, where the recursion was depth-first. **Within**
-an object nothing changed, and that is the part the rules name: the
-destructor runs first, then the fields in declaration order.
+Everything the object was the last to hold is freed before the statement that
+let go of it is over, and a graph of any length or depth is freed in a small,
+fixed amount of stack. **The order of destructors** is this: an owner first,
+then everything it held, then everything those held — breadth-first. Within
+one object the destructor runs first, then the fields in declaration order.
+
+Objects from which no destructor can be reached are freed directly, one after
+the other, in an order the language does not name and a program cannot see.
+The others go through a queue, which is what keeps the order above: the first
+count to reach zero owns the release and the rest are queued.
 
 The queue is the **structural walk's alone**: the fields of the objects being
 released, and nothing else. Code a destructor's body runs is not part of the

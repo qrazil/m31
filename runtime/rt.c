@@ -143,9 +143,22 @@ void rt_count_rc(bool dec) {
 }
 #endif
 
-/* --- releasing a graph, without recursing ------------------------------
+/* --- releasing a graph --------------------------------------------------
  *
- * An object's drop function releases what the object holds, so releasing a
+ * An object whose count reaches zero is freed there and then, and so is all
+ * it was the last to hold, before the decrement returns. There are two ways
+ * through the graph, and the type says which (TypeInfo.ordered):
+ *
+ *   - directly: an object's function frees its parts by calling theirs
+ *     (rt.h, rc_dec_to; rc_release_last here for what the runtime holds).
+ *     This is for everything that cannot run a destructor, where nobody can
+ *     see the order. After RT_FREE_DEPTH calls inside each other the next
+ *     object goes to the queue, so a chain of any length is fine;
+ *   - through the queue below: for a type that has a destructor or may hold
+ *     one. Such an object is never inside one that is freed directly, so the
+ *     order of destructors does not depend on the first way at all.
+ *
+ * The queue: an object's drop function releases what the object holds, so releasing a
  * chain used to cost one C stack frame per link: a 100 000-node linked list
  * segfaulted at -O0 and 200 000 at -O2, on the default 8 MiB stack
  * (docs/destructors-decision.md, "Recursion depth of release"). The depth is
@@ -207,6 +220,15 @@ static _Thread_local bool rc_releasing;
  * two never share the array. Only the nesting pays the malloc. */
 static _Thread_local bool rc_q_small_busy;
 
+_Thread_local int rt_free_depth;
+
+void rc_free(Obj *o) {
+    HW_ONLY(hw_free(o);)
+    RC_TRACK_FREE();
+    RT_COUNT(free);
+    free(o);
+}
+
 /* Run what this object holds, then free it. A type with no reference-typed
  * fields has no drop function at all, so the common case is one predictable
  * branch, not a call. */
@@ -215,10 +237,7 @@ static void rc_release(Obj *o, const TypeInfo *ty) {
     /* A piece gives up its source. Not a drop function: every str would
      * then pay for the call. */
     if (__builtin_expect((o->flags & RC_F_PIECE) != 0, 0)) rc_dec(((StrPiece *)o)->owner, ty);
-    HW_ONLY(hw_free(o);)
-    RC_TRACK_FREE();
-    RT_COUNT(free);
-    free(o);
+    rc_free(o);
 }
 
 /* Hand `o` to the loop that is already running. */
@@ -313,18 +332,26 @@ void rc_release_last(Obj *o, const TypeInfo *ty) {
      * callback that did it -- dropping the field the receiver was read from,
      * say -- is the same bug as changing it, and gets the same answer. */
     if (__builtin_expect((o->flags & RC_F_BUSY) != 0, 0)) rt_busy_gone_trap(o->flags);
-    /* A type without a drop function holds nothing to walk into, and nobody
-     * can see when it goes, so it needs no place in the queue. A str does
-     * hold its source if it is a piece, which is never a piece itself: one
-     * step, not a chain. */
-    if (ty->drop == NULL) {
+    if (ty->ordered) {
+        rc_release_queued(o, ty);
+    } else if (ty->drop == NULL) {
+        /* Holds nothing, or is a piece of a str, whose source is never a
+         * piece itself: one step, not a chain. */
         rc_release(o, ty);
-        return;
+    } else if (rt_free_enter(o, ty)) {
+        ty->drop(o);
+        rt_free_leave(o);
     }
+}
+
+void rc_release_queued(Obj *o, const TypeInfo *ty) {
     if (rc_releasing) {
         rc_enqueue(o, ty);
         return;
     }
+    /* Everything taken from the queue starts from this frame. */
+    int depth = rt_free_depth;
+    rt_free_depth = 0;
     rc_releasing = true;
     rc_release(o, ty);
     while (rc_q_head < rc_q_tail) {
@@ -345,10 +372,11 @@ void rc_release_last(Obj *o, const TypeInfo *ty) {
     rc_q = NULL;
     rc_q_cap = 0;
     rc_releasing = false;
+    rt_free_depth = depth;
 }
 
 /* A user destructor's body runs with a queue of its own: see the note above.
- * Nothing here can fail and nothing allocates -- the whole state is five
+ * Nothing here can fail and nothing allocates -- the whole state is six
  * words, saved in the drop function's own frame. */
 void rt_drop_enter(RcDrain *save) {
     save->q = rc_q;
@@ -356,11 +384,13 @@ void rt_drop_enter(RcDrain *save) {
     save->head = rc_q_head;
     save->tail = rc_q_tail;
     save->releasing = rc_releasing;
+    save->depth = rt_free_depth;
     rc_q = NULL;
     rc_q_cap = 0;
     rc_q_head = 0;
     rc_q_tail = 0;
     rc_releasing = false;
+    rt_free_depth = 0;
 }
 
 void rt_drop_leave(RcDrain *save) {
@@ -372,6 +402,7 @@ void rt_drop_leave(RcDrain *save) {
     rc_q_head = save->head;
     rc_q_tail = save->tail;
     rc_releasing = save->releasing;
+    rt_free_depth = save->depth;
 }
 
 /* --- the runtime is using this collection ------------------------------
@@ -483,7 +514,7 @@ void rt_freeze_leave(Obj *o, int64_t took) {
 /* A piece's reference to its source, by the name heap watch's trace prints. */
 static const RtField rt_str_source = { "source", offsetof(StrPiece, owner), -1 };
 const TypeInfo rt_str_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                &rt_str_type, 0, 1, "str", &rt_str_source, 1 };
+                                &rt_str_type, 0, 1, "str", &rt_str_source, 1, false };
 
 /* The header of a new object, in one store. Only a heap watch build keeps
  * the type. */
@@ -1266,24 +1297,33 @@ static void lst_walk_refs(Obj *o, VisitFn visit, void *ctx) {
 }
 
 const TypeInfo rt_arr_val_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                   &rt_arr_val_type, 0, 2, "Array", NULL, 0 };
+                                   &rt_arr_val_type, 0, 2, "Array", NULL, 0, false };
 const TypeInfo rt_arr_ref_type = { arr_drop_refs, arr_walk_refs, NULL, NULL,
                                    NULL, NULL, NULL,
-                                   &rt_arr_ref_type, 0, 3, "Array", NULL, 0 };
+                                   &rt_arr_ref_type, 0, 3, "Array", NULL, 0, false };
 const TypeInfo rt_lst_val_type = { lst_drop_vals, NULL, NULL, NULL,
                                    NULL, NULL, NULL,
-                                   &rt_lst_val_type, 0, 4, "List", NULL, 0 };
+                                   &rt_lst_val_type, 0, 4, "List", NULL, 0, false };
 const TypeInfo rt_lst_ref_type = { lst_drop_refs, lst_walk_refs, NULL, NULL,
                                    NULL, NULL, NULL,
-                                   &rt_lst_ref_type, 0, 5, "List", NULL, 0 };
+                                   &rt_lst_ref_type, 0, 5, "List", NULL, 0, false };
+const TypeInfo rt_arr_ord_type = { arr_drop_refs, arr_walk_refs, NULL, NULL,
+                                   NULL, NULL, NULL,
+                                   &rt_arr_ref_type, 0, 3, "Array", NULL, 0, true };
+const TypeInfo rt_lst_ord_type = { lst_drop_refs, lst_walk_refs, NULL, NULL,
+                                   NULL, NULL, NULL,
+                                   &rt_lst_ref_type, 0, 5, "List", NULL, 0, true };
 const TypeInfo rt_iface_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                 &rt_iface_type, 0, 0, "interface", NULL, 0 };
+                                 &rt_iface_type, 0, 0, "interface", NULL, 0, false };
 
 const RtVt rt_arr_val_vt = { &rt_arr_val_type };
 const RtVt rt_arr_ref_vt = { &rt_arr_ref_type };
 const RtVt rt_lst_val_vt = { &rt_lst_val_type };
 const RtVt rt_lst_ref_vt = { &rt_lst_ref_type };
+const RtVt rt_arr_ord_vt = { &rt_arr_ord_type };
+const RtVt rt_lst_ord_vt = { &rt_lst_ord_type };
 const RtVt rt_map_vt = { &rt_map_type };
+const RtVt rt_map_ord_vt = { &rt_map_ord_type };
 const RtVt rt_chan_vt = { &rt_chan_type };
 
 /* Bytes for `n` elements of `per` slots each plus a `head` header, trapping rather than wrapping.
@@ -1807,7 +1847,7 @@ static void bytes_drop(Obj *o) {
 /* No walk: a byte is not a reference, so a bytes is a leaf at a thread
  * boundary and rt_check_unique answers it from the count alone. */
 const TypeInfo rt_bytes_type = { bytes_drop, NULL, NULL, NULL, NULL, NULL, NULL,
-                                  &rt_bytes_type, 0, 6, "bytes", NULL, 0 };
+                                  &rt_bytes_type, 0, 6, "bytes", NULL, 0, false };
 
 /* A value going INTO a bytes. Truncating 256 to 0 would be a silent wrong
  * answer in exactly the code -- codecs, checksums -- least able to notice. */
@@ -2195,7 +2235,9 @@ static void map_walk(Obj *o, VisitFn visit, void *ctx) {
 }
 
 const TypeInfo rt_map_type = { map_drop, map_walk, NULL, NULL, NULL, NULL, NULL,
-                                &rt_map_type, 0, 7, "Map", NULL, 0 };
+                                &rt_map_type, 0, 7, "Map", NULL, 0, false };
+const TypeInfo rt_map_ord_type = { map_drop, map_walk, NULL, NULL, NULL, NULL, NULL,
+                                    &rt_map_type, 0, 7, "Map", NULL, 0, true };
 
 static uint64_t hash_int(int64_t x) {
     /* splitmix64's finaliser: cheap and mixes the low bits, which matters
@@ -2775,7 +2817,7 @@ void rt_chan_release(Obj *o) {
  * release. */
 const TypeInfo rt_chan_type = { NULL, NULL, NULL, NULL,
                                 NULL, NULL, NULL,
-                                &rt_chan_type, 0, 0, "Chan", NULL, 0 };
+                                &rt_chan_type, 0, 0, "Chan", NULL, 0, false };
 
 Chan *rt_chan_new(int64_t capacity, const TypeInfo *elem) {
     if (capacity < 1) rt_trap("channel capacity must be at least 1");
@@ -3302,7 +3344,7 @@ static void copy_slots(CopyMap *m, int64_t *dst, const int64_t *src, int64_t n, 
  * runtime's collections are copied here; a user type by its emitted CopyFn.
  * Recursive, so a very deep chain of objects is bounded by the C stack. */
 static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty) {
-    if (ty == &rt_arr_val_type || ty == &rt_arr_ref_type) {
+    if (ty->canon == &rt_arr_val_type || ty->canon == &rt_arr_ref_type) {
         const Arr *a = (const Arr *)o;
         Arr *n = (Arr *)rt_array_blank(a->len, a->elem);
         rt_copy_register(m, o, (Obj *)n);
@@ -3310,7 +3352,7 @@ static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty) {
         HW_ONLY(if (hw_tracing()) hw_fresh_collection((Obj *)n);)
         return (Obj *)n;
     }
-    if (ty == &rt_lst_val_type || ty == &rt_lst_ref_type) {
+    if (ty->canon == &rt_lst_val_type || ty->canon == &rt_lst_ref_type) {
         const Lst *l = (const Lst *)o;
         Lst *n = (Lst *)rt_list_new(l->elem);
         if (l->len > 0) {
@@ -3329,7 +3371,7 @@ static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty) {
         rt_copy_register(m, o, n);
         return n;
     }
-    if (ty == &rt_map_type) {
+    if (ty->canon == &rt_map_type) {
         const Map *src = (const Map *)o;
         Map *n = (Map *)rt_map_new(src->key, src->key_ty, src->val_ty);
         rt_copy_register(m, o, (Obj *)n);
