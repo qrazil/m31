@@ -1,0 +1,71 @@
+// A tree and a graph in which everybody knows everybody, built in an arena:
+// any reference into it keeps all of it, and with the last one all of it
+// goes. `log` is on the heap, held by 2047 nodes, and is released once.
+type Log {
+    str name;
+}
+
+void Log.drop() {
+    print("drop " + name);
+}
+
+type Node {
+    int v;
+    Option<Node> left;
+    Option<Node> right;
+    Log log;
+}
+
+Node build(Arena a, int depth, Log log) {
+    if (depth == 0) {
+        return a.make(Node(1, Option<Node>.None, Option<Node>.None, log));
+    }
+    Node l = build(a, depth - 1, log);
+    Node r = build(a, depth - 1, log);
+    return a.make(Node(1, Option<Node>.Some(l), Option<Node>.Some(r), log));
+}
+
+int check(Node n) {
+    int t = n.v;
+    match (n.left) {
+        case Some(Node l): { t = t + check(l); }
+        case None: { }
+    }
+    match (n.right) {
+        case Some(Node r): { t = t + check(r); }
+        case None: { }
+    }
+    return t;
+}
+
+type Peer {
+    str name;
+    List<Peer> friends;
+}
+
+void tree() {
+    Arena a = Arena();
+    Node n = build(a, 10, Log("outside"));
+    print(check(n));
+    a = Arena();
+    print(check(n));
+}
+
+void circle() {
+    Arena a = Arena();
+    List<Peer> all = a.make([]);
+    for (int i in 0..5) {
+        all.push(a.make(Peer("p" + i.to_str(), [])));
+    }
+    for (int i in 0..5) {
+        Peer p = all[i];
+        for (Peer q in all) {
+            p.friends.push(q);
+        }
+    }
+    print(all[3].friends[4].friends[0].name);
+}
+
+tree();
+circle();
+print("end");

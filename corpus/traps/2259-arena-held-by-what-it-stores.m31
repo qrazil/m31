@@ -1,0 +1,20 @@
+// The other way round: `box` holds a leaf of the arena already.
+type Leaf {
+    int v;
+}
+
+type Box {
+    List<Leaf> leaves;
+}
+
+type Node {
+    Box box;
+}
+
+Arena a = Arena();
+List<Leaf> leaves = [a.make(Leaf(1))];
+Box box = Box(leaves);
+Arena b = Arena();
+Node fine = b.make(Node(box));
+print(fine.box.leaves.size());
+Node n = a.make(Node(box));

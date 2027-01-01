@@ -1,0 +1,8 @@
+# ab c1-merged direct: before vs after m31 binaries, interleaved ABBA
+# date: 2027-01-01T12:02:45-06:00; base: 0b938dc73113405cfb317dc5e25868848b49163c; patch: c1m.patch (d461dba1a7f0)
+# pinned to core 11 with taskset; rounds: 11 plus one untimed run each
+# load average at start: 1.47 1.51 1.89
+# time = median user+sys CPU seconds; delta% = after/before - 1; spread% = max IQR/median; NOISY when spread% > 10
+# workload            before     after   delta%  spread% load
+stdlib_format         0.8420    0.8398     -0.3      4.7 1.43
+# load average at end: 1.43 1.56 1.87

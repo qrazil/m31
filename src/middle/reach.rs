@@ -70,6 +70,9 @@ pub struct Types {
     below: Vec<Set>,
     /// Whether an object of a type, or anything it reaches, can change.
     changes: Vec<bool>,
+    /// What an arena can hold, and lead to: everything reached from a type the
+    /// program builds in one, and the `Arena` itself. Empty without arenas.
+    arenas: Set,
     bytes: usize,
 }
 
@@ -86,6 +89,7 @@ impl Types {
             deep: vec![Set::default(); n],
             below: vec![Set::default(); n],
             changes: vec![false; n],
+            arenas: Set::default(),
             bytes,
         };
         if open {
@@ -136,6 +140,16 @@ impl Types {
                 break;
             }
         }
+        if let Some(arena) = m.types.iter().position(|d| d.is_arena()) {
+            t.arenas.add(arena);
+            for made in &m.arena_types {
+                // By its number: not every entry says what kind of type it is.
+                match made.type_id() {
+                    Some(i) => t.arenas.join(&t.deep[i as usize]),
+                    None => t.arenas.join(&t.reach(*made)),
+                };
+            }
+        }
         loop {
             let mut grew = false;
             for (i, part) in parts.iter().enumerate() {
@@ -164,7 +178,12 @@ impl Types {
         match t {
             IrTy::Ref(Rt::Bytes) => s.add(self.bytes),
             IrTy::Ref(
-                Rt::Array(i) | Rt::List(i) | Rt::Map(i) | Rt::OrderedMap(i) | Rt::User(i),
+                Rt::Array(i)
+                | Rt::List(i)
+                | Rt::Map(i)
+                | Rt::OrderedMap(i)
+                | Rt::Arena(i)
+                | Rt::User(i),
             )
             | IrTy::Val(i) => s.add(i as usize),
             IrTy::Iface(i) => return self.behind.get(&i).cloned().unwrap_or_default(),
@@ -196,7 +215,22 @@ impl Types {
         }
     }
 
-    /// The same without the object itself.
+    /// Everything that may come to its end with the last reference to a value
+    /// of this type, or that goes with it to another thread. With any object of
+    /// an arena, a piece of text included, that is the whole arena, so in a
+    /// program with arenas it is always all they can hold.
+    pub fn released(&self, t: IrTy) -> Set {
+        let mut s = self.reach(t);
+        s.join(&self.arenas);
+        s
+    }
+
+    /// What an arena can hold.
+    pub fn arenas(&self) -> &Set {
+        &self.arenas
+    }
+
+    /// The same as `reach`, without the object itself.
     pub fn below(&self, t: IrTy) -> Set {
         self.from(&self.held(t), &self.below)
     }
@@ -224,7 +258,12 @@ impl Types {
                     .any(|i| self.changes.get(i).copied().unwrap_or(true))
             }),
             IrTy::Ref(
-                Rt::Array(i) | Rt::List(i) | Rt::Map(i) | Rt::OrderedMap(i) | Rt::User(i),
+                Rt::Array(i)
+                | Rt::List(i)
+                | Rt::Map(i)
+                | Rt::OrderedMap(i)
+                | Rt::Arena(i)
+                | Rt::User(i),
             )
             | IrTy::Val(i) => self.changes[i as usize],
             IrTy::Ref(Rt::Str | Rt::Chan(_)) | IrTy::I64 | IrTy::F64 | IrTy::I1 | IrTy::Simd => {

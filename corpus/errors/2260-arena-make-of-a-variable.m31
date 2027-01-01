@@ -1,0 +1,8 @@
+type Node {
+    int v;
+    Option<Node> next;
+}
+
+Arena a = Arena();
+Node n = a.make(Node(1, Option<Node>.None));
+Node m = a.make(n);

@@ -560,6 +560,15 @@ counts, since a part read out of the local may outlive it. Everything else
 still takes the snapshot, as does a value that can hold a resource, on which
 the snapshot traps.
 
+**Arenas.** What a view leads to is asked of the types, so it does not matter
+that the links inside an arena are not counted, and the lock walks those links
+like any other. Two things are different. The last reference to any object of
+an arena, a piece of text included, ends the arena and runs the destructors in
+it, so in a program with arenas every change to another argument counts as one
+that may run any destructor of the program. And a `const` local of a type that
+may lead into an arena always takes the snapshot: a second name would keep the
+whole arena from ending and from being sent.
+
 ## Which writes check
 
 Only an object that could be locked needs the test before a field store.

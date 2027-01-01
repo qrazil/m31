@@ -1,0 +1,4 @@
+corpus/errors/2269-arena-type-declared.m31:5:11: type `Arena` is already defined
+  |
+5 | Arena a = Arena(1);
+  |           ^

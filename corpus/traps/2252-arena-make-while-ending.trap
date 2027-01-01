@@ -1,0 +1,1 @@
+trap: make: this arena is ending; a destructor of one of its objects cannot build in it

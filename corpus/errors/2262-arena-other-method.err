@@ -1,0 +1,4 @@
+corpus/errors/2262-arena-other-method.m31:2:2: `Arena` has no method `clear`; it has only `make`
+  |
+2 | a.clear();
+  |  ^

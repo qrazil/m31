@@ -556,7 +556,7 @@ impl Lowerer {
         if td.is_interface || td.name.starts_with("Chan$") {
             return None;
         }
-        if self.has_destructor(tid) {
+        if self.has_destructor(tid) || td.is_arena() {
             return Some(tid);
         }
         // A builtin collection's element (key, value) types are its

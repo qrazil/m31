@@ -1,0 +1,12 @@
+// An OrderedMap on the heap is not a way round the rule either: it would
+// lead from one arena's node to itself, where no count reaches it.
+type Node {
+    int v;
+    OrderedMap<str, Node> next;
+}
+
+Arena a = Arena();
+OrderedMap<str, Node> heap = {};
+Node n = a.make(Node(1, {}));
+heap.set("n", n);
+n.next = heap;

@@ -1,0 +1,7 @@
+Node (1 type)
+  loop:
+    Node.home -> Arena -> Node  (arena-handle.m31:5)
+  built on the heap:
+    Node  arena-handle.m31:14
+
+1 loop group: 1 type, built in 1 place

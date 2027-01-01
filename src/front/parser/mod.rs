@@ -152,6 +152,7 @@ impl Parser {
             "List",
             "Map",
             "OrderedMap",
+            "Arena",
             // Declared by the compiler rather than by the program -- see
             // `prelude_types`. Named here so a source file can write
             // `Option<int>` without having declared it.

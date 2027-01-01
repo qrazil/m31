@@ -1,0 +1,72 @@
+// Ten thousand small arenas alive at once, and a chain of arenas in which
+// the end of one ends the next.
+type Node {
+    int v;
+    List<int> parts;
+}
+
+type Link {
+    int v;
+    Option<Held> held;
+}
+
+interface Held {
+    int value();
+}
+
+type Last {
+    int v;
+}
+
+int Last.value() {
+    return v;
+}
+
+type Count {
+    int gone = 0;
+}
+
+type Res {
+    Count count;
+    List<Node> keep;
+}
+
+void Res.drop() {
+    count.gone = count.gone + 1;
+}
+
+List<Node> all = [];
+for (int i in 0..10000) {
+    Arena a = Arena();
+    all.push(a.make(Node(i, [i, i + 1])));
+}
+int sum = 0;
+for (Node n in all) {
+    sum = sum + n.parts[1] - n.v;
+}
+print(sum);
+all = [];
+
+// Two kinds of arena in turn: each holds the one before it.
+type Odd {
+    Res res;
+    int depth;
+}
+
+Count count = Count();
+int depth = 0;
+List<Odd> odds = [];
+for (int i in 0..10000) {
+    Arena a = Arena();
+    List<Node> none = [];
+    Res r = a.make(Res(count, []));
+    odds.push(a.make(Odd(r, i)));
+    depth = depth + 1;
+}
+odds.reverse();
+while (odds.size() > 3) {
+    odds.pop();
+}
+print(count.gone);
+odds.clear();
+print(count.gone);

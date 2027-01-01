@@ -16,9 +16,20 @@
 
 use super::ir::{Inst, IrTy, Module, Rt};
 
+/// With arenas there is one more way to run a destructor: the last reference
+/// to ANY object of an arena ends the arena. So an `Arena` counts as holding
+/// every type that is built in one, and each of those types as holding an
+/// `Arena`. A piece of text in an arena is such an object too, which is why
+/// `str` and `bytes` have a place here, behind the types.
 pub fn mark(m: &mut Module) {
+    let (strs, bytes) = (m.types.len(), m.types.len() + 1);
+    let type_of = |t: IrTy| match t {
+        IrTy::Ref(Rt::Str) => Some(strs),
+        IrTy::Ref(Rt::Bytes) => Some(bytes),
+        t => t.type_id().map(|i| i as usize),
+    };
     // Against the links, from what is held to what may hold it.
-    let mut held_by: Vec<Vec<usize>> = vec![Vec::new(); m.types.len()];
+    let mut held_by: Vec<Vec<usize>> = vec![Vec::new(); m.types.len() + 2];
     for (i, t) in m.types.iter().enumerate() {
         let payloads = t.variants.iter().flat_map(|v| &v.payload);
         for ty in t.fields.iter().map(|(_, ty)| ty).chain(payloads) {
@@ -37,24 +48,22 @@ pub fn mark(m: &mut Module) {
             }
         }
     }
+    if let Some(arena) = m.types.iter().position(|t| t.is_arena()) {
+        for part in m.arena_types.iter().filter_map(|t| type_of(*t)) {
+            held_by[part].push(arena);
+            held_by[arena].push(part);
+        }
+    }
+    let mut ordered = vec![false; held_by.len()];
     let mut todo: Vec<usize> = (0..m.types.len())
         .filter(|&i| m.types[i].destructor.is_some())
         .collect();
     while let Some(i) = todo.pop() {
-        if !std::mem::replace(&mut m.types[i].ordered, true) {
+        if !std::mem::replace(&mut ordered[i], true) {
             todo.append(&mut held_by[i]);
         }
     }
-}
-
-/// The index in `Module::types` of what a value of type `t` is or refers to.
-fn type_of(t: IrTy) -> Option<usize> {
-    match t {
-        IrTy::Ref(
-            Rt::Array(i) | Rt::List(i) | Rt::Map(i) | Rt::OrderedMap(i) | Rt::Chan(i) | Rt::User(i),
-        )
-        | IrTy::Iface(i)
-        | IrTy::Val(i) => Some(i as usize),
-        _ => None,
+    for (t, ordered) in m.types.iter_mut().zip(ordered) {
+        t.ordered = ordered;
     }
 }

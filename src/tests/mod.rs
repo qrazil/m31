@@ -33,6 +33,7 @@ fn toks(src: &str) -> Vec<Tok> {
         .collect()
 }
 
+mod arenas;
 mod arguments;
 mod collections;
 mod concurrency;

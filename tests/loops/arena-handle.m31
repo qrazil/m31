@@ -1,0 +1,16 @@
+// An arena leads to every type that is built in one, so an object that holds
+// its own arena is in a loop with it.
+type Node {
+    int v;
+    Arena home;
+}
+
+type Request {
+    Arena scratch;
+}
+
+Arena a = Arena();
+Node inside = a.make(Node(1, a));
+Node outside = Node(2, a);
+Request r = Request(a);
+print(inside.v + outside.v);

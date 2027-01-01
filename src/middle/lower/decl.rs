@@ -491,6 +491,7 @@ impl Lowerer {
         self.cur_module = f.module.clone();
         self.in_entry = f.name == ENTRY;
         self.types.clear();
+        self.arena_made.clear();
         self.blocks.clear();
         self.scopes.clear();
         self.owned.clear();

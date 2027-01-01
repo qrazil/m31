@@ -39,7 +39,8 @@
 
 #define RT_SMALL_MAX 256
 
-/* Obj.spare of an object that is a small block. */
+/* The RC_SPARE_SOURCE part (rt.h) of `spare` in an object that is a small
+ * block. */
 #define RT_SPARE_SMALL 1
 
 /* Whether a block of `n` bytes is a small one. Nothing asks for 0 bytes. */

@@ -213,7 +213,11 @@ pub(super) fn emit_func(
                 Inst::ParseInto { src, .. } => {
                     read.insert(*src);
                 }
-                Inst::EnumPack { args, .. } => read.extend(args.iter().copied()),
+                Inst::EnumPack { args, arena, .. } => {
+                    read.extend(args.iter().copied());
+                    read.extend(*arena);
+                }
+                Inst::Alloc { arena, .. } => read.extend(*arena),
                 Inst::EnumTag { obj, .. }
                 | Inst::EnumPayload { obj, .. }
                 | Inst::EnumTake { obj, .. } => {
@@ -233,7 +237,6 @@ pub(super) fn emit_func(
                 | Inst::BConst { .. }
                 | Inst::SConst { .. }
                 | Inst::KConst { .. }
-                | Inst::Alloc { .. }
                 | Inst::Site { .. } => {}
             }
         }

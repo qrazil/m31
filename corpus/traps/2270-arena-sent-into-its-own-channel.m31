@@ -1,0 +1,17 @@
+// A channel that an arena holds, and an object of that arena in it.
+type Leaf {
+    int v;
+}
+
+type Node {
+    Chan<Leaf> out;
+}
+
+Leaf build(Chan<Leaf> out) {
+    Arena a = Arena();
+    Node n = a.make(Node(out));
+    return a.make(Leaf(1));
+}
+
+Chan<Leaf> out = Chan<Leaf>(1);
+send(out, build(out));

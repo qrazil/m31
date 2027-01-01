@@ -28,7 +28,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::hoist;
-use super::ir::{Block, BlockId, Func, Inst, IrTy, Module, Rt, Source, Term, Value};
+use super::ir::{without_arena, Block, BlockId, Func, Inst, IrTy, Module, Rt, Source, Term, Value};
 use super::keeps::{changes_first, made_here, prim_writes, unknown, Fate, Keeps, Made};
 use super::loops::{loop_headers, natural_loop, predecessors, Doms};
 use super::reach::{Set, Types};
@@ -224,6 +224,7 @@ impl<'a> Blame<'a> {
                             grew |= self.mark(*obj, false);
                         }
                         Inst::Call { dst, args, func } if func.as_str() != "rt_snapshot" => {
+                            let (func, args) = without_arena(func, args);
                             for (k, a) in args.iter().enumerate() {
                                 if !self.part.contains_key(a) {
                                     continue;
@@ -246,11 +247,11 @@ impl<'a> Blame<'a> {
                                     }
                                     Some(_) => {}
                                     None => {
-                                        let read =
-                                            matches!(func.as_str(), "rt_index_get" | "rt_map_get");
+                                        let read = matches!(func, "rt_index_get" | "rt_map_get");
                                         let copy = matches!(
-                                            func.as_str(),
-                                            "rt_seq_clone"
+                                            func,
+                                            "rt_clone"
+                                                | "rt_seq_clone"
                                                 | "rt_map_clone"
                                                 | "rt_map_values"
                                                 | "rt_map_keys"
@@ -565,7 +566,7 @@ fn writes_itself(
         _ => &[],
     };
     let resource = |t: usize| m.types.get(t).is_some_and(|t| t.destructor.is_some());
-    if (released.iter()).any(|v| types.reach(f.ty_of(*v)).iter().any(resource)) {
+    if (released.iter()).any(|v| types.released(f.ty_of(*v)).iter().any(resource)) {
         out.add(drops(m));
     }
     match i {
@@ -574,18 +575,19 @@ fn writes_itself(
         }
         Inst::Spawn { args, .. } => {
             for a in args {
-                out.join(&types.reach(f.ty_of(*a)));
+                out.join(&types.released(f.ty_of(*a)));
             }
         }
         Inst::EnumTake { obj, .. } => {
-            out.join(&types.reach(f.ty_of(*obj)));
+            out.join(&types.released(f.ty_of(*obj)));
         }
         Inst::Call { func, args, .. } if func == "rt_check_unique" || func == "rt_chan_send" => {
             for a in args {
-                out.join(&types.reach(f.ty_of(*a)));
+                out.join(&types.released(f.ty_of(*a)));
             }
         }
         Inst::Call { func, args, .. } if !index.contains_key(func.as_str()) => {
+            let (func, args) = without_arena(func, args);
             for (k, a) in args.iter().enumerate() {
                 if (k == 0 && changes_first(func)) || unknown(func) {
                     out.join(&types.held(f.ty_of(*a)));
@@ -605,7 +607,9 @@ fn writes_itself(
 /// to an object of a type the local leads to. That last is asked of the
 /// types, since the local's object may have any number of names.
 ///
-/// A type with a destructor keeps the snapshot, which traps on it.
+/// A type with a destructor keeps the snapshot, which traps on it. So does one
+/// that may lead into an arena: a second name for an object there keeps the
+/// whole arena from ending, and from being sent.
 fn view_locals(m: &mut Module, types: &Types, keeps: &Keeps) {
     let index: HashMap<&str, usize> = (m.funcs.iter().enumerate())
         .map(|(i, f)| (f.name.as_str(), i))
@@ -627,7 +631,10 @@ fn view_locals(m: &mut Module, types: &Types, keeps: &Keeps) {
                 }
                 let seen = types.reach(ty);
                 let resource = |t: usize| m.types.get(t).is_some_and(|t| t.destructor.is_some());
-                if types.open(&seen) || seen.iter().any(resource) {
+                if types.open(&seen)
+                    || seen.iter().any(resource)
+                    || types.meet(&seen, types.arenas())
+                {
                     continue;
                 }
                 let w = written.get_or_insert_with(|| Written::of(m, types, &index));
@@ -675,8 +682,9 @@ fn private(f: &Func, v: Value, keeps: Option<&Keeps>, index: &HashMap<&str, usiz
         } => {
             *d == v
                 && matches!(
-                    func.as_str(),
-                    "rt_list_new"
+                    without_arena(func, &[v]).0,
+                    "rt_clone"
+                        | "rt_list_new"
                         | "rt_list_repeat"
                         | "rt_array_new"
                         | "rt_array_blank"
@@ -715,6 +723,7 @@ fn private(f: &Func, v: Value, keeps: Option<&Keeps>, index: &HashMap<&str, usiz
             .all(|(k, a)| *a != v || keeps.is_some_and(|x| lent(x.slot(*slot as usize, k)))),
         Inst::Call { func, args, .. } => {
             let user = index.contains_key(func.as_str());
+            let (func, args) = without_arena(func, args);
             args.iter().enumerate().all(|(k, a)| {
                 *a != v
                     || if user {
@@ -724,7 +733,7 @@ fn private(f: &Func, v: Value, keeps: Option<&Keeps>, index: &HashMap<&str, usiz
                         // something put into another, and not locked here.
                         (k == 0 || func.starts_with("rt_bytes_"))
                             && !matches!(
-                                func.as_str(),
+                                func,
                                 "rt_freeze_enter"
                                     | "rt_snapshot"
                                     | "rt_view"
@@ -930,7 +939,10 @@ fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<Vec<Lock>, BTree
                             out.join(&types.reach(tb));
                         }
                         let mut out = narrowed(types, &out, reached);
-                        if x.changed_by_drop() {
+                        // What is set to something else may have been the last
+                        // reference to an arena, whatever its type.
+                        let ends_arena = writes(x) && !types.arenas().is_empty();
+                        if x.changed_by_drop() || ends_arena {
                             out.join(&w.by_drop);
                         }
                         let seen = if own(*a) {
@@ -1136,9 +1148,11 @@ fn drop_checks(m: &mut Module, types: &Types, keeps: Option<&Keeps>) {
                 Inst::KConst { dst, .. } => {
                     locked.join(&types.reach(f.ty_of(*dst)));
                 }
-                Inst::Call { func, args, .. }
-                    if func == "rt_freeze_enter" || func == "rt_snapshot" =>
-                {
+                Inst::Call { func, args, .. } => {
+                    let (func, args) = without_arena(func, args);
+                    if func != "rt_freeze_enter" && func != "rt_snapshot" {
+                        continue;
+                    }
                     locked.join(&types.reach(f.ty_of(args[0])));
                 }
                 _ => {}

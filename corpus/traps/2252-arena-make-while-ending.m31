@@ -1,0 +1,14 @@
+// A destructor that runs because its arena ends cannot build in it.
+type Node {
+    int v;
+    Arena home;
+}
+
+void Node.drop() {
+    Node n = home.make(Node(v + 1, home));
+    print(n.v);
+}
+
+Arena a = Arena();
+Node n = a.make(Node(1, a));
+print(n.v);

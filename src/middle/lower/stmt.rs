@@ -153,6 +153,8 @@ impl Lowerer {
                                 idx,
                                 val: v.val(),
                             });
+                            self.arena_unhold(obj, old);
+                            self.arena_hold(obj, v.val());
                             self.rc_dec(old);
                         } else {
                             self.push(Inst::StoreField {
@@ -402,6 +404,8 @@ impl Lowerer {
                         func: "rt_index_set".to_string(),
                         args: vec![o.val(), i.val(), v.val()],
                     });
+                    self.arena_unhold(o.val(), old);
+                    self.arena_hold(o.val(), v.val());
                     self.rc_dec(old);
                 } else {
                     self.push(Inst::Call {
@@ -431,7 +435,7 @@ impl Lowerer {
                 let mut vals = Vec::new();
                 for (a, p) in slots.iter().zip(params.iter()) {
                     let mark = self.stmt_temps.len();
-                    let v = self.lower_slot(a, p, &module)?;
+                    let v = self.lower_slot(a, p, &module, None)?;
                     self.refuse_simd_outside_locals(v.ty, a.span(), "a spawn argument")?;
                     self.refuse_borrowed_spawn_arg(a, p)?;
                     if !self.assignable(v.ty, p.ty) {
@@ -528,6 +532,8 @@ impl Lowerer {
                         idx,
                         val: v.val(),
                     });
+                    self.arena_unhold(o.val(), old);
+                    self.arena_hold(o.val(), v.val());
                     self.rc_dec(old);
                 } else {
                     self.push(Inst::StoreField {

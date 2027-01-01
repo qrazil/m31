@@ -97,6 +97,10 @@ pub const SAFE_CALLS: &[&str] = &[
     // Its non-trapping twin, which src/middle/unswitch.rs asks before a
     // loop: it reads the same flag word.
     "rt_is_mutable",
+    // Around a store into an object: they count, and change no object that
+    // a program can read.
+    "rt_arena_hold",
+    "rt_arena_unhold",
 ];
 
 /// The program's own functions a loop may call without that call counting

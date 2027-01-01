@@ -1,0 +1,1 @@
+trap: value crossing a thread boundary is in an arena that is still referenced elsewhere: an arena moves whole; clone() the value, or drop the other references into the arena first

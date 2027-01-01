@@ -1,0 +1,1 @@
+trap: clone: a value of type `Res` is linked to what is cloned, and it owns a resource (it has a destructor), which a copy would release a second time

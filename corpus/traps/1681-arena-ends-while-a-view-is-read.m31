@@ -1,0 +1,36 @@
+// Letting go of a piece of text ends the arena it is in, and with it runs a
+// destructor that changes what the view sees.
+type Box {
+    int n;
+}
+
+type Guard {
+    Box home;
+}
+
+void Guard.drop() {
+    home.n = 0;
+}
+
+type Label {
+    str text;
+}
+
+int relabel(const Box b, Label l) {
+    int before = b.n;
+    l.text = "";
+    return before + b.n;
+}
+
+Label in_arena(Box b) {
+    Arena a = Arena();
+    Guard g = a.make(Guard(b));
+    str source = "label of " + str(g.home.n);
+    return Label(a.make(source.substr(0, 5)));
+}
+
+Box b = Box(3);
+print(relabel(b, Label("plain")));
+Label l = in_arena(b);
+print(l.text);
+print(relabel(b, l));

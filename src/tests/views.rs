@@ -342,3 +342,42 @@ fn an_ordered_map_is_changed_and_locked_like_a_map() {
         assert_eq!(f.matches("rt_freeze_enter").count(), locks, "{f}");
     }
 }
+
+#[test]
+fn a_view_into_an_arena_is_locked_and_a_const_local_of_one_is_copied() {
+    let locks = |src: &str| {
+        func(&fine(src), "g")
+            .matches("call rt_freeze_enter(")
+            .count()
+    };
+    let build = "P build(Arena a) { return a.make(P(1)); }\n";
+    // Type by type, like a view on the heap.
+    let add = "void add(const H from, P to) { to.x = from.p.x; }\n";
+    assert_eq!(
+        locks(&format!(
+            "{build}{add}void g(Arena a) {{ H h = a.make(H(build(a), [], {{}})); add(h, h.p); }}\n"
+        )),
+        1
+    );
+    // In an arena any object may be the last that keeps a destructor away.
+    let set = "type L { str s; }\n\
+               void set(const P p, L l) { l.s = \"\"; print(p.x); }\n\
+               void g(P p, L l) { set(p, l); }\n";
+    assert_eq!(locks(set), 0);
+    assert_eq!(
+        locks(&format!(
+            "{set}void z(Arena a, P p) {{ a.make(Zero(p)); }}\n"
+        )),
+        1
+    );
+    let local = "int g(List<P> ps) { const P p = ps[0]; return p.x; }\n";
+    assert!(fine(local).contains("rt_view"));
+    let out = fine(&format!("{build}{local}"));
+    assert!(func(&out, "g").contains("rt_snapshot"), "{out}");
+    // Frozen for good in an arena: the store in `bump` has to look.
+    let out = fine(
+        "const type K { P p; }\n\
+         void g(Arena a, P p) { K k = a.make(K(p)); bump(k.p); }\n",
+    );
+    assert!(func(&out, "bump").contains("rt_check_mutable"), "{out}");
+}

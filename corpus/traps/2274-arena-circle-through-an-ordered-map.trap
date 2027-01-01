@@ -1,0 +1,1 @@
+trap: made on the heap: an object in an arena can hold it only when it is made in the same arena (a.make(..))
