@@ -1,0 +1,16 @@
+// Nothing outlives the function, and it is a circle all the same.
+interface Step {
+    void run();
+}
+
+type Box {
+    Option<Step> step;
+}
+
+void build() {
+    Box box = Box(Option<Step>.None);
+    Box other = Box(Option<Step>.Some(() => print(box.step.is_some())));
+    box.step = other.step;
+}
+
+build();

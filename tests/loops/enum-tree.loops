@@ -1,0 +1,7 @@
+Tree (1 type)
+  loop:
+    Tree.Branch -> Tree  (enum-tree.m31:3)
+  built on the heap:
+    Tree  enum-tree.m31:6
+
+1 loop group: 1 type, built in 1 place

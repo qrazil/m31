@@ -1,0 +1,19 @@
+interface Handler {
+    void run();
+}
+
+type Timer {
+    Option<Handler> handler;
+    int ticks;
+}
+
+void Timer.tick() {
+    ticks = ticks + 1;
+}
+
+void Timer.start() {
+    handler = Option<Handler>.Some(() => tick());
+}
+
+Timer timer = Timer(Option<Handler>.None, 0);
+timer.start();

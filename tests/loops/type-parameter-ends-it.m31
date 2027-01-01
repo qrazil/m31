@@ -1,0 +1,23 @@
+interface Stream {
+    int read();
+}
+
+type Socket {
+    int handle;
+}
+
+int Socket.read() {
+    return handle;
+}
+
+type Secure<S> {
+    S under;
+}
+
+int Secure<S>.read() {
+    return under.read() + 1;
+}
+
+Secure<Secure<Socket>> secure = Secure<Secure<Socket>>(Secure<Socket>(Socket(3)));
+Stream any = secure;
+print(any.read());

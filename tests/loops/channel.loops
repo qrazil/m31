@@ -1,0 +1,8 @@
+Actor, Message (2 types)
+  loop:
+    Actor.inbox   -> Chan<Message> -> Message  (channel.m31:2)
+    Message.Reply -> Actor                     (channel.m31:7)
+  built on the heap:
+    Actor  channel.m31:10
+
+1 loop group: 2 types, built in 1 place

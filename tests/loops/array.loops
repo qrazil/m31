@@ -1,0 +1,7 @@
+Cell (1 type)
+  loop:
+    Cell.around -> Array<Option<Cell>> -> Cell  (array.m31:2)
+  built on the heap:
+    Cell  array.m31:5
+
+1 loop group: 1 type, built in 1 place

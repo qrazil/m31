@@ -1,0 +1,18 @@
+enum Value {
+    Number(int);
+    Object(Dict);
+}
+
+type Dict {
+    Map<str, Value> entries;
+}
+
+Value value = Value.Object(Dict({"a": Value.Number(1)}));
+match (value) {
+    case Number(int number): {
+        print(number);
+    }
+    case Object(Dict dict): {
+        print(dict.entries.size());
+    }
+}

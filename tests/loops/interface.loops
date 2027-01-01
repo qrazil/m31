@@ -1,0 +1,9 @@
+Editor, App (2 types)
+  loop:
+    Editor.front -> Option<FrontEnd> -> FrontEnd = App  (interface.m31:18)
+    App.editor   -> Editor                              (interface.m31:10)
+  built on the heap:
+    Editor  interface.m31:17
+    App  interface.m31:17
+
+1 loop group: 2 types, built in 2 places

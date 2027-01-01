@@ -1,0 +1,11 @@
+type Actor {
+    Chan<Message> inbox;
+}
+
+enum Message {
+    Stop;
+    Reply(Actor);
+}
+
+Actor actor = Actor(Chan<Message>(1));
+send(actor.inbox, Message.Stop);

@@ -1,0 +1,9 @@
+Worker (1 type, 1 lambda)
+  loop:
+    Worker.jobs            -> Chan<Job> -> Job = lambda  (callback-sent.m31:11)
+    lambda captures worker -> Worker                     (callback-sent.m31:11)
+  built on the heap:
+    Worker  callback-sent.m31:10
+    lambda  callback-sent.m31:11
+
+1 loop group: 1 type, 1 lambda, built in 2 places

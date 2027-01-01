@@ -1,0 +1,16 @@
+type Style {
+    int colour;
+}
+
+type Line {
+    Style style;
+}
+
+type Page {
+    Style style;
+    List<Line> lines;
+}
+
+Style style = Style(3);
+Page page = Page(style, [Line(style), Line(style)]);
+print(page.lines.size());

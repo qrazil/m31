@@ -1,0 +1,5 @@
+tests/loops/two-modules/main.m31:12:21: engine.Editor can lead back to itself, so it cannot be built on the heap
+  engine.Editor.front -> Option<engine.FrontEnd> -> engine.FrontEnd = App  (main.m31:13)
+  App.editor          -> engine.Editor                                     (main.m31:4)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

@@ -1,0 +1,8 @@
+type Node {
+    Kids kids;
+}
+
+distinct List<Node> Kids;
+
+Node node = Node([]);
+print(node.kids.size());

@@ -1,0 +1,41 @@
+/** The callbacks are used during the calls and never stored, though one is
+ * passed on, captured by another and wrapped in an Option. */
+interface Visit {
+    void run(int number);
+}
+
+type Counter {
+    Option<Visit> hook;
+    int total;
+}
+
+void Counter.add(int number) {
+    total = total + number;
+}
+
+void each(List<int> numbers, Visit visit) {
+    for (int x in numbers) {
+        visit.run(x);
+    }
+}
+
+void twice(List<int> numbers, Visit visit) {
+    each(numbers, visit);
+    each(numbers, (int number) => visit.run(number));
+}
+
+void maybe(int number, Option<Visit> visit) {
+    match (visit) {
+        case Some(Visit inner): {
+            inner.run(number);
+        }
+        case None: {
+            print("none");
+        }
+    }
+}
+
+Counter counter = Counter(Option<Visit>.None, 0);
+twice([1, 2], (int number) => counter.add(number));
+maybe(4, Option<Visit>.Some((int number) => counter.add(number)));
+print(counter.total);

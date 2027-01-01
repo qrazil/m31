@@ -1,0 +1,7 @@
+Node (1 type)
+  loop:
+    Node.kids -> List<Node> -> Node  (list.m31:3)
+  built on the heap:
+    Node  list.m31:6
+
+1 loop group: 1 type, built in 1 place

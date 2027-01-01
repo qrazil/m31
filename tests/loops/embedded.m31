@@ -1,0 +1,11 @@
+type Base {
+    List<Widget> kids;
+}
+
+type Widget {
+    Base;
+    int id;
+}
+
+Widget widget = Widget(Base([]), 7);
+print(widget.kids.size());

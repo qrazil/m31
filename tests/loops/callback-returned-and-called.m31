@@ -1,0 +1,20 @@
+interface Step {
+    int next();
+}
+
+type Counter {
+    List<Step> steps;
+    int number;
+}
+
+int Counter.bump() {
+    number = number + 1;
+    return number;
+}
+
+Step counting(Counter counter) {
+    return () => counter.bump();
+}
+
+Counter counter = Counter([], 0);
+print(counting(counter).next());

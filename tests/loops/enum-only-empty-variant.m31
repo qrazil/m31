@@ -1,0 +1,18 @@
+// Nothing here is built: a variant without a payload is one static object.
+enum Tree {
+    Leaf;
+    Branch(Tree, Tree);
+}
+
+bool is_leaf(Tree tree) {
+    match (tree) {
+        case Leaf: {
+            return true;
+        }
+        case Branch(Tree left, Tree right): {
+            return false;
+        }
+    }
+}
+
+print(is_leaf(Tree.Leaf));

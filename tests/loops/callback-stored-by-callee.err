@@ -1,0 +1,5 @@
+tests/loops/callback-stored-by-callee.m31:35:17: Keeper can lead back to itself, so it cannot be built on the heap
+  Keeper.kept            -> List<Visit> -> Visit = lambda  (callback-stored-by-callee.m31:37)
+  lambda captures keeper -> Keeper                         (callback-stored-by-callee.m31:37)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

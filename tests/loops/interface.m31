@@ -1,0 +1,18 @@
+interface FrontEnd {
+    void redraw();
+}
+
+type Editor {
+    Option<FrontEnd> front;
+}
+
+type App {
+    Editor editor;
+}
+
+void App.redraw() {
+    print("redraw");
+}
+
+App app = App(Editor(Option<FrontEnd>.None));
+app.editor.front = Option<FrontEnd>.Some(app);

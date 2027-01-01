@@ -1,0 +1,38 @@
+// Three calls deep, and through the second of two implementations.
+interface Visit {
+    void run();
+}
+
+interface Registry {
+    void accept(Visit visit);
+}
+
+type Quiet {
+    int seen;
+}
+
+void Quiet.accept(Visit visit) {
+    seen = seen + 1;
+}
+
+type Keeper {
+    List<Visit> kept;
+    int count;
+}
+
+void Keeper.accept(Visit visit) {
+    kept.push(visit);
+}
+
+void offer(Registry registry, Visit visit) {
+    registry.accept(visit);
+}
+
+void register(Registry registry, Visit visit) {
+    offer(registry, visit);
+}
+
+Keeper keeper = Keeper([], 0);
+register(Quiet(0), () => print("quiet"));
+register(keeper, () => print(keeper.count));
+print(keeper.kept.size());

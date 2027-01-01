@@ -1,0 +1,16 @@
+// A function's name captures nothing.
+interface Handler {
+    void run(int key);
+}
+
+type Menu {
+    List<Handler> items;
+}
+
+void quit(int key) {
+    print(key);
+}
+
+Menu menu = Menu([]);
+menu.items.push(quit);
+menu.items[0].run(1);

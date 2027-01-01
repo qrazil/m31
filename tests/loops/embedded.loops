@@ -1,0 +1,9 @@
+Base, Widget (2 types)
+  loop:
+    Base.kids   -> List<Widget> -> Widget  (embedded.m31:2)
+    Widget.Base -> Base                    (embedded.m31:6)
+  built on the heap:
+    Base  embedded.m31:10
+    Widget  embedded.m31:10
+
+1 loop group: 2 types, built in 2 places

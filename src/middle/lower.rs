@@ -19,6 +19,7 @@ use std::rc::Rc;
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
 use crate::middle::ir::{self, BlockId, Inst, IrTy, Term, TypeDef, Value};
+use crate::middle::type_loops::Graph;
 
 mod builtins;
 mod consts;
@@ -26,6 +27,7 @@ mod decl;
 mod expr;
 mod hold;
 mod lambda;
+mod loops;
 mod mathbuiltin;
 pub use mathbuiltin::is_math_builtin;
 mod native;
@@ -332,6 +334,9 @@ pub struct Lowerer {
     cur_line: u32,
     locs: Vec<(String, u32)>,
     loc_ids: HashMap<(String, u32), u32>,
+    /// What the loop check needs, when it was asked for
+    /// (src/middle/lower/loops.rs).
+    type_loops: Option<loops::LoopLog>,
 }
 
 /// Every builtin function, whether it lives in `sigs` (`concat`) or is
@@ -657,7 +662,10 @@ fn ir_ty(t: Ty) -> IrTy {
 ///
 /// Whatever comes out is checked by `ir::Module::verify`, which is the reason
 /// a missed case here is a loud compiler bug and not a silent miscompile.
-pub fn lower_program(p: &Program) -> Result<ir::Module, Diag> {
+///
+/// `graph`, when given, is filled with the program's types for the loop
+/// check (src/middle/type_loops.rs).
+pub fn lower_program(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::Module, Diag> {
     let mut boxed: BTreeSet<String> = BTreeSet::new();
     loop {
         // Shared with the lowerer, which is consumed by the attempt, so the
@@ -666,8 +674,13 @@ pub fn lower_program(p: &Program) -> Result<ir::Module, Diag> {
         let mut lw = Lowerer::new();
         lw.forced_boxed = boxed.clone();
         lw.demote = Rc::clone(&asked);
+        let log = graph.is_some().then(loops::LoopLog::default);
+        lw.type_loops = log.clone();
         match lw.lower_program(p) {
             Ok(mut m) => {
+                if let (Some(graph), Some(log)) = (graph.as_deref_mut(), &log) {
+                    *graph = loops::finish(log, &m);
+                }
                 // docs/perf-board.md item 1, second half: hoist an
                 // Array/List/bytes' data pointer and length out of a loop
                 // that does nothing opaque to it. Pure IR-to-IR, after
@@ -990,6 +1003,7 @@ impl Lowerer {
             cur_line: 0,
             locs: vec![("?".to_string(), 0)],
             loc_ids: HashMap::new(),
+            type_loops: None,
         }
     }
 
@@ -1457,6 +1471,8 @@ impl Lowerer {
             };
         }
         self.cur_module = saved;
+
+        self.loop_graph(p);
 
         // Every `prim`'s runtime symbol, by the same name-transform rule
         // `lower_call` applies at its own call sites (docs/stdlib-seam.md

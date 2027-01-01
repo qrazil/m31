@@ -1,0 +1,7 @@
+type Node {
+    str name;
+    List<Node> kids;
+}
+
+Node root = Node("root", [Node("leaf", [])]);
+print(root.kids.size());

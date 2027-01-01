@@ -30,6 +30,9 @@ pub struct Diag {
     /// was pointed at. A span alone is a line number with no file, and with
     /// several modules that names the wrong source line rather than none.
     pub module: Option<String>,
+    /// Whether to echo the source line under the message. Off for a message
+    /// that lists its own places.
+    pub excerpt: bool,
 }
 
 impl Diag {
@@ -38,6 +41,7 @@ impl Diag {
             span,
             msg: msg.into(),
             module: None,
+            excerpt: true,
         }
     }
 
@@ -69,6 +73,9 @@ impl Diag {
     /// and parser, which is worth doing and is not free.
     pub fn render_with_source(&self, path: &str, src: &str) -> String {
         let head = self.render(path);
+        if !self.excerpt {
+            return head;
+        }
         let Some(text) = src.lines().nth(self.span.line as usize - 1) else {
             return head;
         };

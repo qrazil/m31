@@ -502,6 +502,7 @@ impl Lowerer {
 
         let obj = self.new_val(IrTy::Ref);
         self.push(Inst::Alloc { dst: obj, tid });
+        self.loop_built(tid, span);
         for (i, g) in given.into_iter().enumerate() {
             let v = g.unwrap();
             // The object takes a +1 on every reference field. An owned

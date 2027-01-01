@@ -1,0 +1,9 @@
+Counter (1 type, 1 lambda)
+  loop:
+    Counter.steps           -> List<Step> -> Step = lambda  (callback-returned.m31:17)
+    lambda captures counter -> Counter                      (callback-returned.m31:17)
+  built on the heap:
+    Counter  callback-returned.m31:20
+    lambda  callback-returned.m31:17
+
+1 loop group: 1 type, 1 lambda, built in 2 places

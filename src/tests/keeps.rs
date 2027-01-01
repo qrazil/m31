@@ -1,0 +1,266 @@
+//! "May the callee keep this parameter?" (src/middle/keeps.rs). The loop
+//! check, `stack(..)` and `FlatList` all rely on these answers.
+
+use crate::front::{lexer::Lexer, parser::Parser};
+use crate::middle::keeps::{Fate, Keeps};
+use crate::middle::{
+    ir::{Inst, Module},
+    lower::Lowerer,
+    mono::Mono,
+};
+
+const TYPES: &str = "
+type Item { int n; }
+type Box { Item item; }
+type Shelf { List<Item> items; Option<Item> first; Map<str, Item> named; }
+interface Use { void run(Item i); }
+interface Make { Item make(); }
+";
+
+fn module(src: &str) -> Module {
+    let toks = Lexer::new(&format!("{TYPES}{src}")).tokenize().unwrap();
+    let prog = Parser::new(toks).parse_program("").unwrap();
+    let prog = Mono::run(prog).unwrap_or_else(|d| panic!("{d}"));
+    Lowerer::new()
+        .lower_program(&prog)
+        .unwrap_or_else(|d| panic!("{d}"))
+}
+
+/// The fate of parameter `i` of `f`.
+fn fate(src: &str, f: &str, i: usize) -> Fate {
+    Keeps::of(&module(src)).param(f, i)
+}
+
+fn is(src: &str, want: &str) {
+    assert_eq!(format!("{:?}", fate(src, "f", 0)), want, "{src}");
+}
+
+/// The fate of the first object `f` makes, and `stored_anywhere`.
+fn first_made(m: &Module, f: &str) -> (Fate, bool) {
+    let fi = m.funcs.iter().position(|x| x.name == f).unwrap();
+    let mut insts = m.funcs[fi].blocks.iter().flat_map(|b| &b.insts);
+    let made = insts.find_map(|i| match i {
+        Inst::Alloc { dst, .. } => Some(*dst),
+        _ => None,
+    });
+    let k = Keeps::of(m);
+    (
+        k.at(fi, made.unwrap()),
+        k.stored_anywhere(fi, made.unwrap()),
+    )
+}
+
+const KEPT: &str = "[kept, kept inside, stored, stored inside]";
+
+#[test]
+fn reading_and_changing_keeps_nothing() {
+    is("int f(Item i) { return i.n; }", "[]");
+    is("void f(Item i) { i.n = 3; }", "[]");
+    is("void f(Item i) { Item j = i; j.n = 3; }", "[]");
+    is("void f(Item i) { const Item j = i; print(j.n); }", "[]");
+    is(
+        "int f(List<Item> xs) { int s = 0; for (Item x in xs) { s = s + x.n; } return s; }",
+        "[]",
+    );
+    is(
+        "int f(List<Item> xs) { xs.reverse(); return xs.size(); }",
+        "[]",
+    );
+    is(
+        "bool f(Map<str, Item> m) { m.remove(\"a\"); return m.contains(\"b\"); }",
+        "[]",
+    );
+}
+
+#[test]
+fn stored_in_something_older() {
+    is("void f(Item i, Shelf s) { s.items.push(i); }", KEPT);
+    is("void f(Item i, Shelf s) { s.items = [i]; }", KEPT);
+    is("void f(Item i, Shelf s) { s.items[0] = i; }", KEPT);
+    is("void f(Item i, Shelf s) { s.items.insert(0, i); }", KEPT);
+    is("void f(Item i, Shelf s) { s.named.set(\"a\", i); }", KEPT);
+    is("void f(Item i, Box b) { b.item = i; }", KEPT);
+    is(
+        "void f(Item i, Shelf s) { s.first = Option<Item>.Some(i); }",
+        KEPT,
+    );
+    is("void f(Item i, List<Box> bs) { bs.push(Box(i)); }", KEPT);
+    is(
+        "void f(Item i, List<List<Item>> xs) { xs.push([i; 3]); }",
+        KEPT,
+    );
+}
+
+#[test]
+fn stored_through_another_name() {
+    is(
+        "void f(Item i, Shelf s, bool b) { Item j = Item(1); if (b) { j = i; } s.items.push(j); }",
+        KEPT,
+    );
+    is("void f(Item i, Shelf s) { Item j = Item(1); for (int k in 0..3) { s.items.push(j); j = i; } }", KEPT);
+    // Put into a local object first, and taken out again under another name.
+    is(
+        "void f(Item i, Shelf s) { Box b = Box(i); Box c = b; s.items.push(c.item); }",
+        KEPT,
+    );
+    is(
+        "void f(Item i, Shelf s) { List<Item> l = []; l.push(i); s.items.push(l.pop()); }",
+        KEPT,
+    );
+}
+
+#[test]
+fn what_is_inside_is_told_apart() {
+    is(
+        "void f(Box b, Shelf s) { s.items.push(b.item); }",
+        "[kept inside, stored inside]",
+    );
+    is(
+        "void f(Shelf a, Shelf s) { s.items.push(a.items[0]); }",
+        "[kept inside, stored inside]",
+    );
+    is(
+        "void f(List<Item> xs, Shelf s) { s.items = clone(xs); }",
+        "[kept inside, stored inside]",
+    );
+    is("Item f(Box b) { return b.item; }", "[returned inside]");
+    is(
+        "Box f(Box b) { return clone(b); }",
+        "[returned inside, stored inside]",
+    );
+}
+
+#[test]
+fn returned() {
+    is(
+        "Item f(Item i) { return i; }",
+        "[returned, returned inside]",
+    );
+    is(
+        "Option<Item> f(Item i) { return Option<Item>.Some(i); }",
+        "[returned, returned inside]",
+    );
+    is(
+        "Box f(Item i) { return Box(i); }",
+        "[returned, returned inside, stored, stored inside]",
+    );
+    is(
+        "Item g(Item i) { return i; } int f(Item i) { return g(i).n; }",
+        "[]",
+    );
+    is(
+        "Item g(Item i) { return i; } void f(Item i, Shelf s) { s.items.push(g(i)); }",
+        KEPT,
+    );
+    is(
+        "Box g(Item i) { return Box(i); } void f(Item i, Shelf s) { s.items.push(g(i).item); }",
+        KEPT,
+    );
+}
+
+#[test]
+fn a_local_object_is_stored_but_not_kept() {
+    is(
+        "int f(Item i) { Box b = Box(i); return b.item.n; }",
+        "[stored, stored inside]",
+    );
+    is(
+        "int f(Item i) { List<Item> l = [i, i]; return l.size(); }",
+        "[stored, stored inside]",
+    );
+}
+
+#[test]
+fn through_calls() {
+    is("void g(Item i, Shelf s) { s.items.push(i); } void h(Item i, Shelf s) { g(i, s); } void f(Item i, Shelf s) { h(i, s); }", KEPT);
+    is(
+        "void Shelf.add(Item i) { items.push(i); } void f(Item i, Shelf s) { s.add(i); }",
+        KEPT,
+    );
+    // Recursion, kept only at its end; and two functions that call each other.
+    is("void f(Item i, Shelf s, int n) { if (n == 0) { s.items.push(i); return; } f(i, s, n - 1); }", KEPT);
+    is("int g(Item i, int n) { if (n == 0) { return i.n; } return f(i, n - 1); } int f(Item i, int n) { return g(i, n); }", "[]");
+    // Only the second parameter of `g` is kept.
+    is("void g(Item a, Item b, Shelf s) { s.items.push(b); } void f(Item i, Shelf s) { g(i, Item(1), s); }", "[]");
+}
+
+#[test]
+fn every_implementation_counts() {
+    let reads = "type Reader { int n; } void Reader.run(Item i) { n = i.n; }";
+    let keeps = "type Keeper { List<Item> all; } void Keeper.run(Item i) { all.push(i); }";
+    let f = "void f(Item i, Use u) { u.run(i); }";
+    is(&format!("{reads}{f}"), "[]");
+    is(&format!("{reads}{keeps}{f}"), KEPT);
+    // A lambda is an implementation too.
+    is(
+        &format!("{f} void g(Shelf s) {{ f(Item(1), (Item i) => s.items.push(i)); }}"),
+        KEPT,
+    );
+}
+
+#[test]
+fn captured() {
+    // Called and gone: neither kept nor stored.
+    is(
+        "int g(Make m) { return m.make().n; } int f(Item i) { return g(() => i); }",
+        "[]",
+    );
+    // The lambda is stored, and the item with it.
+    is(
+        "type Later { List<Make> all; } void f(Item i, Later l) { l.all.push(() => i); }",
+        KEPT,
+    );
+    // The lambda's own result is what is stored.
+    is("void g(Make m, Shelf s) { s.items.push(m.make()); } void f(Item i, Shelf s) { g(() => i, s); }", KEPT);
+}
+
+#[test]
+fn handed_to_another_thread() {
+    // Only a value made here may cross, so there is no parameter to ask.
+    for how in ["send(c, i);", "spawn g(i);"] {
+        let m = module(&format!(
+            "void g(Item i) {{ print(i.n); }} void f(Chan<Item> c) {{ Item i = Item(1); {how} }}"
+        ));
+        assert_eq!(format!("{:?}", first_made(&m, "f").0), KEPT, "{how}");
+    }
+}
+
+#[test]
+fn a_destructor_may_keep_what_it_holds() {
+    let t = "type Guard { Item item; Shelf home; } void Guard.drop() { home.items.push(item); }";
+    is(
+        &format!("{t} void f(Item i, Shelf s) {{ Guard g = Guard(i, s); }}"),
+        KEPT,
+    );
+}
+
+#[test]
+fn a_reserved_method_called_by_the_runtime_counts() {
+    let t = "type Key { int n; Shelf log; Item item; } int Key.hash() { return n; }";
+    let quiet = "bool Key.eq(Key o) { return n == o.n; }";
+    let loud = "bool Key.eq(Key o) { log.items.push(o.item); return n == o.n; }";
+    let f = "bool f(Key k, Map<Key, int> m) { return m.contains(k); }";
+    is(&format!("{t}{quiet}{f}"), "[]");
+    is(&format!("{t}{loud}{f}"), "[kept inside, stored inside]");
+}
+
+#[test]
+fn the_unknown_keeps_everything() {
+    let all = "[kept, kept inside, returned, returned inside, stored, stored inside]";
+    assert_eq!(format!("{:?}", fate("", "no_such_function", 0)), all);
+    assert_eq!(format!("{:?}", fate("void f(Item i) {}", "f", 7)), all);
+}
+
+#[test]
+fn a_result_stored_by_a_caller() {
+    let m = module(
+        "Item quiet() { return Item(1); } Item pass() { return loud(); } \
+         Item loud() { return Item(2); } \
+         void f(Shelf s) { print(quiet().n); s.items.push(pass()); }",
+    );
+    for (name, want) in [("quiet", false), ("loud", true)] {
+        let (fate, stored) = first_made(&m, name);
+        assert!(!fate.kept());
+        assert_eq!(stored, want, "{name}");
+    }
+}

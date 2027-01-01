@@ -1,0 +1,5 @@
+tests/loops/callback-returned.m31:20:19: Counter can lead back to itself, so it cannot be built on the heap
+  Counter.steps           -> List<Step> -> Step = lambda  (callback-returned.m31:17)
+  lambda captures counter -> Counter                      (callback-returned.m31:17)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

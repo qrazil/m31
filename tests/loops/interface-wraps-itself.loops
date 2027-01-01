@@ -1,0 +1,7 @@
+Secure (1 type)
+  loop:
+    Secure.under -> Stream = Secure  (interface-wraps-itself.m31:22)
+  built on the heap:
+    Secure  interface-wraps-itself.m31:22
+
+1 loop group: 1 type, built in 1 place

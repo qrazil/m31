@@ -1,0 +1,9 @@
+tests/loops/two-groups.m31:13:13: Tree can lead back to itself, so it cannot be built on the heap
+  Tree.kids -> List<Tree> -> Tree  (two-groups.m31:2)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together
+two-groups.m31:15: Order can lead back to itself, so it cannot be built on the heap
+  Order.customer  -> Customer              (two-groups.m31:6)
+  Customer.orders -> List<Order> -> Order  (two-groups.m31:10)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

@@ -1,0 +1,9 @@
+Timer (1 type, 1 lambda)
+  loop:
+    Timer.handler        -> Option<Handler> -> Handler = lambda  (callback-captures-this.m31:15)
+    lambda captures this -> Timer                                (callback-captures-this.m31:15)
+  built on the heap:
+    Timer  callback-captures-this.m31:18
+    lambda  callback-captures-this.m31:15
+
+1 loop group: 1 type, 1 lambda, built in 2 places

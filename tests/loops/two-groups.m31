@@ -1,0 +1,16 @@
+type Tree {
+    List<Tree> kids;
+}
+
+type Order {
+    Customer customer;
+}
+
+type Customer {
+    List<Order> orders;
+}
+
+Tree tree = Tree([]);
+Customer customer = Customer([]);
+customer.orders.push(Order(customer));
+print(tree.kids.size() + customer.orders.size());

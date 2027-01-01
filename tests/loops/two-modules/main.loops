@@ -1,0 +1,9 @@
+engine.Editor, App (2 types)
+  loop:
+    engine.Editor.front -> Option<engine.FrontEnd> -> engine.FrontEnd = App  (main.m31:13)
+    App.editor          -> engine.Editor                                     (main.m31:4)
+  built on the heap:
+    engine.Editor  main.m31:12
+    App  main.m31:12
+
+1 loop group: 2 types, built in 2 places

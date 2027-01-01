@@ -45,6 +45,7 @@ mod generics;
 mod heapwatch;
 mod init;
 mod interfaces;
+mod keeps;
 mod lambdas;
 mod lexer;
 mod loops;

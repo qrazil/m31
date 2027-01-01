@@ -1,0 +1,6 @@
+tests/loops/callback-stored.m31:22:18: Button can lead back to itself, so it cannot be built on the heap
+  Button.handlers      -> List<Handler> -> Handler = lambda  (callback-stored.m31:23)
+  lambda captures form -> Form                               (callback-stored.m31:23)
+  Form.button          -> Button                             (callback-stored.m31:14)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

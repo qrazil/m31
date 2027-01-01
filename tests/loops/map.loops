@@ -1,0 +1,7 @@
+Folder (1 type)
+  loop:
+    Folder.entries -> Map<str, Folder> -> Folder  (map.m31:2)
+  built on the heap:
+    Folder  map.m31:5, map.m31:6
+
+1 loop group: 1 type, built in 2 places

@@ -1,0 +1,8 @@
+tests/loops/generic.m31:10:18: Node<int> can lead back to itself, so it cannot be built on the heap
+  Node<int>.kids -> List<Node<int>> -> Node<int>  (generic.m31:3)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together
+generic.m31:11: Node<str> can lead back to itself, so it cannot be built on the heap
+  Node<str>.kids -> List<Node<str>> -> Node<str>  (generic.m31:3)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

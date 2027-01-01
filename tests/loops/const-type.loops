@@ -1,0 +1,7 @@
+Expr (1 type)
+  loop:
+    Expr.arguments -> List<Expr> -> Expr  (const-type.m31:4)
+  built on the heap:
+    Expr  const-type.m31:7
+
+1 loop group: 1 type, built in 1 place

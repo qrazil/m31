@@ -1,0 +1,5 @@
+tests/loops/enum-through-struct.m31:10:39: Value can lead back to itself, so it cannot be built on the heap
+  Value.Object -> Dict                      (enum-through-struct.m31:3)
+  Dict.entries -> Map<str, Value> -> Value  (enum-through-struct.m31:7)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

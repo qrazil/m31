@@ -1,0 +1,7 @@
+Node (1 type)
+  loop:
+    Node.next -> Option<Node> -> Node  (field-self.m31:3)
+  built on the heap:
+    Node  field-self.m31:6
+
+1 loop group: 1 type, built in 1 place

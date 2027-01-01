@@ -1,0 +1,11 @@
+type Editor {
+    List<App> owners;
+}
+
+type App {
+    Editor editor;
+}
+
+App app = App(Editor([]));
+app.editor.owners.push(app);
+print(app.editor.owners.size());

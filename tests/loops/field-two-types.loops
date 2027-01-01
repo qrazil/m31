@@ -1,0 +1,9 @@
+Editor, App (2 types)
+  loop:
+    Editor.owners -> List<App> -> App  (field-two-types.m31:2)
+    App.editor    -> Editor            (field-two-types.m31:6)
+  built on the heap:
+    Editor  field-two-types.m31:9
+    App  field-two-types.m31:9
+
+1 loop group: 2 types, built in 2 places

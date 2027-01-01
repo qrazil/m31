@@ -1,0 +1,9 @@
+Value, Dict (2 types)
+  loop:
+    Value.Object -> Dict                      (enum-through-struct.m31:3)
+    Dict.entries -> Map<str, Value> -> Value  (enum-through-struct.m31:7)
+  built on the heap:
+    Value  enum-through-struct.m31:10
+    Dict  enum-through-struct.m31:10
+
+1 loop group: 2 types, built in 2 places

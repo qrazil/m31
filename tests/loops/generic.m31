@@ -1,0 +1,14 @@
+type Node<T> {
+    T value;
+    List<Node<T>> kids;
+}
+
+type Plain<T> {
+    T value;
+}
+
+Node<int> node = Node<int>(1, []);
+Node<str> text_node = Node<str>("a", []);
+Plain<Plain<int>> plain = Plain<Plain<int>>(Plain<int>(2));
+print(node.value + plain.value.value);
+print(text_node.value);
