@@ -445,6 +445,9 @@ impl Lowerer {
             }
             return matches!(m, "reverse" | "sort");
         }
+        if self.flat_elem(t).is_some() {
+            return m != "size";
+        }
         if self.map_kv(t).is_some() {
             return matches!(m, "set" | "remove" | "clear");
         }

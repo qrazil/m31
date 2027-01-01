@@ -240,6 +240,9 @@ enum Runtime {
     Fills,
     /// Puts the arguments from this position on into the first.
     Puts(usize),
+    /// Moves what the last argument holds into the first, a FlatList. The
+    /// argument itself stays where it is and is never used again.
+    Moves,
     /// Not known.
     Keeps,
 }
@@ -253,9 +256,9 @@ fn runtime(func: &str) -> Runtime {
         // A channel is never `Made::Here`: what is sent is kept.
         "rt_list_push" | "rt_map_set" | "rt_chan_send" => Runtime::Puts(1),
         "rt_list_insert" | "rt_array_put" | "rt_index_set" => Runtime::Puts(2),
-        "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get" | "rt_chan_recv" => {
-            Runtime::Takes
-        }
+        "rt_flat_push" | "rt_flat_set" => Runtime::Moves,
+        "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get" | "rt_chan_recv"
+        | "rt_flat_at" | "rt_flat_pop" => Runtime::Takes,
         "rt_seq_clone" | "rt_map_clone" | "rt_clone" | "rt_map_keys" | "rt_map_values" => {
             Runtime::Copies
         }
@@ -275,9 +278,9 @@ fn runtime(func: &str) -> Runtime {
         | "rt_map_clear" | "rt_seq_slice" | "rt_seq_reverse" | "rt_seq_contains"
         | "rt_seq_index_of" | "rt_sort_int" | "rt_sort_float" | "rt_sort_str" | "rt_sort_obj"
         | "rt_chan_new" | "rt_chan_close" | "rt_concat" | "rt_arena_new" | "rt_arena_hold"
-        | "rt_arena_unhold" | "rt_stack_drop" | "rt_stack_freeze" | "rt_stack_room" => {
-            Runtime::Reads
-        }
+        | "rt_arena_unhold" | "rt_stack_drop" | "rt_stack_freeze" | "rt_stack_room"
+        | "rt_flat_new" | "rt_flat_len" | "rt_flat_clear" | "rt_flat_truncate"
+        | "rt_flat_reserve" | "rt_flat_sort" | "rt_flat_use" | "rt_flat_done" => Runtime::Reads,
         // Text and bytes, one by one: a raw address (`rt_str_data_addr`)
         // says nothing about the object it came from, and is not here.
         "rt_str_byte_at"
@@ -333,6 +336,18 @@ pub fn gives_parts(func: &str) -> bool {
     matches!(runtime(func), Runtime::Takes | Runtime::Copies)
 }
 
+/// Whether a runtime function only looks at its argument `k` during the call:
+/// it makes no reference to that object that stays anywhere.
+pub fn only_looks(func: &str, k: usize) -> bool {
+    match runtime(func) {
+        Runtime::Reads => !matches!(func, "rt_snapshot" | "rt_check_unique" | "rt_hw_send"),
+        Runtime::Takes | Runtime::Copies => true,
+        Runtime::Puts(n) => k < n,
+        Runtime::Moves => k == 0,
+        Runtime::Fills | Runtime::Keeps => false,
+    }
+}
+
 /// Whether a runtime function changes its first argument.
 pub fn changes_first(func: &str) -> bool {
     matches!(
@@ -352,6 +367,13 @@ pub fn changes_first(func: &str) -> bool {
             | "rt_sort_float"
             | "rt_sort_str"
             | "rt_sort_obj"
+            | "rt_flat_push"
+            | "rt_flat_pop"
+            | "rt_flat_set"
+            | "rt_flat_clear"
+            | "rt_flat_truncate"
+            | "rt_flat_reserve"
+            | "rt_flat_sort"
             | "rt_bytes_clear"
             | "rt_bytes_drop_front"
             | "rt_bytes_extend"
@@ -385,7 +407,7 @@ pub fn prim_writes(func: &str) -> Option<&'static [usize]> {
 
 /// Runtime functions that may call a type's own `cmp`, `hash` or `eq`. The
 /// two searches and the map's clone do not today; counting them costs little.
-fn calls_reserved(func: &str) -> bool {
+pub(super) fn calls_reserved(func: &str) -> bool {
     matches!(
         func,
         "rt_map_set"
@@ -396,6 +418,7 @@ fn calls_reserved(func: &str) -> bool {
             | "rt_seq_contains"
             | "rt_seq_index_of"
             | "rt_sort_obj"
+            | "rt_flat_sort"
     )
 }
 
@@ -755,6 +778,10 @@ impl Keeps {
                             if changes_first(func) {
                                 if made[args[0].0 as usize] == Made::Elsewhere {
                                     g.add(at(args[0]), CHANGED);
+                                    // Items are objects, and get new content.
+                                    if matches!(func, "rt_flat_set" | "rt_flat_sort") {
+                                        g.add(at(args[0]), CHANGED_IN);
+                                    }
                                 }
                                 release(&mut g, args[0]);
                             }
@@ -811,6 +838,18 @@ impl Keeps {
                                 Runtime::Fills => {
                                     refs.iter().for_each(|a| g.add(at(*a), STORED));
                                     give(&mut g, Via::PutIn);
+                                }
+                                Runtime::Moves => {
+                                    let (list, item) = (args[0], args[args.len() - 1]);
+                                    if !is_ref(&item) {
+                                        continue;
+                                    }
+                                    if made[list.0 as usize] == Made::Elsewhere {
+                                        g.add(at(item), KEPT_IN);
+                                    } else {
+                                        g.add(at(item), STORED_IN);
+                                        g.edge(at(list), at(item), Via::CopyOf);
+                                    }
                                 }
                                 Runtime::Puts(n) => {
                                     args[n..].iter().for_each(|a| put(&mut g, args[0], *a))
@@ -946,6 +985,7 @@ pub fn made_here(m: &Module, f: &Func) -> Vec<Made> {
             } if matches!(
                 plain_call(func),
                 "rt_list_new"
+                    | "rt_flat_new"
                     | "rt_list_repeat"
                     | "rt_array_new"
                     | "rt_array_blank"

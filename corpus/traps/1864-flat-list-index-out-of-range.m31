@@ -1,0 +1,8 @@
+type Point {
+    int xpos;
+    int ypos;
+}
+
+FlatList<Point> points = [Point(1, 2)];
+points.pop();
+print(points[0].xpos);

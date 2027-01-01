@@ -227,6 +227,13 @@ impl Lowerer {
             .or_else(|| self.builtin_elem(t, "List$"))
     }
 
+    /// The item type of a `FlatList<T>`, if it is one: a struct. Apart from
+    /// `seq_elem`, because nothing that moves an element as one machine word
+    /// serves it.
+    pub(super) fn flat_elem(&self, t: Ty) -> Option<Ty> {
+        self.builtin_elem(t, "FlatList$")
+    }
+
     pub(super) fn is_list(&self, t: Ty) -> bool {
         self.builtin_elem(t, "List$").is_some()
     }

@@ -1,0 +1,12 @@
+// A variable that refers to an item names that one place.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+FlatList<Point> points = [Point(1, 2), Point(5, 6)];
+Point best = points[0];
+if (points[1].xpos > best.xpos) {
+    best = points[1];
+}
+print(best.xpos);

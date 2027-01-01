@@ -1,0 +1,55 @@
+/* A list in an arena: its buffer is there, and so is what its items hold
+ * when that is written in the same brackets. */
+type Name {
+    str text;
+    int size;
+}
+
+type Item {
+    Name name;
+    int number;
+}
+
+int build(int count) {
+    Arena arena = Arena();
+    FlatList<Item> items = arena.make([Item(Name("a", 1), 1), Item(Name("b", 2), 2)]);
+    for (int step in 0 .. count) {
+        items.push(Item(Name("n" + step.to_str(), step), step));
+    }
+    items[1].name = Name("heap", 7);
+    items[2] = Item(arena.make(Name("arena", 9)), 3);
+    Item out = items.pop();
+    Name name = items[0].name;
+    items.truncate(count / 2);
+    int sum = out.name.size + name.size;
+    for (Item item in items) {
+        sum = sum + item.name.size * item.number;
+    }
+    return sum;
+}
+
+print(build(100));
+
+// A list of the heap may hold what is in an arena, and keeps the arena.
+FlatList<Item> outside() {
+    Arena arena = Arena();
+    Name name = arena.make(Name("kept", 4));
+    FlatList<Item> items = [Item(name, 1)];
+    items.push(Item(name, 2));
+    return items;
+}
+
+FlatList<Item> items = outside();
+print(items[1].name.text);
+items.clear();
+
+// On the stack, the list itself is there and its items are not.
+int on_stack(int count) {
+    FlatList<Item> list = stack([Item(Name("s", 1), 1)]);
+    for (int step in 0 .. count) {
+        list.push(Item(Name("t", step), step));
+    }
+    return list[count].number + list.size();
+}
+
+print(on_stack(20));

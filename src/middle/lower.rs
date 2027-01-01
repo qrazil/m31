@@ -26,6 +26,7 @@ mod builtins;
 mod consts;
 mod decl;
 mod expr;
+mod flat;
 mod hold;
 mod lambda;
 mod loops;
@@ -368,6 +369,8 @@ pub struct Lowerer {
     place: ir::Place,
     /// What `stack(..)` built in this function so far.
     frame: stack::Frame,
+    /// The items of FlatLists this function refers to (flat.rs).
+    items: flat::Items,
     /// Set while an expression is lowered that may run never, or again in
     /// the same block: where it is written.
     lazily: Option<&'static str>,
@@ -721,6 +724,7 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
         IrTy::Ref(match t.name.split_once('$').map(|(head, _)| head) {
             Some("Array") => Rt::Array(id),
             Some("List") => Rt::List(id),
+            Some("FlatList") => Rt::FlatList(id),
             Some("Map") => Rt::Map(id),
             Some("OrderedMap") => Rt::OrderedMap(id),
             Some("Chan") => Rt::Chan(id),
@@ -828,6 +832,7 @@ pub fn lower_checked(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
         // First, while every instruction still has its line.
         crate::middle::stack_calls::settle(&mut m)?;
         crate::middle::stack::check(&mut m)?;
+        crate::middle::flat::check(&mut m)?;
         if let Err(names) = crate::middle::views::settle(&mut m)? {
             boxed.extend(names);
             continue;
@@ -909,9 +914,16 @@ fn value_enums(p: &Program, forced: &BTreeSet<String>) -> HashMap<String, u32> {
     // Monomorphisation planted the type arguments as the declaration's
     // `$t0`/`$t1` fields (src/middle/mono/, `builtin_decl`).
     for t in &p.types {
-        let container = ["Array$", "List$", "Map$", "OrderedMap$", "Chan$"]
-            .iter()
-            .any(|k| t.name.starts_with(k));
+        let container = [
+            "Array$",
+            "List$",
+            "FlatList$",
+            "Map$",
+            "OrderedMap$",
+            "Chan$",
+        ]
+        .iter()
+        .any(|k| t.name.starts_with(k));
         if container {
             for f in &t.fields {
                 if let Some(j) = decl_of(f.ty) {
@@ -1130,6 +1142,7 @@ impl Lowerer {
             arenas: false,
             place: ir::Place::Heap,
             frame: stack::Frame::default(),
+            items: flat::Items::default(),
             lazily: None,
             make_want: None,
             arena_made: std::collections::HashSet::new(),
@@ -1255,6 +1268,7 @@ impl Lowerer {
                 is_chan: t.name.starts_with("Chan$")
                     || t.name.starts_with("Array$")
                     || t.name.starts_with("List$")
+                    || t.name.starts_with("FlatList$")
                     || t.name.starts_with("Map$")
                     || t.name.starts_with("OrderedMap$")
                     || t.name == ir::ARENA,
@@ -1283,6 +1297,10 @@ impl Lowerer {
             self.field_surface
                 .push(t.fields.iter().map(|f| f.ty).collect());
             self.field_params.push(t.fields.clone());
+        }
+
+        for t in &p.types {
+            self.check_flat_item(t)?;
         }
 
         // A FIELD may not take the name of a module its own file imports

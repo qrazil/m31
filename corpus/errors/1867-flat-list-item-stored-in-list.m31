@@ -1,0 +1,9 @@
+// An item may not be put in a collection.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+FlatList<Point> points = [Point(1, 2)];
+List<Point> kept = [];
+kept.push(points[0]);

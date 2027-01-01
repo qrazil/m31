@@ -1,0 +1,14 @@
+// A lambda holds what it names, for as long as the lambda lives.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+interface Count {
+    int next();
+}
+
+FlatList<Point> points = [Point(1, 2)];
+Point here = points[0];
+Count count = () => here.xpos;
+print(count.next());

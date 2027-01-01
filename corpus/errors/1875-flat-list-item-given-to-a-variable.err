@@ -1,0 +1,4 @@
+corpus/errors/1875-flat-list-item-given-to-a-variable.m31:9:14: this is an item inside a FlatList, and `best` is a variable that is given more than one object; remember the index of the item, or assign a copy with `clone(..)`
+  |
+9 | best = points[0];
+  |              ^

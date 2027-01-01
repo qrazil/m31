@@ -537,6 +537,8 @@ typedef struct {
 
 #define RC_HELD_BITS (RC_F_FROZEN | RC_F_HELD)
 
+static inline Obj *flat_item(const Flat *l, int64_t i);
+
 static void held_visit(void *ctx, Obj *c, const TypeInfo *ty) {
     Held **hp = (Held **)ctx;
     if (c == NULL || (c->flags & RC_F_FROZEN) != 0 || ty == &rt_str_type) return;
@@ -566,7 +568,13 @@ int64_t rt_freeze_enter(Obj *o, const TypeInfo *ty) {
     h->objs[0] = (RtTyped){ o, ty };
     for (int64_t i = 0; i < h->len; i++) {
         RtTyped cur = h->objs[i];
-        if (cur.ty->walk != NULL) cur.ty->walk(cur.o, held_visit, &h);
+        if (cur.ty->canon == &rt_flat_type) {
+            /* Its items are objects to whoever changes one. */
+            const Flat *l = (const Flat *)cur.o;
+            for (int64_t k = 0; k < l->len; k++) held_visit(&h, flat_item(l, k), l->elem);
+        } else if (cur.ty->walk != NULL) {
+            cur.ty->walk(cur.o, held_visit, &h);
+        }
     }
     if (h->len == 1) {
         free(h);
@@ -1860,6 +1868,20 @@ static void merge_run(int64_t *d, int64_t *tmp, int64_t lo, int64_t mid,
     for (int64_t x = lo; x < hi; x++) d[x] = tmp[x];
 }
 
+/* Bottom-up, so there is no recursion and no stack depth to worry about on a
+ * large list. */
+static void merge_sort(int64_t *d, int64_t *tmp, int64_t n, SortCmp cmp, const TypeInfo *elem) {
+    for (int64_t width = 1; width < n; width *= 2) {
+        for (int64_t lo = 0; lo < n; lo += 2 * width) {
+            int64_t mid = lo + width;
+            int64_t hi = lo + 2 * width;
+            if (mid >= n) break;
+            if (hi > n) hi = n;
+            merge_run(d, tmp, lo, mid, hi, cmp, elem);
+        }
+    }
+}
+
 static void rt_sort_with(Obj *o, SortCmp cmp) {
     rt_check_mutable(o);
     int64_t n = seq_len(o);
@@ -1876,18 +1898,7 @@ static void rt_sort_with(Obj *o, SortCmp cmp) {
 
     int64_t *tmp = malloc(slot_bytes(0, n, 1));
     if (tmp == NULL) rt_trap("out of memory");
-
-    /* Bottom-up, so there is no recursion and no stack depth to worry about
-     * on a large list. */
-    for (int64_t width = 1; width < n; width *= 2) {
-        for (int64_t lo = 0; lo < n; lo += 2 * width) {
-            int64_t mid = lo + width;
-            int64_t hi = lo + 2 * width;
-            if (mid >= n) break;
-            if (hi > n) hi = n;
-            merge_run(d, tmp, lo, mid, hi, cmp, seq_elem(o));
-        }
-    }
+    merge_sort(d, tmp, n, cmp, seq_elem(o));
     free(tmp);
     rc_guard_drop(o, RC_F_SORTING, guard);
 }
@@ -1944,6 +1955,282 @@ static int64_t rt_cmp_obj(int64_t a, int64_t b, const TypeInfo *elem) {
 
 void rt_sort_obj(Obj *o) {
     rt_sort_with(o, rt_cmp_obj);
+}
+
+/* ---- FlatList ------------------------------------------------------------
+ *
+ * rt.h, struct Flat. What an item holds is released, walked and copied by the
+ * functions of the item's own type, called with the address of the item. The
+ * item itself is never reported to a walk: it has no count to compare. */
+
+static inline Obj *flat_item(const Flat *l, int64_t i) {
+    return (Obj *)(void *)(l->items + (size_t)i * l->step);
+}
+
+/* The bytes of a buffer for `cap` items. */
+static size_t flat_bytes(const Flat *l, int64_t cap) {
+    if (cap == 0) return 0;
+    size_t bytes;
+    if (__builtin_mul_overflow((size_t)cap, l->step, &bytes) ||
+        __builtin_add_overflow(bytes, RT_FLAT_HEAD, &bytes) || bytes / 8 >= RC_STACK_LIVE) {
+        rt_trap("a FlatList cannot hold more than 16 GB of items");
+    }
+    return bytes;
+}
+
+/* The start of the buffer that `items` is in, as it was allocated. */
+static inline char *flat_head(char *items) {
+    return items == NULL ? NULL : items - RT_FLAT_HEAD;
+}
+
+/* Nobody may use these items again; a -DRC_DEBUG build finds who does. */
+static void flat_gone(char *items, int64_t from, int64_t to, size_t step) {
+#ifdef RC_DEBUG
+    for (int64_t i = from; i < to; i++) rt_stack_dead((Obj *)(void *)(items + (size_t)i * step), step);
+#else
+    (void)items, (void)from, (void)to, (void)step;
+#endif
+}
+
+static void flat_drop_items(char *items, int64_t n, size_t step, const TypeInfo *elem) {
+    if (elem->drop == NULL) return;
+    for (int64_t i = 0; i < n; i++) elem->drop((Obj *)(void *)(items + (size_t)i * step));
+}
+
+static void flat_drop(Obj *o) {
+    Flat *l = (Flat *)o;
+    flat_drop_items(l->items, l->len, l->step, l->elem);
+    flat_gone(l->items, 0, l->len, l->step);
+    rt_buf_free(flat_head(l->items), flat_bytes(l, l->cap));
+}
+
+static void flat_walk(Obj *o, VisitFn visit, void *ctx) {
+    Flat *l = (Flat *)o;
+    if (l->elem->walk == NULL) return;
+    for (int64_t i = 0; i < l->len; i++) l->elem->walk(flat_item(l, i), visit, ctx);
+}
+
+/* For a list in an arena, newest item first like the objects around it. */
+static void flat_destroy(Obj *o) {
+    Flat *l = (Flat *)o;
+    if (l->elem->destroy == NULL) return;
+    for (int64_t i = l->len; i > 0; i--) l->elem->destroy(flat_item(l, i - 1));
+}
+
+const TypeInfo rt_flat_type = { flat_drop, flat_walk, NULL, NULL, NULL, NULL, NULL,
+                                &rt_flat_type, 0, 9, "FlatList", NULL, 0, false, 0, NULL };
+const TypeInfo rt_flat_ord_type = { flat_drop, flat_walk, NULL, NULL, NULL, NULL, NULL,
+                                    &rt_flat_type, 0, 9, "FlatList", NULL, 0, true, 0, flat_destroy };
+const RtVt rt_flat_vt = { &rt_flat_type };
+const RtVt rt_flat_ord_vt = { &rt_flat_ord_type };
+
+Obj *rt_flat_new(const TypeInfo *elem, size_t size) {
+    return rt_flat_new_in(RT_HEAP, elem, size);
+}
+
+Obj *rt_flat_new_in(RtPlace at, const TypeInfo *elem, size_t size) {
+    Flat *l = (Flat *)alloc_in(at, sizeof(Flat), elem->destroy != NULL ? &rt_flat_ord_type : &rt_flat_type);
+    l->elem = elem;
+    l->len = 0;
+    l->cap = 0;
+    l->items = NULL;
+    l->size = size;
+    l->step = RT_FLAT_STEP(size);
+    l->used = 0;
+    l->by = NULL;
+    return (Obj *)l;
+}
+
+/* A buffer for `cap` items, which has the items there are. With
+ * RT_FLAT_MOVES it is always another one, and the old items are gone. */
+static void flat_resize(Flat *l, int64_t cap) {
+    size_t old = flat_bytes(l, l->cap), size = flat_bytes(l, cap);
+    size_t used = l->items == NULL ? 0 : flat_bytes(l, l->len);
+    char *p;
+#if RT_FLAT_MOVES
+    p = buf_new(&l->hdr, size);
+    if (used > 0) memcpy(p, flat_head(l->items), used);
+    flat_gone(l->items, 0, l->len, l->step);
+    if (l->items != NULL) buf_free(&l->hdr, flat_head(l->items), old);
+#else
+    (void)used;
+    p = buf_grow(&l->hdr, flat_head(l->items), old, size);
+#endif
+    *(Obj **)(void *)p = &l->hdr;
+    l->items = p + RT_FLAT_HEAD;
+    l->cap = cap;
+}
+
+void rt_flat_grow(Obj *o) {
+    Flat *l = (Flat *)o;
+    flat_resize(l, l->len < l->cap ? l->cap : l->cap == 0 ? 8 : l->cap * 2);
+}
+
+_Noreturn void rt_flat_used_trap(const Obj *o) {
+    const Str *by = ((const Flat *)o)->by;
+    char msg[400];
+    snprintf(msg, sizeof msg, "the list changes size while %.*s refers to it", (int)by->len, by->data);
+    rt_trap(msg);
+}
+
+/* Before every change of the size. */
+static Flat *flat_resizable(Obj *o) {
+    rt_check_mutable(o);
+    if (((Flat *)o)->used != 0) rt_flat_used_trap(o);
+    return (Flat *)o;
+}
+
+void rt_flat_reserve(Obj *o, int64_t n) {
+    Flat *l = flat_resizable(o);
+    if (n < 0) rt_trap("reserve: a length cannot be negative");
+    if (n > l->cap) flat_resize(l, n);
+}
+
+static void flat_hold_visit(void *list, Obj *c, const TypeInfo *ty) {
+    rt_arena_hold(list, ((Flat *)list)->elem->destroy != NULL ? &rt_flat_ord_type : &rt_flat_type, c, ty);
+}
+
+static void flat_unhold_visit(void *list, Obj *c, const TypeInfo *ty) {
+    (void)ty;
+    rt_arena_unhold(list, c);
+}
+
+void rt_flat_held(Obj *o, Obj *item) {
+    const TypeInfo *elem = ((Flat *)o)->elem;
+    if (rt_arena_watches(o) && elem->walk != NULL) elem->walk(item, flat_hold_visit, o);
+}
+
+/* What `item` holds is about to leave the list. */
+static void flat_unheld(Obj *o, Obj *item) {
+    const TypeInfo *elem = ((Flat *)o)->elem;
+    if ((o->flags & RC_F_ARENA) != 0 && elem->walk != NULL) elem->walk(item, flat_unhold_visit, o);
+}
+
+void rt_flat_set(Obj *o, int64_t i, Obj *x) {
+    rt_check_mutable(o);
+    Flat *l = (Flat *)o;
+    Obj *at = rt_flat_at(o, i, l->size);
+    /* By itself, in a `const` block that names it. */
+    rt_check_mutable(at);
+    flat_unheld(o, at);
+    /* The old content goes where the new one was, and is released from there:
+     * a destructor may reach this list. */
+    char *a = (char *)(at + 1), *b = (char *)(x + 1);
+    for (size_t left = l->size - sizeof(Obj), n; left > 0; left -= n, a += n, b += n) {
+        char part[64];
+        n = left < sizeof part ? left : sizeof part;
+        memcpy(part, a, n);
+        memcpy(a, b, n);
+        memcpy(b, part, n);
+    }
+    rt_flat_held(o, at);
+    rt_stack_drop(x, l->elem);
+}
+
+Obj *rt_flat_pop(Obj *o) {
+    Flat *l = flat_resizable(o);
+    if (l->len == 0) rt_trap("pop from an empty list");
+    Obj *at = flat_item(l, l->len - 1);
+    Obj *out = rt_alloc(l->step, l->elem);
+    flat_unheld(o, at);
+    memcpy(out + 1, at + 1, l->step - sizeof(Obj));
+    l->len--;
+    flat_gone(l->items, l->len, l->len + 1, l->step);
+    return out;
+}
+
+/* Detached first, as in rt_list_clear. A list whose items hold nothing keeps
+ * its buffer. */
+void rt_flat_clear(Obj *o) {
+    Flat *l = flat_resizable(o);
+    int64_t n = l->len;
+    if (l->elem->drop == NULL || n == 0) {
+        flat_gone(l->items, 0, n, l->step);
+        l->len = 0;
+        return;
+    }
+    for (int64_t i = 0; i < n; i++) flat_unheld(o, flat_item(l, i));
+    char *items = l->items;
+    size_t step = l->step, bytes = flat_bytes(l, l->cap);
+    const TypeInfo *elem = l->elem;
+    bool heap = (o->flags & RC_F_ARENA) == 0;
+    buf_detach(o, bytes);
+    l->items = NULL;
+    l->len = 0;
+    l->cap = 0;
+    flat_drop_items(items, n, step, elem);
+    flat_gone(items, 0, n, step);
+    if (heap) rt_buf_free(flat_head(items), bytes);
+}
+
+/* Keep the first `n`. What goes is moved away before it is released: a
+ * destructor may push to this list. */
+void rt_flat_truncate(Obj *o, int64_t n) {
+    Flat *l = flat_resizable(o);
+    if (n < 0) rt_trap("truncate: a length cannot be negative");
+    if (n >= l->len) return;
+    int64_t gone = l->len - n;
+    const TypeInfo *elem = l->elem;
+    if (elem->drop == NULL) {
+        flat_gone(l->items, n, l->len, l->step);
+        l->len = n;
+        return;
+    }
+    size_t step = l->step;
+    char *tail = malloc(RT_FLAT_HEAD + (size_t)gone * step);
+    if (tail == NULL) rt_trap("out of memory");
+    *(Obj **)(void *)tail = o;
+    tail += RT_FLAT_HEAD;
+    for (int64_t i = 0; i < gone; i++) {
+        Obj *from = flat_item(l, n + i), *to = (Obj *)(void *)(tail + (size_t)i * step);
+        flat_unheld(o, from);
+        memcpy(to, from, step);
+        *to = rt_flat_hdr((size_t)i * step, elem);
+    }
+    flat_gone(l->items, n, l->len, step);
+    l->len = n;
+    flat_drop_items(tail, gone, step, elem);
+    free(flat_head(tail));
+}
+
+/* By the items' own `cmp`, and stable like every sort: the addresses are
+ * sorted, then the contents follow. A reference into the list goes on meaning
+ * its place, whatever is there now. */
+void rt_flat_sort(Obj *o) {
+    rt_check_mutable(o);
+    Flat *l = (Flat *)o;
+    int64_t n = l->len;
+    if (n < 2) return;
+    for (int64_t i = 0; i < n; i++) rt_check_mutable(flat_item(l, i));
+    size_t bytes = flat_bytes(l, n);
+    int64_t *at = malloc(slot_bytes(0, n, 2));
+    char *old = malloc(bytes);
+    if (at == NULL || old == NULL) rt_trap("out of memory");
+    for (int64_t i = 0; i < n; i++) at[i] = (int64_t)(intptr_t)flat_item(l, i);
+    bool guard = rc_guard_take(o, RC_F_SORTING);
+    merge_sort(at, at + n, n, rt_cmp_obj, l->elem);
+    rc_guard_drop(o, RC_F_SORTING, guard);
+    memcpy(old, l->items, bytes - RT_FLAT_HEAD);
+    for (int64_t i = 0; i < n; i++) {
+        const char *from = old + ((char *)(intptr_t)at[i] - l->items);
+        memcpy(flat_item(l, i) + 1, from + sizeof(Obj), l->step - sizeof(Obj));
+    }
+    free(old);
+    free(at);
+}
+
+/* The copy of `old`'s items into `n`, which is empty (copy_fill). The type's
+ * own CopyFn fills the references of an item. */
+static void flat_copy_items(Flat *n, const Flat *old, void *ctx) {
+    if (old->len == 0) return;
+    flat_resize(n, old->len);
+    memcpy(n->items, old->items, (size_t)old->len * old->step);
+    for (int64_t i = 0; i < old->len; i++) {
+        Obj *item = flat_item(n, i);
+        *item = rt_flat_hdr((size_t)i * n->step, n->elem);
+        if (n->elem->walk != NULL) n->elem->copy(flat_item(old, i), ctx, item);
+        n->len = i + 1;
+    }
 }
 
 /* Membership, following exactly the rule `==` follows so the two cannot
@@ -3926,6 +4213,8 @@ Obj *rt_copy_alloc(void *ctx, Obj *o, size_t size, const TypeInfo *ty) {
     return alloc_in(copy_place(ctx, o, ty), size, ty);
 }
 
+static void refuse_resource(const TypeInfo *ty);
+
 /* The first step. An array's and a list's slots are zero until the second,
  * and a map is empty: nothing of the program runs in between. */
 static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty) {
@@ -3943,6 +4232,13 @@ static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty) {
     } else if (ty->canon == &rt_map_type || ty->canon == &rt_insmap_type) {
         const Map *src = (const Map *)o;
         n = map_new(copy_place(m, o, ty), ty->canon, src->key, src->key_ty, src->val_ty);
+    } else if (ty->canon == &rt_flat_type) {
+        const Flat *l = (const Flat *)o;
+        if (l->elem->resource != NULL) {
+            if (m->clone) refuse_clone(l->elem);
+            refuse_resource(l->elem);
+        }
+        n = rt_flat_new_in(copy_place(m, o, ty), l->elem, l->size);
     } else if (ty->copy != NULL) {
         n = ty->copy(o, m, NULL);
     } else {
@@ -3951,8 +4247,6 @@ static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty) {
     copymap_add(m, o, n, ty);
     return n;
 }
-
-static void refuse_resource(const TypeInfo *ty);
 
 /* A child's copy, or the child, with a reference for the field or slot that
  * will hold it. */
@@ -4024,6 +4318,9 @@ static void copy_fill(CopyMap *m, Copied c) {
             copy_slots(m, n, ty, l->data, src->data, src->len, src->elem);
             l->len = src->len;
         }
+    } else if (ty->canon == &rt_flat_type) {
+        flat_copy_items((Flat *)n, (const Flat *)c.old, m);
+        return;
     } else if (ty->canon == &rt_map_type || ty->canon == &rt_insmap_type) {
         const Map *src = (const Map *)c.old;
         Map *t = (Map *)n;
@@ -4078,12 +4375,14 @@ static void copymap_free(CopyMap *m) {
 Obj *rt_clone_in(RtPlace at, Obj *o, const TypeInfo *ty) {
     if (o == NULL) return NULL;
     CopyMap m = { .clone = true, .arena = at.arena };
+    /* An item is where its list is. */
+    const Obj *in = rt_flat_is_item(o) ? rt_flat_holder(o) : o;
     if (at.arena != NULL) {
         /* What is behind an interface knows its group better than the
          * interface does. */
         m.group = ty->group != 0 ? ty->group : at.group;
-    } else if (ty->group != 0 && (o->flags & RC_F_ARENA) != 0) {
-        RtArena *a = rt_arena_of(o);
+    } else if (ty->group != 0 && (in->flags & RC_F_ARENA) != 0) {
+        RtArena *a = rt_arena_of(in);
         m.group = ty->group;
         m.arena = rt_arena_new(a->handle->rc & RC_ARENA_GROUP, a->ty);
         m.own_arena = true;
@@ -4126,12 +4425,20 @@ static void refuse_resource(const TypeInfo *ty) {
     rt_trap(msg);
 }
 
+/* For good; the items of a FlatList say so themselves. */
+static void freeze(Obj *o, const TypeInfo *ty) {
+    o->flags |= RC_F_FROZEN;
+    if (ty->canon != &rt_flat_type) return;
+    const Flat *l = (const Flat *)o;
+    for (int64_t i = 0; i < l->len; i++) flat_item(l, i)->flags |= RC_F_FROZEN;
+}
+
 /* A frozen copy of `o`, whose reference is the caller's. */
 static Obj *snapshot_copy(CopyMap *m, Obj *o, const TypeInfo *ty) {
     Obj *snap = copy_graph(m, o, ty);
     for (int64_t i = 0; i < m->len; i++) {
         refuse_resource(m->made[i].ty);
-        m->made[i].copy->flags |= RC_F_FROZEN;
+        freeze(m->made[i].copy, m->made[i].ty);
     }
     copymap_free(m);
     rc_dec(o, ty);
@@ -4153,6 +4460,13 @@ Obj *rt_snapshot(Obj *o, const TypeInfo *ty) {
         bool private = reach_private(&r, o, ty);
         for (int64_t i = 0; i < r.len; i++) {
             refuse_resource(r.seen[i].ty);
+            if (r.seen[i].ty->canon == &rt_flat_type) {
+                const Flat *l = (const Flat *)r.seen[i].o;
+                refuse_resource(l->elem);
+                for (int64_t k = 0; k < l->len; k++) {
+                    if ((flat_item(l, k)->flags & RC_F_HELD) != 0) private = false;
+                }
+            }
             /* Something a `const` block froze: copy, see above. It is
              * reachable from the block's own name, so the counts would
              * nearly always say "shared" anyway; this makes it always. */
@@ -4162,7 +4476,7 @@ Obj *rt_snapshot(Obj *o, const TypeInfo *ty) {
             if ((r.seen[i].o->flags & RC_F_ARENA) != 0) private = false;
         }
         if (private) {
-            for (int64_t i = 0; i < r.len; i++) r.seen[i].o->flags |= RC_F_FROZEN;
+            for (int64_t i = 0; i < r.len; i++) freeze(r.seen[i].o, r.seen[i].ty);
         }
         reach_free(&r);
         if (private) return o;

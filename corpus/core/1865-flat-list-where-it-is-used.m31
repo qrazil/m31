@@ -1,0 +1,120 @@
+/* A FlatList in the places a list can stand: fields and defaults, other
+ * collections, generic functions, constants of a function, another thread. And
+ * an item in the places an object can: as an interface value, as the receiver
+ * and the argument of a method, and given to a lambda. */
+interface Shape {
+    int area();
+}
+
+type Square {
+    int side;
+}
+
+int Square.area() {
+    return side * side;
+}
+
+bool Square.eq(Square other) {
+    return side == other.side;
+}
+
+str Square.to_str() {
+    return "square " + side.to_str();
+}
+
+void Square.grow(Square other) {
+    side = side + other.side;
+}
+
+type Board {
+    str name;
+    FlatList<Square> squares = [];
+}
+
+T biggest<T>(FlatList<T> items) {
+    int best = 0;
+    for (int place in 1 .. items.size()) {
+        if (items[place].area() > items[best].area()) {
+            best = place;
+        }
+    }
+    return clone(items[best]);
+}
+
+int measure(Shape shape) {
+    return shape.area();
+}
+
+interface Visit {
+    void call(Square square);
+}
+
+void each(FlatList<Square> squares, Visit visit) {
+    for (Square square in squares) {
+        visit.call(square);
+    }
+}
+
+FlatList<Square> row(int count) {
+    FlatList<Square> out = [];
+    out.reserve(count);
+    for (int side in 1 .. count + 1) {
+        out.push(Square(side));
+    }
+    return out;
+}
+
+Option<Square> find(FlatList<Square> squares, int side) {
+    for (Square square in squares) {
+        if (square.side == side) {
+            return Option<Square>.Some(clone(square));
+        }
+    }
+    return Option<Square>.None;
+}
+
+int frozen() {
+    const FlatList<Square> fixed = row(4);
+    int sum = 0;
+    for (Square square in fixed) {
+        sum = sum + square.side;
+    }
+    return sum + fixed[1].side;
+}
+
+int first_side(const FlatList<Square> squares) {
+    return squares[0].side;
+}
+
+void worker(Chan<FlatList<Square>> incoming, Chan<int> answer) {
+    FlatList<Square> got = recv(incoming);
+    got.push(Square(100));
+    send(answer, got.size() + got[0].side);
+}
+
+Board board = Board("b");
+board.squares.push(Square(3));
+board.squares.push(Square(board.squares.size() + board.squares[0].side));
+board.squares[0].grow(board.squares[1]);
+print(board.squares[0]);
+print(measure(board.squares[0]));
+Shape shape = board.squares[1];
+print(shape.area());
+print(board.squares[0] == board.squares[1]);
+FlatList<Square> seven = row(7);
+print(biggest(seven).side);
+each(row(2), (Square square) => print(square.side));
+print(find(row(5), 4).or(Square(0)).side);
+print(frozen());
+print(first_side(board.squares));
+List<FlatList<Square>> rows = [row(1), row(2), []];
+rows[2].push(clone(rows[1].pop()));
+print(rows[1].size() * 10 + rows[2][0].side);
+Map<str, FlatList<Square>> named = {"a": row(3)};
+print(named.size());
+Chan<FlatList<Square>> outgoing = Chan<FlatList<Square>>(1);
+Chan<int> answer = Chan<int>(1);
+spawn worker(outgoing, answer);
+FlatList<Square> sent = row(5);
+send(outgoing, sent);
+print(recv(answer));

@@ -340,6 +340,9 @@ impl Lowerer {
             if let Some(elem) = self.seq_elem(o.ty) {
                 return self.lower_seq_method(o, elem, m, args, span);
             }
+            if let Some(item) = self.flat_elem(o.ty) {
+                return self.lower_flat_method(o, item, m, args, span);
+            }
             if let Some((k, v)) = self.map_kv(o.ty) {
                 return self.lower_map_method(o, k, v, m, args, span);
             }
@@ -804,7 +807,22 @@ impl Lowerer {
             if args.pos.len() != 1 || !args.named.is_empty() {
                 return Err(Diag::new(span, "`clone` takes one argument"));
             }
+            let by_fields = std::mem::take(&mut self.items.by_fields);
             let v = self.lower_expr(&args.pos[0])?;
+            if by_fields && self.arenas {
+                let tid = self.irty(v.ty).type_id();
+                if tid.is_some_and(|t| self.may_link(t)) {
+                    return Err(Diag::new(
+                        span,
+                        format!(
+                            "a copy of {} cannot be built in a FlatList in a program with \
+                             arenas: in an arena, `clone` copies what the object is linked to \
+                             as well",
+                            self.a_ty(v.ty)
+                        ),
+                    ));
+                }
+            }
             // `a.make(clone(x))`: the copy of anything can go there.
             let builtin = self.seq_elem(v.ty).is_some()
                 || self.map_kv(v.ty).is_some()
@@ -822,6 +840,9 @@ impl Lowerer {
                         ),
                     ));
                 }
+            }
+            if self.flat_elem(v.ty).is_some() {
+                return self.clone_flat(&v, args.pos[0].span());
             }
             if builtin && self.place != Place::Heap {
                 return Ok(self.rt_value("rt_clone", vec![v.val()], v.ty));
@@ -914,7 +935,8 @@ impl Lowerer {
             // what it is linked to inside its loop group along, into a new
             // arena. What is not is copied as below, so its loops have been
             // reported where the original was built.
-            if self.arenas && self.place != Place::Stack && !self.typedefs[tid as usize].is_value {
+            let whole = self.arenas && !by_fields && self.place != Place::Stack;
+            if whole && !self.typedefs[tid as usize].is_value {
                 return Ok(self.rt_value("rt_clone", vec![v.val()], v.ty));
             }
             self.loop_built(tid, span);

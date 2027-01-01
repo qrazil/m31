@@ -1,0 +1,105 @@
+/* What an item holds is counted like anywhere else: text, lists, interface
+ * values and objects with a destructor. */
+interface Shape {
+    int area();
+}
+
+type Square {
+    int side;
+}
+
+int Square.area() {
+    return side * side;
+}
+
+type Trace {
+    str name;
+}
+
+void Trace.drop() {
+    print("drop " + name);
+}
+
+type Item {
+    str name;
+    List<int> numbers;
+    Shape shape;
+    Option<Trace> trace;
+}
+
+Item build(str name, int side) {
+    return Item(name + "!", [side], Square(side), Option<Trace>.Some(Trace(name)));
+}
+
+void main_part() {
+    FlatList<Item> items = [build("one", 1), build("two", 2)];
+    items.push(build("three", 3));
+    for (int step in 0 .. 5) {
+        items.push(Item("step " + step.to_str(), [step, step], Square(step), Option<Trace>.None));
+    }
+    items[0].numbers.push(5);
+    List<int> numbers = items[0].numbers;
+    print(items[0].name + " " + numbers.size().to_str() + " " + items[1].shape.area().to_str());
+    print("replace");
+    items[1] = build("new", 9);
+    print("pop");
+    while (items.size() > 3) {
+        items.pop();
+    }
+    Item out = items.pop();
+    print("took " + out.name + " " + out.shape.area().to_str());
+    items[0].name = "changed";
+    print("clear");
+    FlatList<Item> both = clone(items);
+    items.clear();
+    print("cleared, " + both[0].name + " " + numbers[1].to_str());
+}
+
+main_part();
+
+/* A destructor of the items themselves: on truncate and clear in the order
+ * of the list, and on pop only when the object that was taken out goes. */
+type Handle {
+    int number;
+}
+
+void Handle.drop() {
+    print("close " + number.to_str());
+}
+
+void handles() {
+    FlatList<Handle> list = [];
+    for (int step in 0 .. 6) {
+        list.push(Handle(step));
+    }
+    if (list.size() == 6) {
+        Handle taken = list.pop();
+        print("taken " + taken.number.to_str());
+    }
+    list.truncate(3);
+    print("set");
+    list[1] = Handle(10);
+    print("end");
+}
+
+handles();
+
+// An item may hold a list of its own.
+type Node {
+    int value;
+    FlatList<Node> below;
+}
+
+int Node.sum() {
+    int out = value;
+    for (Node next in below) {
+        out = out + next.sum();
+    }
+    return out;
+}
+
+Node tree = Node(1, [Node(2, [Node(3, [])]), Node(4, [])]);
+tree.below[0].below.push(Node(10, []));
+Node deep = tree.below[0].below[0];
+deep.value = 30;
+print(tree.sum());

@@ -265,6 +265,11 @@ pub(super) fn emit_inst(
                         a.push(type_info(types, kv[0].1));
                         a.push(type_info(types, kv[1].1));
                     }
+                    ("rt_flat_new", IrTy::Ref(Rt::FlatList(l))) => {
+                        let item = types[l as usize].fields[0].1;
+                        a.push(type_info(types, item));
+                        a.push(item_size(item));
+                    }
                     ("rt_arena_new", t) => {
                         a.push(group(types, t).to_string());
                         a.push(type_info(types, t));
@@ -288,6 +293,13 @@ pub(super) fn emit_inst(
                         a.insert(0, format!("(RtPlace){{ {r}, 0 }}"));
                     }
                 }
+            }
+            // Inline, with the size of an item as a constant.
+            if matches!(func.as_str(), "rt_flat_at" | "rt_flat_push") {
+                let IrTy::Ref(Rt::FlatList(l)) = f.ty_of(args[0]) else {
+                    unreachable!("{func} of no FlatList")
+                };
+                a.push(item_size(types[l as usize].fields[0].1));
             }
             match dst {
                 // The same object under a second name.
@@ -626,6 +638,14 @@ fn alloc(o: &mut String, types: &[TypeDef], dst: Value, tid: u32, ti: &str, plac
         }
     }
     .unwrap();
+}
+
+/// The bytes of one item of a FlatList.
+fn item_size(item: IrTy) -> String {
+    let Some(tid) = item.type_id() else {
+        unreachable!("an item of a FlatList is a struct")
+    };
+    format!("sizeof(T{tid})")
 }
 
 /// The loop group of what a value of type `t` refers to.

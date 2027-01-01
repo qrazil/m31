@@ -1,0 +1,60 @@
+/* A reference to an item keeps its list, also when the last name of the list
+ * goes away or gets another list. */
+type Point {
+    int xpos;
+    int ypos;
+}
+
+type Board {
+    FlatList<Point> points;
+}
+
+void Board.reset() {
+    points = make(1);
+}
+
+FlatList<Point> make(int count) {
+    FlatList<Point> out = [];
+    for (int step in 0 .. count) {
+        out.push(Point(step, 1));
+    }
+    return out;
+}
+
+int look(Board board) {
+    Point here = board.points[5];
+    board.reset();
+    return here.xpos;
+}
+
+int both(Point here, int size) {
+    return here.xpos * 100 + size;
+}
+
+int replace(Board board) {
+    board.reset();
+    return board.points.size();
+}
+
+Board board = Board(make(10));
+print(look(board));
+print(board.points.size());
+Point here = make(4)[3];
+print(here.xpos);
+FlatList<Point> points = make(3);
+Point last = points[2];
+points = make(1);
+print(last.xpos.to_str() + " " + points.size().to_str());
+board.points = make(8);
+print(both(board.points[7], replace(board)));
+Point same = here;
+same.ypos = 5;
+print(here.ypos);
+// The list may change again once the reference is not used any more.
+for (int step in 0 .. 3) {
+    Point now = points[step];
+    points.push(Point(now.xpos + 10, 0));
+}
+for (Point now in points) {
+    print(now.xpos);
+}

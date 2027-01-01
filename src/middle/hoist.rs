@@ -84,6 +84,9 @@ pub const SAFE_CALLS: &[&str] = &[
     "rt_bytes_get_at",
     "rt_bytes_set_at",
     "rt_len",
+    // The address of an item, which nothing here reads once for a loop.
+    "rt_flat_at",
+    "rt_flat_len",
     "rt_str_byte_at",
     "rt_str_data_addr",
     "rt_str_byte_at_ptr",

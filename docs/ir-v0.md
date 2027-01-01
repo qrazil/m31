@@ -199,6 +199,15 @@ interface gets one more dispatch slot. The end is written with `r`; where the
 function may have had nothing to build, as for an `Option`, it is
 `rt_stack_drop(r)`, which looks whether anything is there.
 
+`i = rt_flat_at(list, n)` is the address of item `n` inside a `FlatList`. No
+`rc_inc` or `rc_dec` names such a value; where the list could go away the list
+itself is retained (src/middle/lower/flat.rs). A new item is built `on stack`,
+or in a room, and `rt_flat_push(list, v)` or `rt_flat_set(list, n, v)` moves
+what it holds into the list, so it has no end of its own. Before the loop passes
+src/middle/flat.rs checks that no such value is kept, and puts
+`m = rt_flat_use(i, "who")` and `rt_flat_done(i, m)` around each instruction
+that may change the size of a list of that type while `i` is in use.
+
 ## 4. Two forms of the IR
 
 The IR is valid in two states, and the distinction matters:

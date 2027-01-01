@@ -329,6 +329,7 @@ pub(super) fn emit_func(
         let place = match f.ty_of(*v) {
             IrTy::Ref(Rt::User(t)) => format!("T{t}"),
             IrTy::Ref(Rt::List(_)) => "Lst".to_string(),
+            IrTy::Ref(Rt::FlatList(_)) => "Flat".to_string(),
             IrTy::Ref(Rt::Map(_) | Rt::OrderedMap(_)) => "Map".to_string(),
             IrTy::Ref(Rt::Bytes) => "Bytes".to_string(),
             // An `Arr` with its elements.

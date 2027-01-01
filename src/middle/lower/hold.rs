@@ -74,6 +74,10 @@ impl Lowerer {
             return v;
         }
         let val = v.val();
+        if self.is_item(val) {
+            self.hold_list(e, val);
+            return v;
+        }
         self.push(Inst::RcInc { val });
         self.stmt_temps.push(val);
         Val::new(val, v.ty, true)
@@ -111,7 +115,7 @@ impl Lowerer {
 
     /// Whether the value `e` evaluates to is kept alive by something that
     /// outlives the operation it is an operand of, whatever else runs.
-    fn stable(&self, e: &Expr) -> bool {
+    pub(super) fn stable(&self, e: &Expr) -> bool {
         match e {
             Expr::Str(..) | Expr::This(_) => true,
             // A local or parameter is held by a frame; a constant is
@@ -238,7 +242,8 @@ impl Lowerer {
             // A field of a user struct, declared on the type or promoted
             // from an embedded one.
             Some(f) => {
-                if self.seq_elem(ty).is_some() || self.map_kv(ty).is_some() {
+                let flat = self.flat_elem(ty).is_some();
+                if flat || self.seq_elem(ty).is_some() || self.map_kv(ty).is_some() {
                     return false;
                 }
                 let Some(tid) = self.tdef_of(ty) else {
@@ -250,7 +255,7 @@ impl Lowerer {
             // An element of a List or an Array, which the runtime refuses to
             // change while it is frozen. A `bytes` element is an int, and
             // nothing else can be indexed.
-            None => self.seq_elem(ty).is_some(),
+            None => self.seq_elem(ty).or(self.flat_elem(ty)).is_some(),
         }
     }
 
@@ -429,6 +434,9 @@ impl Lowerer {
         if self.is_list(t) {
             return m == "clear";
         }
+        if self.flat_elem(t).is_some() {
+            return matches!(m, "clear" | "truncate");
+        }
         self.map_kv(t).is_some() && matches!(m, "clear" | "remove" | "set")
     }
 
@@ -476,7 +484,7 @@ impl Lowerer {
                 if self.underlying(t) == Ty::Bytes {
                     return Some(Ty::Int);
                 }
-                self.seq_elem(t)
+                self.seq_elem(t).or(self.flat_elem(t))
             }
             Expr::Un(_, x, _) => self.static_ty(x, scoped),
             Expr::MethodCall(o, m, args, _) if m == "size" && args.pos.is_empty() => {

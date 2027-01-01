@@ -1,0 +1,4 @@
+corpus/errors/1877-flat-list-destructor-keeps-item.m31:11:1: `Handle.drop` may keep the object it is called for, and a FlatList in this program holds such objects itself: a reference to one cannot be kept
+   |
+11 | void Handle.drop() {
+   | ^

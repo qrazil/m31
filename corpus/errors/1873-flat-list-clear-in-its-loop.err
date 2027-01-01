@@ -1,0 +1,4 @@
+corpus/errors/1873-flat-list-clear-in-its-loop.m31:13:15: this changes the size of the list that `here` (line 12) is an item of, and it is used after this; use a copy, `clone(..)`, or do this when it is not used any more
+   |
+13 |         points.clear();
+   |               ^
