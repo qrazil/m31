@@ -1,0 +1,4 @@
+corpus/errors/1813-slice-changed.m31:3:7: this changes a piece, which is read-only: `slice` copies nothing and refers to what it was cut from; `clone(..)` around the `slice` makes a copy that can be changed
+  |
+3 | sorted.sort();
+  |       ^

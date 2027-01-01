@@ -1296,7 +1296,7 @@ static inline double rt_i2f(int64_t n) {
  * src/middle/hoist.rs moves out of a loop with the other two.
  *
  * `owner` is never itself a piece: a piece of a piece refers to the first
- * source. An empty piece refers to nothing (rt.c, no_items), so it neither
+ * source. An empty piece refers to nothing (rt.c, no_vals), so it neither
  * keeps its source nor stops it from shrinking.
  *
  * The source counts its pieces, and the highest `end` that any of them
@@ -1526,7 +1526,7 @@ RT_SEQ_ACCESSORS(lst, Lst)
 #define RT_SEQ_KNOWN(kind, Seq)                                                  \
     RT_ACCESSOR int64_t rt_##kind##_get_known(Obj *o, int64_t i, unsigned known) { \
         rt_index_ok(known, ((Seq *)o)->len, i);                                  \
-        int64_t *restrict data = ((Seq *)o)->data;                               \
+        int64_t *restrict data = rt_##kind##_slots(o);                           \
         return data[i];                                                          \
     }                                                                            \
     RT_ACCESSOR void rt_##kind##_set_known(Obj *o, int64_t i, int64_t v,         \
@@ -1538,7 +1538,7 @@ RT_SEQ_ACCESSORS(lst, Lst)
     }                                                                            \
     RT_ACCESSOR RtIface rt_##kind##_get2_known(Obj *o, int64_t i, unsigned known) { \
         rt_index_ok(known, ((Seq *)o)->len, i);                                  \
-        return rt_pair_get(((Seq *)o)->data + 2 * i);                            \
+        return rt_pair_get(rt_##kind##_slots(o) + 2 * i);                        \
     }                                                                            \
     RT_ACCESSOR void rt_##kind##_set2_known(Obj *o, int64_t i, RtIface v,        \
                                             unsigned known) {                    \
@@ -1921,7 +1921,7 @@ RT_ACCESSOR void rt_bytes_set_at(Obj *o, int64_t ptr, int64_t len, int64_t i, in
 RT_ACCESSOR int64_t rt_bytes_get_known(Obj *o, int64_t i, unsigned known) {
     Bytes *b = (Bytes *)o;
     rt_index_ok(known, b->len, i);
-    uint8_t *restrict data = b->data;
+    uint8_t *restrict data = rt_bytes_ptr(o);
     return data[i];
 }
 

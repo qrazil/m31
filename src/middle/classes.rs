@@ -212,6 +212,11 @@ impl Classes {
         if let Some(d) = dst.filter(is) {
             match func {
                 "rt_view" | "rt_snapshot" => self.join(at(d), at(args[0])),
+                // A piece has no elements but its source's, and is locked
+                // together with it. The parts of a `split` are in a list.
+                "rt_list_slice" | "rt_bytes_substr" | "rt_bytes_trim" => {
+                    self.join(at(d), at(args[0]))
+                }
                 _ if fresh(func) => {}
                 _ => self.join(at(d), ELSEWHERE),
             }
@@ -259,10 +264,8 @@ pub fn fresh(func: &str) -> bool {
             | "rt_bytes_new"
             | "rt_bytes_fill"
             | "rt_bytes_clone"
-            | "rt_bytes_substr"
             | "rt_bytes_repeat"
             | "rt_bytes_join"
-            | "rt_bytes_trim"
             | "rt_bytes_case"
             | "rt_str_to_bytes"
     )
@@ -270,9 +273,9 @@ pub fn fresh(func: &str) -> bool {
 
 /// The functions of the runtime that only look at or change their first
 /// argument: they do not keep it, and put nothing in but their other
-/// arguments. What an `int` one puts in, src/middle/world.rs has to know
-/// (`gives`). With any other function the object is `ELSEWHERE`, and can be
-/// anything from there on.
+/// arguments. (A piece does keep it, and is in its class.) What an `int` one
+/// puts in, src/middle/world.rs has to know (`gives`). With any other function
+/// the object is `ELSEWHERE`, and can be anything from there on.
 pub const KEEPS_FIRST: &[&str] = &[
     "rt_arena_hold",
     "rt_arena_unhold",
@@ -298,7 +301,6 @@ pub const KEEPS_FIRST: &[&str] = &[
     "rt_bytes_room",
     "rt_bytes_set",
     "rt_bytes_set_at",
-    "rt_bytes_split",
     "rt_bytes_starts_with",
     "rt_bytes_substr",
     "rt_bytes_to_text",
@@ -344,6 +346,7 @@ pub const KEEPS_FIRST: &[&str] = &[
     "rt_list_push",
     "rt_list_remove_at",
     "rt_list_room",
+    "rt_list_slice",
     "rt_map_clear",
     "rt_map_clone",
     "rt_map_get",

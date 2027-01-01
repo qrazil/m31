@@ -3,8 +3,8 @@ import os;
 // Random steps on a List<int>, a List<str> and a bytes with live pieces, each
 // next to a model that copies: a second list with the same steps, in which a
 // piece is two numbers. Every piece must always show what the model says, and
-// nothing the rule allows may trap. The steps are an argument; a million, as
-// CHANGELOG.md reports, takes a few seconds.
+// nothing the rule allows may trap. The steps are an argument; a million take
+// less than a second.
 int steps = 20_000;
 if (os.arguments().size() > 1) {
     steps = os.arguments()[1].parse_int().or(0);
@@ -29,7 +29,9 @@ type Mark {
 void Mark.add(int from, int to) {
     if (from < to) {
         count = count + 1;
-        end = max(end, to);
+        if (to > end) {
+            end = to;
+        }
     }
 }
 
@@ -109,7 +111,10 @@ int lists<T>(int seed, int steps, Maker<T> make) {
             int at = mark.end + random.below(size - mark.end);
             source.remove_at(at);
             model.remove_at(at);
-        } else if (what == 15 && mark.end == 0 && size > 300) {
+        } else if (what == 15 && size > 600) {
+            // From the start again, so that the buffer moves often.
+            parts.clear();
+            mark = Mark(0, 0);
             source.clear();
             model.clear();
         }
@@ -147,7 +152,7 @@ void octets(int seed, int steps) {
             int octet = random.below(256);
             source.push(octet);
             model.push(octet);
-        } else if (what == 5 && cuts.size() > 0 && size < 20_000) {
+        } else if (what == 5 && cuts.size() > 0) {
             // Out of itself: the buffer may move under the piece that is read.
             Cut old = cuts[random.below(cuts.size())];
             source.extend(old.seen);
@@ -185,6 +190,11 @@ void octets(int seed, int steps) {
             source.drop_front(gone);
             List<int> rest = clone(model.slice(gone, size));
             model = rest;
+        } else if (what == 15 && size > 600) {
+            cuts.clear();
+            mark = Mark(0, 0);
+            source.clear();
+            model.clear();
         }
         if (cuts.size() > 0) {
             Cut one = cuts[random.below(cuts.size())];
@@ -197,7 +207,9 @@ void octets(int seed, int steps) {
     }
 }
 
-int ints = lists<int>(1, steps, (int n) => n);
-int strs = lists<str>(2, steps, (int n) => "item " + str(n));
+Maker<int> number = (int n) => n;
+Maker<str> text = (int n) => "item " + str(n);
+int ints = lists(1, steps, number);
+int strs = lists(2, steps, text);
 octets(3, steps);
 print(ints > 0 && strs > 0);

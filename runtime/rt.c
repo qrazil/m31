@@ -1801,7 +1801,8 @@ Obj *rt_seq_slice(Obj *o, int64_t from, int64_t to) {
 /* What an empty piece of a List refers to. Its `data` is not NULL, so that C
  * may add a zero to it. */
 static int64_t no_slots[1];
-static Lst no_items = { RT_STATIC_HDR(RT_TAG_LIST, &rt_lst_val_type), NULL, 0, 0, no_slots, { { 0 }, { 0 } } };
+static Lst no_vals = { RT_STATIC_HDR(RT_TAG_LIST, &rt_lst_val_type), NULL, 0, 0, no_slots, { { 0 }, { 0 } } };
+static Lst no_refs = { RT_STATIC_HDR(RT_TAG_LIST, &rt_lst_ref_type), NULL, 0, 0, no_slots, { { 0 }, { 0 } } };
 
 /* The same of a List, which copies nothing: a piece (rt.h, RtPieces). */
 Obj *rt_list_slice(Obj *o, int64_t from, int64_t to) {
@@ -1819,8 +1820,8 @@ Obj *rt_list_slice_in(RtPlace at, Obj *o, int64_t from, int64_t to) {
     const TypeInfo *ty = elem == NULL     ? &rt_lst_val_type
                          : elem->ordered ? &rt_lst_ord_type
                                          : &rt_lst_ref_type;
-    return piece_make(&p->hdr, from == to ? &no_items.hdr : o, ty,
-                      from == to ? 0 : from * elem_slots(elem), to);
+    if (from == to) return piece_make(&p->hdr, elem == NULL ? &no_vals.hdr : &no_refs.hdr, ty, 0, 0);
+    return piece_make(&p->hdr, o, ty, from * elem_slots(elem), to);
 }
 
 int64_t rt_list_pop(Obj *o) {

@@ -55,7 +55,7 @@ void lists(Log log) {
     flush(log, "overwritten");
     xs.reverse();
     print(all(xs));
-    List<Shape> some = xs.slice(1, 4);
+    List<Shape> some = clone(xs.slice(1, 4));
     List<Shape> copy = clone(xs);
     xs.clear();
     flush(log, "cleared");

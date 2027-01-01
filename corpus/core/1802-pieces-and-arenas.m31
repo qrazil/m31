@@ -13,7 +13,6 @@ bytes outside() {
 }
 
 print(outside().utf8().or("?"));
-
 Arena arena = Arena();
 List<int> cells = arena.make([1, 2, 3, 4, 5]);
 bytes key = arena.make(clone("key=value".to_bytes()));
@@ -23,10 +22,31 @@ for (int i in 0 .. 100) {
 }
 print(row.key.utf8().or("?"));
 print(row.cells[2] + row.cells.size());
-
 // The source is on the heap, and the arena holds it until it ends.
 List<int> heap = [7, 8, 9];
 List<int> part = arena.make(heap.slice(0, 2));
 heap.push(10);
 heap.pop();
 print(part[1]);
+
+// A circle through a piece ends with its arena, and a list on the stack may
+// have pieces that end before it.
+type Node {
+    List<Node> next;
+    List<Node> some;
+}
+
+Arena circle = Arena();
+Node node = circle.make(Node([], []));
+node.next.push(node);
+node.some = circle.make(node.next.slice(0, 1));
+print(node.some[0].next.size());
+
+int framed() {
+    List<int> numbers = stack([1, 2, 3]);
+    List<int> last = numbers.slice(1, 3);
+    numbers.push(4);
+    return last[0] + last.size();
+}
+
+print(framed());

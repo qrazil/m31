@@ -99,12 +99,13 @@ fn pieces(f: &Func) -> HashMap<Value, &'static str> {
     }
     // A loop hands a parameter back to itself, which says nothing.
     loop {
-        let found = given.iter().find_map(|(p, all)| {
+        let mut open = given.iter().filter(|(p, _)| !out.contains_key(p));
+        let found = open.find_map(|(p, all)| {
             let mut made = None;
             for a in all.iter().filter(|a| *a != p) {
                 made = Some(*out.get(a)?);
             }
-            Some((*p, made?)).filter(|_| !out.contains_key(p))
+            Some((*p, made?))
         });
         let Some((p, made)) = found else {
             return out;
