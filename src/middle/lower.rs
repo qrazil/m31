@@ -247,7 +247,7 @@ pub struct Lowerer {
     /// Objects currently frozen by an active `const` block, innermost last:
     /// the object and what `rt_freeze_enter` returned for it -- the objects
     /// that call froze, which `rt_freeze_leave` thaws and no others
-    /// (docs/const-decision.md, "Corrected 2026-09-27" -- restore, don't
+    /// (docs/const-decision.md, "The deep freeze, as implemented" -- restore, don't
     /// unconditionally clear). Popped back to its length on entry once
     /// `lower_const_block` returns, so it never outlives the Rust call that
     /// pushed it -- the same discipline `scopes` and `owned` already keep.

@@ -216,11 +216,11 @@ pub fn is_opaque(i: &Inst, transparent: &HashSet<String>) -> bool {
 /// `header`, so that no call it makes can change them (perf-board item 2,
 /// docs/const-decision.md): a module constant (`KConst`, immortal), a
 /// `const` local (`rt_snapshot`'s result, frozen for good), a `const`
-/// parameter (frozen for at least the call), and an object a `const` block
+/// parameter (nothing changes it during the call), and an object a `const` block
 /// froze, when the loop lies inside the block's region (`freeze_region`). A
 /// loop that itself enters or leaves a `const` block gets no block roots at
-/// all: that is the barrier const-decision.md "Interaction with check
-/// hoisting" asks for.
+/// all: nothing computed on "this cannot change" survives the block's end
+/// (const-decision.md, "What a block does not promise").
 ///
 /// Every freeze is deep, so whatever a `Ref` field or a `List` element of a
 /// frozen object holds is frozen as long as the object is; those join the

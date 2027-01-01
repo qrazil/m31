@@ -1,28 +1,37 @@
 # `const`: the decision
 
-Decided **2026-09-21/22**, on the author's two directions: **`const` means
-one thing everywhere — the value never changes, deeply** — and **a `const`
-binding takes a frozen snapshot of its value, and is never refused** -- with
-one exception added the next day: a value that owns a resource (below). No
-second keyword (no `imm`). This record is how that is implemented, why this
-way, and what it costs. The normative rules are `docs/reference.md` §4.1, §4.4 and §7.3.
+`const` has two meanings, and no more:
+
+  - **A `const` value never changes.** A `const` local, a module constant and
+    an instance of a `const type` are frozen, deeply and for good. A `const`
+    block freezes a value the same way and lets go at its end.
+  - **A `const` parameter is a deep, read-only view.** The function changes
+    nothing it reaches through the parameter, keeps none of it and returns
+    none of it. `const` before a method says the same of its receiver. The
+    caller does nothing.
+
+Both are safe without trust. What the compiler can prove it does not check
+at run time, and what it cannot prove it checks. There is no way to say "I
+know better", and no mode that leaves a check out.
+
+The normative rules are `docs/reference.md` §3.3a, §4.1, §4.1a, §4.2, §4.5
+and §7.3. This record says how they are kept, why this way, and what they
+cost.
+
+| decided | what |
+|---|---|
+| 2026-09-21 | a `const` value never changes, deeply; the binding takes a frozen snapshot |
+| 2026-09-22 | a constant holds no resource |
+| 2026-09-26 | the second decision: `const` blocks; a parameter that never changes has to say `const` |
+| 2026-10-19 | the third decision: every freeze is deep; `const` parameters, user-type constants, `const` types |
+| 2026-12-17 | the fourth decision: a `const` parameter is a view, not a demand on the caller |
+
+The last one replaced the first meaning of a `const` parameter: "What a
+`const` parameter used to mean", at the end.
 
 ---
 
-## What changed
-
-Before: `const` existed only on locals and only forbade reassignment.
-
-```c
-const List<int> a = [1, 2];
-a[0] = 5;          // compiled, and changed the list
-```
-
-After: the same program is refused, and so is every way of reaching the
-list through another name, at compile time where the compiler can see it and
-at run time where it cannot. A module-level `const` (§4.4) follows the same
-rule, and is additionally computed by the compiler and emitted as static,
-immortal data.
+# Values
 
 ## Constness belongs to the object, not the name
 
@@ -71,8 +80,8 @@ the graph must equal its refcount — walking with the per-type `WalkFn`. A
 `str` and anything already frozen for good are left out of the count and out
 of the copy: nobody can change them, so sharing them changes nothing. A part
 that only a `const` block froze is not frozen for good — it thaws when the
-block ends — so it is counted and copied like a mutable one (the third
-decision, below).
+block ends — so it is counted and copied like a mutable one ("The deep
+freeze, as implemented", below).
 
 **Nothing is refused** -- except a value that owns a resource, below. The first version refused `const T a = b;` at
 compile time ("bind `clone(b)`") and trapped on a fresh value with a shared
@@ -113,8 +122,8 @@ two-node cycle traverses `1 2 1 2`.
 **Compile-time refusal** (`Lowerer::refuse_const_write`): assignment to the
 name, an index store, a field store, or a changing method of a built-in
 collection or `bytes`, on any chain of fields and indexes that starts at a
-`const` local or a module constant. A user type's method is not refused,
-because nothing in its signature says whether it changes `this`.
+`const` local or a module constant. A user type's method on one is not
+refused: a `const` value may be anybody's, so the run-time check decides.
 
 **Run-time backstop**: every mutation entry point checks
 `rt_check_mutable(o)`, a static inline in `rt.h` (a load, a test, a cold
@@ -125,7 +134,8 @@ branch): `rt_index_set`, the List mutators (`push`, `pop`, `insert`,
 `__listdir`), and — emitted by the compiler — every field store into an
 object that already exists (a `p.f = v` statement, and a method assigning a
 field of its receiver). Stores that initialise a new object (construction,
-`clone`) are not checked; the object cannot be frozen yet.
+`clone`) are not checked; the object cannot be frozen yet. A field store whose
+object can never be locked is not checked either: see "Which writes check".
 
 ## A value that owns a resource: refused
 
@@ -180,101 +190,7 @@ refcount race the move rule exists to prevent. Only immortal objects — module
 constants — are shared across threads, because their count is never
 written.
 
-## The one-meaning rule, applied to module constants
-
-Because a `const List<int>` local is legal, a module-level `const List<int>`
-is too, and so is `const bytes`: the first draft refused both ("a List that
-cannot grow is an Array"), which would have made `const` mean different
-things at different depths of the file. A user-type module constant was
-refused until 2026-10-21, because the compiler could not lay one out
-statically; see "User-type module constants, as implemented".
-
-## Cost, measured
-
-Machine: Intel i7-8750H, gcc 14.2 / clang 18.1, `-O2`, best of 7 runs.
-
-| benchmark | with checks | without | |
-|---|---|---|---|
-| 100M iterations of three field stores in a method + one direct store, gcc | 0.181 s | 0.185 s | no measurable cost |
-| the same, clang | 0.213 s | 0.183 s | **+16%** |
-| 50M `push` + index store on a List (runtime-side checks), gcc | 0.367 s | 0.379 s (original runtime) | noise |
-| the same, clang | 0.361 s | 0.351 s | +3%, near noise |
-
-The first gcc measurement was **+70%** (0.54 s against 0.32 s). That was not
-the check: gcc counted the call to the trap against the size of every
-function that stores a field and **stopped inlining the method** into the
-loop. Declaring `rt_frozen_trap` `__attribute__((cold))` restored the
-inlining and removed the cost. Deduplicating the checks within a basic block
-(one check instead of three in the method) changed nothing under clang, so
-the remaining clang cost is code layout around the branch, not the number of
-checks.
-
-This is a worst case — a loop that does nothing but store fields. Any real
-work in the loop dilutes it. If it matters later, in order of cost:
-
-  1. **Hoist**: check an object once per function rather than per store. It
-     is sound — an object held by a live frame can never be frozen, because
-     the frame's reference would be outside the graph and the freeze would
-     trap — but it needs dominance to place the check, so it waits for an
-     optimisation pass.
-  2. **Read-only parameter types**, so a callee that cannot change its
-     argument needs no checks at all. That is the "second keyword" the author
-     ruled out for now, and it would still leave the check on any `T`
-     parameter.
-  3. Nothing cheaper exists that keeps the guarantee through aliases.
-
----
-
-# The second decision: `const` is required, and `const` is also a block
-
-Decided **2026-09-26**, on the author's two directions: **if a value does
-not change, it must say `const`** — and **`const` gains a block form, so a
-value can be frozen for a while without being frozen forever.**
-
-Both come out of the same observation. Freezing is not only a safety
-property; it is the guarantee an optimiser needs. A frozen value's data
-pointer and length cannot move, so they can be hoisted into registers and
-held there **across calls the compiler cannot see into** — the one case
-ordinary analysis has to give up on. `const` is therefore a performance
-keyword as much as a safety one, and the two changes below are about making
-that guarantee available where it is actually wanted.
-
-## `const` is required where it is provable
-
-A local, parameter or field whose value is never mutated anywhere in the
-program must be declared `const`, or the program is refused.
-
-**Why this is decidable at all.** We compile whole programs. "Does any
-reachable path mutate this value?" is not a question about this file, and in
-a separately-compiled language it would be unanswerable — but the compiler
-has every path in front of it. So the rule can be a gate rather than a
-convention, in the same spirit as the formatter gate: the compiler knows the
-right answer, so it insists on it instead of leaving it to discipline.
-
-**Why require the word when the compiler could just infer it.** Because an
-inferred property is invisible when it disappears. Add one call that might
-mutate the value and the hoisting silently stops, the loop gets slower, and
-nothing in the diff says so. A written `const` is a contract checked at the
-boundary: the same change breaks the build and names the line. The keyword
-buys *stability of the optimisation*, not the optimisation itself.
-
-**Why "provable" and not "not mutated in this function".** Our `const` is
-not C's. C's `const` is a property of the name; ours freezes the object and
-everything reachable from it, for everyone, forever. "This function does not
-mutate it, so mark it `const`" would therefore be wrong: it says nothing
-about what a callee does, or what the caller does after the value is
-returned. Applying that rule mechanically would either freeze values that
-must change later, or silently trigger the snapshot's deep copy and make the
-program slower — the opposite of the point. The gate fires only where the
-compiler has proved no mutation exists on any path.
-
-The consequence worth stating plainly, because it will come up in review: a
-`const` parameter costs nothing. It is a promise, and nothing is copied. A
-`const` *local* initialised from a shared value pays for a deep copy. So
-"use `const` for speed" is right for parameters and wrong as a blanket rule
-for locals, and the gate's proof obligation is what keeps the two apart.
-
-## `const` as a block
+## `const` is also a block
 
 ```c
 while (true) {
@@ -286,12 +202,8 @@ while (true) {
 }                             // b is mutable again, and refills
 ```
 
-Several values at once, comma-separated, no parentheses — the `{` closes the
-list and there is nothing for brackets to disambiguate:
-
-```c
-const a, b, c { ... }
-```
+Several values at once are separated by commas, without parentheses: `const
+a, b, c { .. }`.
 
 ### Why it is needed
 
@@ -349,162 +261,13 @@ run time. That is accepted, and it is the same bargain the rest of `const`
 already makes — the alternative, refusing to compile anything that *might*
 alias, is too strict to use.
 
-### Corrected 2026-09-27: freezing has nothing to do with the reference count
+### What a block does not promise
 
-The first draft of this record proposed detecting an escaped reference by
-comparing `b`'s refcount on entry to the region against its count on exit,
-on the theory that a higher count on exit meant something had kept a
-reference past the freeze. Wrong on the facts, and worth recording why,
-since the same instinct will come back.
-
-**Reference count governs lifetime. `RC_FROZEN` governs mutability. They
-are different bits of the same word for storage reasons only, and nothing
-connects them.** A frozen object is collected exactly when its count reaches
-zero, freeze or not — freezing does not pin anything in memory, and losing
-every reference to a frozen value is ordinary collection, not an error.
-Coupling an escape check to the count would have meant treating a completely
-routine event — a temporary borrow inside the block that raises and then
-lowers the count as part of an ordinary call — as evidence of something it
-does not indicate, and it would have meant nothing at all about an escaped
-*raw pointer*, which never touches the count in the first place.
-
-**The mechanism, corrected, is only ever the flag**, exactly as it is for
-permanent `const`: set `RC_FROZEN` on entry, restore whatever it was before
-on exit — restore rather than unconditionally clear, so freezing a value
-that arrived already-const (a module constant, say) is a no-op rather than
-a temporary hole in its guarantee. (Since the freeze became deep, "restore"
-means thawing exactly the objects this block froze; see "The deep freeze, as
-implemented", below.) The compiler refuses the mutations it can see; the
-runtime traps on the rest. No count is read anywhere in this.
-
-**And on reflection, there is no separate hazard to detect.** The scenario
-the refcount check was reaching for — some code retains a reference to `b`
-during the block, `b` becomes mutable again, and that code is now surprised
-by a value it once observed as frozen — is not a new failure mode. It is
-ordinary mutable aliasing, which is the language's default everywhere
-outside `const`: `docs/const-decision.md` opens by noting that `=` aliases
-and a reference can always be surprised by a mutation made through another
-name. A `const` block does not promise a borrow-checker's guarantee that an
-observed-as-immutable value stays that way for as long as you hold a
-reference to it — nothing in this language promises that, block or no block
-— it promises only that *within the region*, no mutation happens. Once the
-region ends, `b` is back to being an ordinary mutable, aliased value, which
-is what it always was outside the block. Importing the borrow-checker
-assumption here was the actual mistake, not the missing mechanism.
-
-The one place this *does* still need a rule is inside the compiler, not the
-program: an optimisation must not compute something under the "`b` cannot
-change" assumption and then let that computation survive past the end of
-the region. That is exactly the barrier described next, and it is a scoping
-discipline for the optimiser, not a check on the running program.
-
-### Interaction with check hoisting — this invalidates an earlier claim
-
-"Cost, measured" above proposes hoisting the frozen-flag check to once per
-function, and justifies it with: *an object held by a live frame can never be
-frozen, because the frame's reference would be outside the graph and the
-freeze would trap.* That was true when the only way to freeze was a `const`
-binding, which copies rather than freezing a shared object in place.
-
-**A `const` block freezes in place, by design** — not copying is the entire
-point of it. So an object a live frame holds *can* now become frozen partway
-through that frame, and the justification no longer holds as written.
-
-The repair is small: **treat a `const` block as a barrier** and re-check
-after it. Nothing else changes. A callee that freezes a value passed to it
-also unfreezes before returning, so a hoisted check is still valid across an
-ordinary call; only the lexically visible region needs the barrier, and it is
-lexically visible by construction.
-
-Recorded here rather than fixed silently because the hoisting pass does not
-exist yet, and whoever writes it would otherwise find the old justification
-and believe it.
-
-### What the compiler relies on: everything a frozen object reaches
-
-The caller's hold on a borrowed argument (docs/ir-v0.md §5.1) is skipped for
-a place that cannot be overwritten during the call: any chain of fields and
-List or Array elements — `h.p`, `h.q.p`, `h.ps[i].x`, a promoted field —
-out of a local or parameter named by an active `const` block or bound by a
-`const` declaration, and any element chain out of a module constant
-(`frozen_place`, src/middle/lower/hold.rs). Every object on such a chain is
-frozen, because every freeze is deep (the third decision, below), so no slot
-on it can be written while the operation runs, and each object is kept alive
-by the frozen slot it was read from.
-
-Until the deep freeze was implemented only ONE step was trusted, and the
-reason is worth keeping, because it is what the deep freeze had to fix:
-
-  - `rt_freeze_enter` set the flag on the named object alone. Inside
-    `const h { .. }`, `h.p = x` trapped but `h.q.p = x` did not.
-  - `rt_snapshot` left out of its walk any object already frozen, so a
-    snapshot could share a part that only a `const` block froze, and that
-    part thawed when the block ended.
-
-Both are gone; see "The deep freeze, as implemented". What is still held is
-anything read through `this` or a bare field name inside a method: whether
-the receiver is frozen is the caller's knowledge, and nothing at the read
-shows it.
-
----
-
-# The third decision: the freeze is deep, and a parameter can be `const`
-
-Decided **2026-10-19** by the author. The deep freeze is implemented
-(2026-10-20; "The deep freeze, as implemented", below), and so are `const`
-parameters, user-type module constants and `const` types (2026-10-21;
-"`const` parameters, as implemented", "User-type module constants, as
-implemented", "`const` types, as implemented").
-
-**The freeze is deep, everywhere.** `const` already means "the value never
-changes, deeply"; the runtime is brought into line with that. A `const`
-block freezes everything reachable from the named object for the life of
-the block, and `rt_snapshot` no longer shares a part that a block froze and
-will thaw. Once this lands, a read at any depth out of a frozen object is
-safe to borrow, and `frozen_place` may follow the whole chain.
-
-**A `const` parameter accepts only a frozen argument.** `fn f(const T x)`
-is checked at every call site: the argument must be a `const` local, a
-module constant, or a name inside an active `const` block. Nothing happens
-at run time, so the parameter costs nothing, as the second decision
-promised, and every read through `x` inside `f` skips the hold. A caller
-with a mutable value writes `const x { f(x) }`. Two other meanings were
-rejected:
-
-  - a C-style promise that `f` does not write through `x`: free, but any
-    alias can still change the value, so nothing can be elided;
-  - freezing the argument for the length of each call: a deep walk on every
-    call.
-
-A function that changes its argument cannot take it `const`; it returns a
-new value instead.
-
-Order: the deep freeze first, since a `const` parameter's guarantee is only
-as deep as the freeze behind it.
-
-**A module constant may be a user type.** `const Point ORIGIN = Point(0,
-0);` is allowed: a construction whose arguments are constant expressions is
-itself one, and the compiler lays the instance out as static, immortal data
-like any other module constant. The instance is frozen, deeply, for the
-life of the program -- not Java's `final`, which fixes only the name.
-
-**A type can be `const`.** `const type Money { .. }` makes every instance
-frozen, deeply, from the moment it is constructed. Its fields may be of any
-type, `const` or not: a field of a mutable type is frozen with the
-instance, and a value that is shared elsewhere is deep-copied at
-construction, as a `const` local initialised from a shared value already
-is. The cost is paid once, at construction, and only for fields of mutable
-types; every read after that is free at any depth. A change is written as a
-new instance.
-
-**So `const` has three forms, and they are meant to cover every use:** a
-`const` name (local, module constant, or parameter), a `const` block that
-freezes a value for a while, and a `const` type. In each, a `const` value is
-initialised where it is declared and nothing in it -- no field, at any
-depth -- ever changes; the block form alone ends, when the block does.
-
-Order: user-type module constants after `const` parameters, then `const`
-types.
+A reference taken inside a block may see the value change after it. That is
+ordinary aliasing, the language's default. The block promises that nothing
+changes *inside* it, and only the flag enforces that: a reference count says
+how long an object lives, never whether it may change. The optimiser has one
+duty: nothing computed on "`b` cannot change" may be used after the end.
 
 ## The deep freeze, as implemented
 
@@ -569,84 +332,13 @@ entry, and a pass over the same objects at exit: O(objects reached and not
 already frozen), plus a list of them for the life of the block. A value
 that arrives frozen costs one test, and a leaf a flag set and cleared, as
 before. A block over a large mutable graph in a hot loop is therefore no
-longer free; a block over the buffer the second decision was written for --
+longer free; a block over the buffer blocks were made for --
 a `bytes` -- still is.
 
 **What the compiler gains.** `frozen_place` follows the whole chain, as
 above. `refuse_const_write` already refused a change through any chain
 starting at a frozen name, so the compile-time half needed no change: it
 had been deeper than the runtime all along.
-
-## `const` parameters, as implemented
-
-**Syntax.** `const` before a parameter's type: `int total(const List<int>
-xs)`, in a function, a method, a static method, an interface method's
-signature and a lambda. Not on a field, which is refused where it is
-written: a field is frozen with its object, never on its own.
-
-**The check** (`refuse_unfrozen_arg`, src/middle/lower/consts.rs) runs
-on every argument bound to a `const` parameter -- a direct call, a
-qualified one, a method, a static method, a dispatch through an interface
-and a default -- and is syntactic: the argument must be a name that is
-frozen for at least the call (`frozen_name`: a `const` declaration, an
-active `const` block, a `const` parameter of the caller), a module
-constant, or a chain of fields and List/Array elements out of one
-(`frozen_place`, `immortal_place`, the same functions that decide which
-reads are not held). Anything else is refused with the fix in the message:
-`const buf { .. }` around the call, or a `const` local. It is skipped for a
-type that is immutable or a copy already -- the scalars, `str`, a value
-enum -- where `const` only forbids assigning the name.
-
-**Why the caller's frozen names are enough.** Each lasts at least as long
-as the call: a snapshot is frozen for good, a module constant is immortal,
-a `const` block cannot end in the middle of a statement, and a caller's
-`const` parameter was itself checked against a value that lasts as long
-as the caller. So no run-time test is emitted and nothing is frozen: the
-parameter costs nothing, as the second decision promised.
-
-**Inside the callee** the parameter is bound `const` and recorded in
-`const_params`: assigning it and changing through it are refused by the
-existing `refuse_const_write`, and `frozen_place` takes it as a root, so
-no read out of it is held, at any depth.
-
-**Signatures.** `const` is part of a parameter where a signature must
-match exactly: a method against an interface's, a function's name or a
-lambda against a callback's (`same_param`, src/middle/lower/ty.rs). Both
-directions matter: a body that trusts its argument frozen must not be
-reachable through an interface whose callers are not checked, and a slot
-that promises a frozen argument must not be filled by a body that would
-accept a mutable one -- harmless, but a second meaning of one signature.
-The vtable slot is unchanged: a type can match only one of `m(T)` and
-`m(const T)`, so the two never compete for one.
-
-**`spawn`.** The new thread can outlive the statement, and with it the
-caller's `const` block, or the block a caller's `const` parameter came from.
-So a spawned function's `const` parameter takes only a value frozen for good
--- a module constant, or a `const` local, which `spawn` moves as usual
-(`refuse_unfrozen_spawn_arg`).
-
-**Lambdas.** A lambda's captures are fields of its synthesised type, so a
-`const` parameter captured by a lambda is read through the lambda's `this`
-inside it, and is not a frozen root there: passing it on to another `const`
-parameter from inside the lambda is refused. That is conservative, not
-unsound; the value is still frozen while the call that created the lambda
-runs.
-
-**Resources.** A `const` parameter of a type that can hold one is refused
-where the function is declared (`refuse_const_resource`), by the rule
-below.
-
-**Not done: the required-`const` gate.** The second decision makes `const`
-mandatory on a parameter the program provably never changes. Nothing
-enforces it yet, for locals or parameters: the gate needs a whole-program
-mutation analysis that does not exist, and on parameters it would be a
-breaking change -- every read-only collection or user-type parameter in
-`lib/` and `apps/` would have to say `const`, and then every caller of it
-would have to pass a frozen value, which most of them do not have. That
-second half is the real question: under this decision a `const` parameter
-is not a promise the callee makes, it is a demand on the caller, so the
-gate as written would push `const` blocks into every call site of every
-read-only function. Left open (below).
 
 ## User-type module constants, as implemented
 
@@ -693,8 +385,7 @@ existing `refuse_const_write`; one it cannot see, through a parameter or a
 method's receiver, traps in `rt_check_mutable`, since `RC_IMMORTAL` has the
 frozen bit. Retain and release are no-ops, `clone` is a mutable shallow
 copy, a snapshot of one shares it, and it crosses a thread unmoved, as a
-collection constant always did. A user-type constant passes a `const`
-parameter's check like any other module constant.
+collection constant always did. A lock on one, around a call, costs one test.
 
 ## `const` types, as implemented
 
@@ -730,10 +421,8 @@ frozen value.
     read out of them is held. A chain *through* an instance out of a
     mutable root is still held: the instance is frozen, but the slot that
     holds it is not, and can be overwritten during the call, freeing it.
-  - A `const` parameter's check accepts an argument whose type, once
-    lowered, is a `const type`, or any chain through one -- so a call's
-    result passes. The check now runs after the argument is lowered, which
-    is what gives it the type.
+  - It may be read out of a view and then stored or returned: nobody can
+    change it.
   - `spawn` accepts one as frozen for good.
 
 **`clone`** of an instance is the instance, retained. A shallow copy would
@@ -760,6 +449,161 @@ place such an object is frozen at all, because the block freezes whatever
 its name reaches; using the resource inside it traps, as it did in 0.10.0,
 and that is intended, not a gap.
 
+
+---
+
+# Views
+
+```c
+int total(const List<int> xs) { .. }
+const int Path.length() { .. }
+
+total(buf);                 // any argument
+```
+
+The word is worth writing for two reasons. A reader of the signature knows
+that the argument comes back as it was. And the function is faster: reads
+through a view are not held (no count goes up and down), and a list's
+address and length are read once before a loop, across calls the compiler
+cannot see into.
+
+Two promises make that safe. The function keeps the first. The compiler
+keeps the second, at the call.
+
+## The function changes nothing through a view
+
+The lowering refuses what it sees while it reads the function: an assignment
+to the name, a store through it, a changing method of a collection
+(`refuse_const_write`, src/middle/lower/consts.rs), and in a `const` method an
+assignment to a field. Everything else needs to know where values go, and is
+checked on the IR (`check`, src/middle/views.rs) with the walk that already
+answered "may this argument be kept?" (src/middle/keeps.rs). The walk follows
+every value through locals, fields, collections, lambdas and calls, over the
+whole program, and for each parameter it says whether
+
+  - the object, or something inside it, may be **changed**;
+  - it may be **kept**: stored where it outlives the call;
+  - it may be **returned**, or something inside it.
+
+On a view each of these is an error. The message names the line: the store,
+or the call whose callee may do it. What is not known counts as all three, so
+a mistake in the walk's tables refuses too much and never too little.
+
+**Only what can change counts.** An `int`, a `str`, an enum of those and a
+`const type` can be read out of a view and kept by anybody
+(src/middle/reach.rs, `can_change`). A channel is how two threads share and
+not a part of a value: sending on a view's channel is no change to the view,
+but sending the view is keeping it.
+
+**An object the function makes itself may hold a part of a view.** A list of
+the heavy items, a clone with one field replaced: the walk follows the new
+object, and refuses the function if the object leaves with the part in it.
+
+**A callee does not have to say `const`.** The walk looks at its body. Behind
+an interface it looks at the method of every type the program converts to
+that interface.
+
+## Nothing else changes a view during the call
+
+A program has no global variable that changes, and threads share nothing that
+can change. So everything a function can change, it reaches through one of its
+arguments, a lambda's captures included. Only another argument of the same
+call can be a second name for a part of a view.
+
+At each call that lends an argument to a view, the compiler looks for such a
+second name (`lock`, src/middle/views.rs). An argument is one unless
+
+  - the callee changes nothing through it, a destructor that a release may
+    run included; or
+  - no type that is changed can be reached from the view's type, where
+    "changed" is what the callee and everything it calls may write; or
+  - the caller made the object itself and gave it to nobody; or
+  - the view's argument cannot change anyway: a constant, a name in a `const`
+    block, a view of the caller's own.
+
+If one is left, the call is put between `rt_freeze_enter` and
+`rt_freeze_leave`, the lock of a `const` block. A write through the second
+name then traps with `cannot modify a constant`, and if there is none, the
+call only took longer.
+
+**The price** is a block's: a walk of everything the argument leads to, at
+every call. A call in a loop may be worth a look, so `m31c -emit-c FILE
+--verbose` lists every lock in a loop with the line, the function and the
+argument. Three things take a lock out: make the other argument `const`, pass
+only the part the function needs, or put a `const` block around the loop, which
+then walks once.
+
+**Interfaces.** A body may say `const` where its interface does not. Its
+caller cannot lock for it: the method of the next type may be one that
+changes the argument, as the interface allows. So dispatch reaches a function
+in front of the body, `T.m$view<slot>`, and the lock is there (`front`). Where
+the interface says `const`, every body has to, and the caller locks.
+
+**Value enums.** An enum kept in registers has no header to lock. One that
+needs a lock is made an object, and the program lowered again, as for every
+other use a value enum cannot serve (docs/value-enums.md).
+
+**`cmp`, `eq` and `hash`** are called by the runtime, which locks nothing. One
+that has a view and changes its other operand is refused.
+
+**`spawn`** moves its arguments, so nobody has a second name for them, and no
+lock is needed. A block's name or the caller's own view cannot move.
+
+## Which writes check
+
+Only an object that could be locked needs the test before a field store.
+`drop_checks` (src/middle/views.rs) takes it out when
+
+  - no object of its type is reached from anything the program locks or
+    freezes: a `const` block, a `const` local, an inserted lock, a module
+    constant, a `const type`; or
+  - the function made the object itself and gave it to nobody.
+
+A program without any `const` on a struct has no such test at all. A test that
+stays may still leave a loop (src/middle/unswitch.rs). The tests of
+collections are in the runtime, where one load answers for the lock and for
+"being sorted" together, and stay.
+
+## Signatures
+
+`const` is a promise of the body, so a body may promise more than it is asked
+to, and not less (`fits_param`, src/middle/lower/ty.rs): a method satisfies an
+interface method, and a function or a lambda a callback, if it says `const`
+wherever the interface does.
+
+## Writing `const` is not left to taste
+
+A parameter the function never changes has to say `const`, so that there is
+one way to write a function, and so that a change that takes the speed away
+fails to compile instead of only getting slower.
+
+`m31c -fmt --fix` writes the word. It asks the same walk as the error
+(`missing`, src/middle/views.rs), with one difference: an interface method
+that does not say `const` may do anything to its arguments, whatever the
+types in this program do, since a library does not know who will implement
+it. Marks that are there already do not change the answer, so one run finds
+everything. With `--check` it only reports.
+
+It leaves alone: a parameter of a generic function, which is a view for every
+type it may be used with or for none; one the body assigns; one whose type
+cannot change or can hold a resource; a `prim`; and a lambda. It does not mark
+receivers or interface methods: those promises bind code that is not written
+yet, so a person makes them.
+
+The error itself is off. It is switched on for everybody after the fixer has
+been over the library and the programs; until then the environment variable
+`M31C_CONST=error` turns it on for tests.
+
+## What a view costs the strict way
+
+  - A type that can hold a resource cannot be a view, by the rule above
+    ("Constants hold no I/O"), though a view freezes nothing for good.
+  - Returning a part of a view is refused even if the caller only reads it.
+    There is no `const` result.
+  - Putting a part of a view into another object through a method is refused
+    even if that object is the function's own: the method keeps it, as far as
+    its caller can see.
+
 ---
 
 ## Hoisting across calls, as implemented (JF2)
@@ -774,8 +618,9 @@ the whole loop:
     where it is used, often inside the loop, so the preheader reads its
     own `KConst` of the same static;
   - a `const` local: `rt_snapshot`'s result is frozen for good;
-  - a `const` parameter: frozen for at least the call. The lowering
-    records them on the IR function (`ir::Func::frozen_params`);
+  - a view: a `const` parameter or a `const` method's receiver. Nothing
+    changes it during the call. The lowering records them on the IR
+    function (`ir::Func::frozen_params`);
   - an object a `const` block froze, when the loop header lies in the
     block's region: reached from its `rt_freeze_enter` without passing its
     `rt_freeze_leave`, dominated by the enter, and not reachable from the
@@ -795,7 +640,7 @@ the whole loop:
 
 **The barrier.** A loop that itself contains an `rt_freeze_enter` or
 `rt_freeze_leave` gets no `const`-block roots at all, which is the barrier
-"Interaction with check hoisting" above asks for: nothing computed under
+a block has to be for the optimiser: nothing computed under
 "this cannot change" survives past the end of the region, because the
 whole loop sits inside it.
 
@@ -817,22 +662,63 @@ freeze the whole tree in place first (the freeze is deep: a walk of every
 node) on every call, against per-iteration metadata loads it would save.
 Not attempted.
 
-## What is open
+## Cost, measured
+
+Machine: Intel i7-8750H, gcc 14.2 / clang 18.1, `-O2`, best of 7 runs.
+
+| benchmark | with checks | without | |
+|---|---|---|---|
+| 100M iterations of three field stores in a method + one direct store, gcc | 0.181 s | 0.185 s | no measurable cost |
+| the same, clang | 0.213 s | 0.183 s | **+16%** |
+| 50M `push` + index store on a List (runtime-side checks), gcc | 0.367 s | 0.379 s (original runtime) | noise |
+| the same, clang | 0.361 s | 0.351 s | +3%, near noise |
+
+The first gcc measurement was **+70%** (0.54 s against 0.32 s). That was not
+the check: gcc counted the call to the trap against the size of every
+function that stores a field and **stopped inlining the method** into the
+loop. Declaring `rt_frozen_trap` `__attribute__((cold))` restored the
+inlining and removed the cost. Deduplicating the checks within a basic block
+(one check instead of three in the method) changed nothing under clang, so
+the remaining clang cost is code layout around the branch, not the number of
+checks.
+
+This is a worst case — a loop that does nothing but store fields. Any real
+work in the loop dilutes it. If it matters later, in order of cost:
+
+  1. **Hoist**: ask once before a loop rather than per store. Done:
+     "Hoisting across calls, as implemented", below.
+  2. **Leave out the check where nothing can be locked.** Done: "Which writes
+     check", below.
+
+---
+
+# What a `const` parameter used to mean
+
+From 0.11.0 to 0.16.0 a `const` parameter accepted only an argument that was
+frozen already, checked from the text of the call. It cost nothing and the
+function could trust it. But it was a demand on the caller: a mutable value
+needed `const x { f(x) }` around the call, a walk of the whole value, whether
+or not anything else could change it. No function of the library ever used it.
+
+Two other meanings had been rejected then, and the present one is made of
+both with their objections answered:
+
+  - *a promise that the function does not write, which still lets a second
+    name change the value, so nothing can be left out* -- the second name is
+    now ruled out at the call, or locked;
+  - *a freeze around every call, a deep walk each time* -- only where a second
+    name is possible at all.
+
+A call that was valid then is valid now. One thing that compiled is refused: a
+function that changes a part of its own `const` parameter through a call used
+to trap when it ran.
+
+# What is open
 
   - A `const` enum, and an enum module constant: what `match` taking a
     payload out of a frozen or immortal enum means.
-  - `static_ty` cannot see a call's result type, so `f(make().p)` into a
-    `const` parameter is refused when `make` returns a `const type`, though
-    the value is frozen; the whole result, `f(make())`, is accepted.
-  - Whether the required-`const` gate is too noisy in practice on locals
-    that are provably unmutated but only incidentally so -- and whether it
-    should reach parameters at all, now that a `const` parameter demands a
-    frozen argument of every caller rather than promising anything to it
-    ("`const` parameters, as implemented").
+  - Whether locals that never change have to say `const`. A `const` local
+    takes a snapshot, and may copy, so the word is not free there.
   - Whether `spawn f("literal")` should be accepted the way `spawn
-    f(CONSTANT)` now is: a string literal is immortal for the same reason.
-    Today it is refused as borrowed; unchanged here.
-  - The frozen bit assumes a two's-complement `long` of at least 32 bits.
-    On a 32-bit `long` the four flags leave the count 27 bits, which a
-    program would need over a hundred million references to one object to
-    exhaust.
+    f(CONSTANT)` is: a string literal is immortal for the same reason.
+  - A `const` result, for a function that hands out a part of a view.
