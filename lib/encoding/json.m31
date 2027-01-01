@@ -30,6 +30,10 @@
  * same document. A float that is a whole number keeps a `.0`, so that it reads
  * back as a `Float` and not an `Int`.
  *
+ * Objects keep their order: `parse` gives the members as the document has
+ * them, a value built by hand as they were first set, and `stringify` writes
+ * them that way. A repeated key keeps its first place and its last value.
+ *
  * Depth: `parse` accepts 10 000 levels of nesting and refuses the next. A
  * document off a socket chooses its own shape, and one byte of `[` buys a
  * heap container; the cap bounds that amplification. Neither direction
@@ -43,11 +47,8 @@
  * */
 // --- what differs from Oro's json -------------------------------------------
 /*
- * - The value is a typed enum, not a dynamic dict/list/int. An object is a
- *   `Map<str, Value>`, whose order is the hash table's, so `stringify` writes
- *   keys SORTED (bytewise, which for UTF-8 is code point order) to make its
- *   output a function of the value. A repeated key in a document keeps the
- *   last value, as Oro and CPython do.
+ * - The value is a typed enum, not a dynamic dict/list/int. An object is an
+ *   `OrderedMap<str, Value>`.
  * - Positions count bytes, not characters: every offset in the language is a
  *   byte offset, and one always lands on a character boundary here.
  * - `stringify` returns a `Result`, because NaN, an infinity and a too-deep
@@ -75,7 +76,7 @@ pub enum Value {
     Float(float);
     Str(str);
     Array(List<Value>);
-    Object(Map<str, Value>);
+    Object(OrderedMap<str, Value>);
 }
 
 /** The member `key` of an object, or `None` when this is not an object or
@@ -97,9 +98,9 @@ pub Value Value.member(str key) {
     return members().get(key).or(Value.Null);
 }
 
-/// The members of an object, or an empty map for any other value.
-pub Map<str, Value> Value.members() {
-    Map<str, Value> none = {};
+/// The members of an object, in order, or an empty map for any other value.
+pub OrderedMap<str, Value> Value.members() {
+    OrderedMap<str, Value> none = {};
     return object().or(none);
 }
 
@@ -110,10 +111,10 @@ pub List<Value> Value.items() {
 }
 
 /// The members, or `None` when this is not an object.
-pub Option<Map<str, Value>> Value.object() {
+pub Option<OrderedMap<str, Value>> Value.object() {
     match (this) {
-        case Object(Map<str, Value> fields): {
-            return Option<Map<str, Value>>.Some(fields);
+        case Object(OrderedMap<str, Value> fields): {
+            return Option<OrderedMap<str, Value>>.Some(fields);
         }
         case Null: {
         }
@@ -128,7 +129,7 @@ pub Option<Map<str, Value>> Value.object() {
         case Array: {
         }
     }
-    return Option<Map<str, Value>>.None;
+    return Option<OrderedMap<str, Value>>.None;
 }
 
 /// The items, or `None` when this is not an array.
@@ -282,9 +283,10 @@ pub Value Value.deep_copy() {
     while (pending.size() > 0) {
         CopyJob job = pending.pop();
         if (job.is_object) {
-            for (str key in job.source_members.keys()) {
-                Value child = job.source_members.get(key).or(Value.Null);
-                job.target_members.set(clone(key), copy_shell(child, job.level + 1, pending));
+            List<Value> children = job.source_members.values();
+            List<str> keys = job.source_members.keys();
+            for (int index in 0 .. keys.size()) {
+                job.target_members.set(clone(keys[index]), copy_shell(children[index], job.level + 1, pending));
             }
         } else {
             for (Value item in job.source_items) {
@@ -343,45 +345,31 @@ type Parser {
 type Frame {
     bool is_object;
     List<Value> items = [];
-    Map<str, Value> members = {};
+    OrderedMap<str, Value> members = {};
     str key = "";
 }
 
 /* A container `write` is in the middle of. Entry `position` is the next to
- * write, and `position == items.size()` closes it. An array's entries are
- * its `items`. An object's are its keys in order, `keys` -- bare, or when
- * `is_quoted` already written out as JSON with the `:` after them -- and their
- * values: `items[order[position]]`, or `items[position]` when `order` is
- * empty (`Writer`'s shape says why). */
+ * write, and `position == items.size()` closes it. An array's entries are its
+ * `items`; an object's are its `keys` and, at the same index, their values in
+ * `items`. */
 type Job {
     int level;
     bool is_object;
     List<Value> items;
     List<str> keys;
-    bool is_quoted = false;
     int position = 0;
 }
 
 /* What one `stringify` keeps from value to value: the text written so far,
- * the containers still open, and the indents written so far, by level.
- *
- * And the last object's shape. A document is mostly objects with the same
- * keys -- a list of records -- and putting an object's keys in order is the
- * dear part of writing one: copy them out and sort them. So the sorted keys
- * of the last object are kept, and when the next one has as many members and
- * has every one of those keys, its values are looked up in that order and
- * its keys written with `pieces`: each key as JSON with its `:` -- and,
- * compact, the `{` or `,` before it. `pieces` is only made on the second
- * object of a shape, so a document whose objects all differ pays for nothing
- * but the keys it keeps. */
+ * the containers still open, the indents written so far, by level, and the
+ * empty list that every array's `Job` has for `keys`. */
 type Writer {
     bytes out;
     int indent;
     List<Job> jobs = [];
     List<str> pads = [];
     List<str> no_keys = [];
-    List<str> sorted = [];
-    List<str> pieces = [];
 }
 
 /** The value `text` spells.
@@ -428,8 +416,8 @@ type CopyJob {
     bool is_object = false;
     List<Value> source_items = [];
     List<Value> target_items = [];
-    Map<str, Value> source_members = {};
-    Map<str, Value> target_members = {};
+    OrderedMap<str, Value> source_members = {};
+    OrderedMap<str, Value> target_members = {};
 }
 
 /* A copy of `value` at nesting `level`. A scalar is copied whole; a container
@@ -457,9 +445,9 @@ Value copy_shell(Value value, int level, List<CopyJob> pending) {
             pending.push(CopyJob(level, source_items: entries, target_items: copied));
             return Value.Array(copied);
         }
-        case Object(Map<str, Value> fields): {
+        case Object(OrderedMap<str, Value> fields): {
             check_copy_depth(level);
-            Map<str, Value> copied = {};
+            OrderedMap<str, Value> copied = {};
             pending.push(CopyJob(level, is_object: true, source_members: fields, target_members: copied));
             return Value.Object(copied);
         }
@@ -1271,7 +1259,7 @@ pub Result<Doc, Error> parse_doc(str text) {
 type BuildJob {
     int node;
     List<Value> items = [];
-    Map<str, Value> members = {};
+    OrderedMap<str, Value> members = {};
 }
 
 /* The `Value` of one node. A container comes back empty, and the job of
@@ -1508,7 +1496,7 @@ void close_container(Doc doc, int container, List<int> pending, int mark) {
 }
 
 /* An object's keys and values onto `children`: a repeated key stays where it
- * first was and takes the later value, which is what a `Map` does. */
+ * first was and takes the later value, which is what an `OrderedMap` does. */
 void add_members(Doc doc, List<int> pending, int mark) {
     List<int> children = doc.children;
     int first = children.size();
@@ -1585,22 +1573,15 @@ Result<int, Error> write(Writer writer, Value document) {
         while (job.position < count && jobs.size() == depth) {
             int position = job.position;
             job.position = position + 1;
-            if (job.is_quoted && indent == 0) {
-                // The piece holds the `{` or `,` too.
-                put(out, job.keys[position]);
-            } else {
-                if (position > 0) {
-                    out.push(',');
-                }
-                newline(writer, job.level + 1);
-                if (job.is_quoted) {
-                    put(out, job.keys[position]);
-                } else if (job.is_object) {
-                    quote(out, job.keys[position]);
-                    out.push(':');
-                    if (indent > 0) {
-                        out.push(' ');
-                    }
+            if (position > 0) {
+                out.push(',');
+            }
+            newline(writer, job.level + 1);
+            if (job.is_object) {
+                quote(out, job.keys[position]);
+                out.push(':');
+                if (indent > 0) {
+                    out.push(' ');
                 }
             }
             write_one(writer, job.items[position], job.level + 1)?;
@@ -1659,11 +1640,13 @@ Result<int, Error> write_one(Writer writer, Value node, int level) {
                 writer.jobs.push(Job(level, false, items, writer.no_keys));
             }
         }
-        case Object(Map<str, Value> members): {
+        case Object(OrderedMap<str, Value> members): {
             if (members.size() == 0) {
                 put(out, "{}");
             } else {
-                writer.jobs.push(open_object(writer, members, level));
+                out.push('{');
+                // The one place that reads an object's entries to write them.
+                writer.jobs.push(Job(level, true, members.values(), members.keys()));
             }
         }
     }
@@ -1677,77 +1660,6 @@ bool is_written_whole(float number) {
         return false;
     }
     return float(int(number)) == number;
-}
-
-/* Open an object: its `{`, and its `Job`, with its keys sorted, because
- * the table's order is its own and changes on a rehash, and the output has
- * to be a function of the value. `Writer` says how the last shape is
- * reused. */
-Job open_object(Writer writer, Map<str, Value> members, int level) {
-    if (members.size() == writer.sorted.size()) {
-        List<Value> values = record(members, writer.sorted);
-        if (values.size() == members.size()) {
-            if (writer.pieces.size() == 0) {
-                learn_shape(writer);
-            }
-            // Compact, the first piece holds the `{`.
-            if (writer.indent > 0) {
-                writer.out.push('{');
-            }
-            return Job(level, true, values, writer.pieces, is_quoted: true);
-        }
-    }
-    writer.out.push('{');
-    List<str> sorted = members.keys();
-    sorted.sort();
-    List<Value> items = record(members, sorted);
-    writer.sorted = sorted;
-    writer.pieces = [];
-    return Job(level, true, items, sorted);
-}
-
-/* The values of `members` under `keys`, in their order, stopping at the
- * first key it does not have. */
-List<Value> record(Map<str, Value> members, List<str> keys) {
-    List<Value> values = [];
-    for (str key in keys) {
-        match (members.get(key)) {
-            case Some(Value item): {
-                values.push(item);
-            }
-            case None: {
-                return values;
-            }
-        }
-    }
-    return values;
-}
-
-// `writer.pieces` for the keys in `writer.sorted`.
-void learn_shape(Writer writer) {
-    List<str> pieces = [];
-    for (str key in writer.sorted) {
-        bytes piece = [];
-        if (writer.indent == 0 && pieces.size() == 0) {
-            piece.push('{');
-        } else if (writer.indent == 0) {
-            piece.push(',');
-        }
-        quote(piece, key);
-        piece.push(':');
-        if (writer.indent > 0) {
-            piece.push(' ');
-        }
-        match (piece.utf8()) {
-            case Some(str text): {
-                pieces.push(text);
-            }
-            case None: {
-                trap("json.stringify: a key that is not text");
-            }
-        }
-    }
-    writer.pieces = pieces;
 }
 
 /* In pretty output, a line break and the indent for `level`; nothing in

@@ -63,7 +63,7 @@ str kind_of(json.Error error) {
 type Visit {
     json.Cursor cursor;
     List<json.Value> items = [];
-    Map<str, json.Value> members = {};
+    OrderedMap<str, json.Value> members = {};
 }
 
 json.Cursor present(Option<json.Cursor> found) {

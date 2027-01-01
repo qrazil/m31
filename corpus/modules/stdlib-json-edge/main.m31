@@ -115,17 +115,14 @@ for (int index in 0 .. 20000) {
 str wide = "[" + numbers.join(",") + "]";
 same("wide array", "[ " + numbers.join(", ") + " ]", wide);
 List<str> members = [];
-List<str> sorted = [];
 for (int index in 0 .. 3000) {
-    // Put in from the end, so the table's order is not the sorted one.
+    // From the end, so the document's order is not the sorted one.
     str number = (2999 - index).to_str();
     members.push("\"k" + "0".repeat(4 - number.size()) + number + "\":" + number);
-    str ordered = index.to_str();
-    sorted.push("\"k" + "0".repeat(4 - ordered.size()) + ordered + "\":" + ordered);
 }
-same("wide object", "{" + members.join(",") + "}", "{" + sorted.join(",") + "}");
+same("wide object", "{" + members.join(",") + "}", "{" + members.join(",") + "}");
 // --- records -----------------------------------------------------------------
 /* One shape, then the same keys in another order, then another shape, then
- * the first again: the writer's kept shape must never leak between them. */
+ * the first again: each is written in its own order. */
 round("[{\"id\":1,\"n\":\"a\"},{\"n\":\"b\",\"id\":2},{\"x\":null},{\"id\":3,\"n\":\"c\"},{\"id\":4}]");
 round("[{\"b\":1,\"a\":2},{\"b\":3,\"a\":4,\"c\":5},{\"b\":6},{\"a\":7,\"b\":8}]");

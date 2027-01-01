@@ -3182,6 +3182,11 @@ builds the whole `json.Value` tree. `json.parse_doc(text)` checks the text and
 indexes it, and builds a string, a list or a map only when it is asked for
 one, which is cheaper for a reader that wants part of a document.
 
+The members of an object are an `OrderedMap<str, json.Value>` (§3.9): they
+keep the order of the document, or the order in which a program set them, and
+`json.stringify` writes them in it. A repeated key keeps its first place and
+its last value.
+
 ```c
 match (json.parse_doc("{\"user\": {\"name\": \"ann\", \"tags\": [1, 2]}}")) {
     case Ok(json.Doc doc): {

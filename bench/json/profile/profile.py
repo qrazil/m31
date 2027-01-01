@@ -135,29 +135,27 @@ def has(text, *parts):
     return any(p in text for p in parts)
 
 
-KEY_LISTS = "  of it for key lists and sort"
-STRINGIFY = ["key sort", "key lookup, key and value lists", "allocation and free", KEY_LISTS, "reference counting",
+KEY_LISTS = "  of all rows: making and freeing the key and value lists"
+STRINGIFY = ["key and value lists", "allocation and free", "reference counting",
              "number formatting", "escape scan", "output append", "buffer growth (realloc)",
-             "final utf8 check and copy", "stack probe", "writer logic", "other"]
+             "final utf8 check and copy", "stack probe", "writer logic", "other", KEY_LISTS]
 
 
 def stringify_category(f):
-    callers, near = " ".join(f.callers), f.callers[:2]
+    near = f.callers[:2]
     allocates = (f.lib and has(f.name, "malloc", "free", "realloc", "calloc", "unlink", "consolidate", "tcache")
                  or f.name in ("rt_alloc", "rc_release_last", "rc_release", "rc_enqueue", "rt_list_new",
-                               "rt_bytes_new", "str_new", "lst_drop_refs")
-                 or f.name.startswith("drop_T") or "bytes_drop" in f.name)
+                               "rt_bytes_new", "str_new", "lst_drop_refs", "rc_free", "rt_buf_alloc", "buf_new",
+                               "rt_buf_free", "lst_sized")
+                 or f.name.startswith(("drop_T", "free_T")) or "bytes_drop" in f.name)
     if allocates:
         if "realloc" in f.name and ("bytes_reserve" in f.caller_inlined or "rt_bytes_push" in near):
             return "buffer growth (realloc)"
         return "allocation and free"
-    if f.name in ("rt_sort_with", "rt_cmp_str", "merge_run") or f.lib and has(callers, "rt_sort_with", "rt_cmp_str"):
-        return "key sort"
     if has(f.inlined, "rc_inc", "rc_dec"):
         return "reference counting"
-    if (f.name in ("map_probe", "hash_key", "rt_map_get", "rt_map_has", "map_collect", "fn_json____record",
-                   "rt_str_eq", "rt_list_push") or f.lib and has(callers, "map_probe", "rt_str_eq")):
-        return "key lookup, key and value lists"
+    if has(f.inlined, "map_collect") or "map_collect" in near:
+        return "key and value lists"
     if (has(f.inlined, "floatfmt", "is_written_whole")
             or "floatfmt" in " ".join(near) and (f.lib or f.name.startswith(("rt_bytes", "bytes_", "rt_stack")))):
         return "number formatting"
@@ -174,8 +172,11 @@ def stringify_category(f):
 
 
 def for_key_lists(f):
-    return has(" ".join(f.callers), "rt_sort_with", "fn_json____record", "map_collect", "learn_shape", "open_object",
-               "rt_map_")
+    """In every row: the lists `keys()` and `values()` make for each object. They
+    are the only lists the writer drops while it runs, from the typed free
+    function of their `Job`."""
+    return (has(" ".join(f.callers) + f.inlined, "map_collect", "lst_drop")
+            or f.name == "rc_free" and " ".join(f.callers[:1]).startswith("free_T"))
 
 
 PARSE = ["allocation", "freeing the old tree", "map insert", "reference counting", "string build", "numbers",
@@ -217,7 +218,7 @@ def shares(found, op):
     for f in found:
         c = category(f)
         counts[c] += 1
-        if c == "allocation and free" and for_key_lists(f):
+        if op == "stringify" and for_key_lists(f):
             counts[KEY_LISTS] += 1
         if c == "other":
             unplaced["%s < %s" % (f.name, " < ".join(f.callers[:2]))] += 1

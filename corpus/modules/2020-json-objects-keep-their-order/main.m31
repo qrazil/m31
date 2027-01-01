@@ -1,0 +1,76 @@
+import encoding.json;
+
+/* An object keeps the order of its keys from the document to the value and
+ * back to text. A repeated key keeps its first place and its last value.
+ * Each document is written compact, pretty, from a deep copy and from
+ * `parse_doc`; the last two have to give the same text as the first. */
+str written(json.Value value, int indent = 0) {
+    match (json.stringify(value, indent: indent)) {
+        case Ok(str text): {
+            return text;
+        }
+        case Err(json.Error error): {
+            return "stringify error: " + error.to_str();
+        }
+    }
+}
+
+json.Value read(str text) {
+    match (json.parse(text)) {
+        case Ok(json.Value value): {
+            return value;
+        }
+        case Err(json.Error error): {
+            trap(error.to_str());
+        }
+    }
+}
+
+str through_doc(str text) {
+    match (json.parse_doc(text)) {
+        case Ok(json.Doc doc): {
+            return written(doc.root().to_value());
+        }
+        case Err(json.Error error): {
+            return error.to_str();
+        }
+    }
+}
+
+void show(str label, str text) {
+    json.Value value = read(text);
+    str compact = written(value);
+    print(label + ": " + compact);
+    print(written(value, indent: 2));
+    if (written(value.deep_copy()) != compact) {
+        print("deep_copy differs: " + written(value.deep_copy()));
+    }
+    if (through_doc(text) != compact) {
+        print("parse_doc differs: " + through_doc(text));
+    }
+}
+
+show("order", "{\"z\": 1, \"a\": 2, \"m\": 3, \"B\": 4, \"\": 5}");
+show("repeated", "{\"b\": 1, \"a\": 2, \"b\": 3, \"c\": 4, \"a\": {\"y\": 0, \"x\": 1, \"y\": 2}}");
+// The same key with and without an escape is one key.
+show("escaped", "{\"t\\tb\": 1, \"q\\\"\\\\\": 2, \"\\u0062\": 3, \"a\": 4, \"b\": 5, \"é\": 6, \"\\u00e9\": 7, \"\\u0001\": 8}");
+show("nested", "{\"z\": {\"y\": {\"b\": [], \"a\": {}}, \"x\": [{\"d\": 1, \"c\": 2}, {\"c\": 3, \"d\": 4}]}, \"a\": null}");
+show("empty", "{\"b\": {}, \"a\": {}, \"c\": [{}, {}]}");
+show("empty document", "{}");
+// More keys than an OrderedMap searches without its hash table, one repeated.
+List<str> members = [];
+for (int index in 0 .. 40) {
+    members.push("\"k" + ((index * 17) % 40).to_str() + "\":" + index.to_str());
+}
+str wide = members.join(",");
+print("wide kept: " + (written(read("{" + wide + "}")) == "{" + wide + "}").to_str());
+print("wide, k17 repeated: " + written(read("{" + wide + ",\"k17\":-1}")));
+print("same through parse_doc: " + (through_doc("{" + wide + ",\"k17\":-1}") == written(read("{" + wide + ",\"k17\":-1}"))).to_str());
+// By hand: a replaced member stays, one removed and set again goes last.
+json.Value made = json.Value.Object({"z": json.Value.Int(1), "a": json.Value.Int(2), "m": json.Value.Int(3)});
+made.members().set("a", json.Value.Str("new"));
+print(written(made));
+made.members().remove("z");
+made.members().set("z", json.Value.Null);
+print(written(made));
+print(made.members().keys().join(","));
