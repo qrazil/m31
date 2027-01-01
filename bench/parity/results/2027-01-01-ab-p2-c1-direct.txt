@@ -1,0 +1,10 @@
+# ab p2-c1 direct: before vs after m31 binaries, interleaved ABBA
+# date: 2027-01-01T10:53:49-06:00; base: 7fa517d7f01463e3af292d55e222aba6ba5c5524; patch: p2-c1.patch (cce6c2244132)
+# pinned to core 11 with taskset; rounds: 5 plus one untimed run each
+# load average at start: 1.64 2.05 2.10
+# time = median user+sys CPU seconds; delta% = after/before - 1; spread% = max IQR/median; NOISY when spread% > 10
+# workload            before     after   delta%  spread% load
+nbody                 0.6760    0.5998    -11.3      1.3 1.81
+fib                   1.5888    1.6078     +1.2      7.1 1.58
+stdlib_format         1.1758    1.2388     +5.4      6.9 2.38
+# load average at end: 2.38 2.14 2.12

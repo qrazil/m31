@@ -616,8 +616,8 @@ fn locks_in_loops(
 ) -> String {
     let lines = locks.iter().filter(|l| l.in_loop).map(|l| {
         format!(
-            "{}: `{}` is called in a loop, and {} is locked for each call: another argument \
-             could be a second name for a part of it\n",
+            "{}: `{}` is called in a loop, and for each call it locks {}: another argument \
+             could be a second name for a part of that\n",
             shown_place(files, &(l.module.clone(), l.span)),
             l.callee,
             l.what

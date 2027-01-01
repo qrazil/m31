@@ -483,8 +483,8 @@ fn verbose_lists_the_locks_in_loops() {
     assert_eq!(run(&[]), "");
     assert_eq!(
         run(&["--verbose"]),
-        "a.m31:6: `add` is called in a loop, and `from` is locked for each call: \
-         another argument could be a second name for a part of it\n"
+        "a.m31:6: `add` is called in a loop, and for each call it locks `from`: \
+         another argument could be a second name for a part of that\n"
     );
 }
 

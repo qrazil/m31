@@ -61,6 +61,9 @@ impl Set {
 pub struct Types {
     /// The types an interface value can hold, by the interface.
     behind: HashMap<u32, Set>,
+    /// Everything reached from an interface value, by the interface. Kept,
+    /// since one can hold hundreds of types and be asked about by as many.
+    beyond: HashMap<u32, Set>,
     /// Everything reached from an object of a type, the object included.
     deep: Vec<Set>,
     /// Everything reached from an object of a type, the object left out.
@@ -79,6 +82,7 @@ impl Types {
         let mut behind: HashMap<u32, Set> = HashMap::new();
         let mut t = Types {
             behind: HashMap::new(),
+            beyond: HashMap::new(),
             deep: vec![Set::default(); n],
             below: vec![Set::default(); n],
             changes: vec![false; n],
@@ -116,6 +120,10 @@ impl Types {
         }
         loop {
             let mut grew = false;
+            let beyond: HashMap<u32, Set> = (t.behind.iter())
+                .map(|(i, held)| (*i, t.from(held, &t.deep)))
+                .collect();
+            t.beyond = beyond;
             for (i, part) in parts.iter().enumerate() {
                 for p in part {
                     let held = t.reach(*p);
@@ -164,8 +172,7 @@ impl Types {
         s
     }
 
-    fn over(&self, t: IrTy, table: &[Set]) -> Set {
-        let held = self.held(t);
+    fn from(&self, held: &Set, table: &[Set]) -> Set {
         let mut out = Set::default();
         for i in held.iter() {
             if let Some(s) = table.get(i) {
@@ -182,12 +189,15 @@ impl Types {
 
     /// Everything a value of this type leads to, itself included.
     pub fn reach(&self, t: IrTy) -> Set {
-        self.over(t, &self.deep)
+        match t {
+            IrTy::Iface(i) => self.beyond.get(&i).cloned().unwrap_or_default(),
+            _ => self.from(&self.held(t), &self.deep),
+        }
     }
 
     /// The same without the object itself.
     pub fn below(&self, t: IrTy) -> Set {
-        self.over(t, &self.below)
+        self.from(&self.held(t), &self.below)
     }
 
     /// Whether the two can have a type in common.
