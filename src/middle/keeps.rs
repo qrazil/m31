@@ -449,7 +449,7 @@ impl Keeps {
                             dst, slot, args, ..
                         } => {
                             let s = *slot as usize;
-                            let dst = dst.filter(|d| is_ref(d)).map(at);
+                            let dst = dst.filter(&is_ref).map(at);
                             for (i, a) in args.iter().enumerate().filter(|(_, a)| is_ref(a)) {
                                 g.call(slots[s] + i, at(*a), dst);
                             }
@@ -458,7 +458,7 @@ impl Keeps {
                             }
                         }
                         Inst::Call { dst, func, args } => {
-                            let dst = dst.filter(|d| is_ref(d)).map(at);
+                            let dst = dst.filter(&is_ref).map(at);
                             if let Some(&c) = funcs.get(func) {
                                 for (i, a) in args.iter().enumerate().filter(|(_, a)| is_ref(a)) {
                                     match param(c, i) {
@@ -471,8 +471,7 @@ impl Keeps {
                                 }
                                 continue;
                             }
-                            let refs: Vec<Value> =
-                                args.iter().copied().filter(|a| is_ref(a)).collect();
+                            let refs: Vec<Value> = args.iter().copied().filter(&is_ref).collect();
                             if calls_reserved(func) {
                                 for a in &refs {
                                     g.edge(reserved, at(*a), Via::Argument);
