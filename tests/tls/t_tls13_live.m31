@@ -30,7 +30,7 @@ if (arguments[4] == "TLS_AES_128_GCM_SHA256") {
 } else if (arguments[4] != "TLS_CHACHA20_POLY1305_SHA256") {
     trap("t_tls13_live: unknown suite " + arguments[4]);
 }
-tls13record.Connection connection = tls13record.connection(io.buffer_of(TLS13_hex.decode(arguments[1])));
+tls13record.Connection<io.Buffer> connection = tls13record.connection(io.buffer_of(TLS13_hex.decode(arguments[1])));
 connection.use_suite(suite);
 bytes handshake_secret = TLS13_hex.decode(arguments[2]);
 bytes application_secret = TLS13_hex.decode(arguments[3]);

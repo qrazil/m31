@@ -90,12 +90,12 @@ str error_name(tls13record.Error error) {
 
 /* An in-memory peer: reads come from `inbound` at most CHUNK octets at a time,
  * writes pile up in `outbound` for the program to look at. */
-type Pipe {
+pub type Pipe {
     io.Buffer inbound;
     io.Buffer outbound;
 }
 
-Result<bytes, io.Error> Pipe.read(int max_length) {
+pub Result<bytes, io.Error> Pipe.read(int max_length) {
     int count = max_length;
     if (count > CHUNK) {
         count = CHUNK;
@@ -103,19 +103,19 @@ Result<bytes, io.Error> Pipe.read(int max_length) {
     return inbound.read(count);
 }
 
-Result<bytes, io.Error> Pipe.read_all() {
+pub Result<bytes, io.Error> Pipe.read_all() {
     return inbound.read_all();
 }
 
-Result<bytes, io.Error> Pipe.read_until(bytes delim, int limit) {
+pub Result<bytes, io.Error> Pipe.read_until(bytes delim, int limit) {
     return inbound.read_until(delim, limit);
 }
 
-Result<int, io.Error> Pipe.write(bytes data) {
+pub Result<int, io.Error> Pipe.write(bytes data) {
     return outbound.write(data);
 }
 
-Result<bool, io.Error> Pipe.close() {
+pub Result<bool, io.Error> Pipe.close() {
     return Result<bool, io.Error>.Ok(true);
 }
 
@@ -145,7 +145,7 @@ void sent_data(str what, Result<int, tls13record.Error> result) {
     }
 }
 
-bytes handshake_of(tls13record.Connection connection) {
+bytes handshake_of<S>(tls13record.Connection<S> connection) {
     match (connection.receive_handshake()) {
         case Ok(bytes message): {
             return message;
@@ -156,7 +156,7 @@ bytes handshake_of(tls13record.Connection connection) {
     }
 }
 
-bytes application_of(tls13record.Connection connection) {
+bytes application_of<S>(tls13record.Connection<S> connection) {
     match (connection.receive_application()) {
         case Ok(bytes data): {
             return data;
@@ -177,7 +177,7 @@ bytes handshake_message(int kind, bytes body) {
 
 void scripted(bytes wire) {
     Pipe peer = pipe(wire);
-    tls13record.Connection connection = tls13record.connection(peer);
+    tls13record.Connection<Pipe> connection = tls13record.connection(peer);
     connection.install_write_keys(write_secret());
     sent("change_cipher_spec", connection.send_change_cipher_spec());
     sent("handshake", connection.send_handshake(handshake_message(11, pattern(39996, 5, 7))));
@@ -257,7 +257,7 @@ bytes plain(int content_type, bytes content) {
     return tls13record.plain_record(content_type, content);
 }
 
-str step_receive(tls13record.Connection connection) {
+str step_receive<S>(tls13record.Connection<S> connection) {
     match (connection.receive()) {
         case Ok(tls13record.Message message): {
             match (message.kind) {
@@ -278,7 +278,7 @@ str step_receive(tls13record.Connection connection) {
     }
 }
 
-str step_handshake(tls13record.Connection connection) {
+str step_handshake<S>(tls13record.Connection<S> connection) {
     match (connection.receive_handshake()) {
         case Ok(bytes message): {
             return "hs:" + str(message.size());
@@ -289,7 +289,7 @@ str step_handshake(tls13record.Connection connection) {
     }
 }
 
-str step_application(tls13record.Connection connection) {
+str step_application<S>(tls13record.Connection<S> connection) {
     match (connection.receive_application()) {
         case Ok(bytes data): {
             if (data.size() == 0) {
@@ -306,7 +306,7 @@ str step_application(tls13record.Connection connection) {
 // mode 0: receive, 1: receive_handshake, 2: receive_application.
 void refusal(str name, bytes wire, bool is_read_protected, bool is_write_protected, int mode, int steps) {
     Pipe peer = pipe(wire);
-    tls13record.Connection connection = tls13record.connection(peer);
+    tls13record.Connection<Pipe> connection = tls13record.connection(peer);
     if (is_read_protected) {
         sent("read keys", connection.install_read_keys(read_secret()));
     }
@@ -432,7 +432,7 @@ void key_change_refusals() {
     bytes message_a = handshake_message(2, pattern(8, 1, 1));
     bytes partial = joined(message_a, [11, 0]);
     Pipe peer = pipe(plain(22, partial));
-    tls13record.Connection connection = tls13record.connection(peer);
+    tls13record.Connection<Pipe> connection = tls13record.connection(peer);
     print("case key_change_with_partial_message | " + step_handshake(connection) + " |");
     match (connection.install_read_keys(read_secret())) {
         case Ok: {
@@ -451,7 +451,7 @@ void key_change_refusals() {
         }
     }
     Pipe whole = pipe(plain(22, joined(message_a, message_a)));
-    tls13record.Connection second = tls13record.connection(whole);
+    tls13record.Connection<Pipe> second = tls13record.connection(whole);
     print("case key_change_with_whole_message_buffered | " + step_handshake(second) + " |");
     match (second.install_read_keys(read_secret())) {
         case Ok: {
@@ -498,7 +498,7 @@ net.Conn accepted(net.Listener listener) {
     }
 }
 
-bytes application_until(tls13record.Connection connection, int total) {
+bytes application_until<S>(tls13record.Connection<S> connection, int total) {
     bytes got = [];
     while (got.size() < total) {
         bytes data = application_of(connection);
@@ -515,8 +515,8 @@ void loopback(tls13schedule.Suite suite, str label) {
     net.Listener listener = listening();
     net.Conn client_socket = connected(listener);
     net.Conn server_socket = accepted(listener);
-    tls13record.Connection client = tls13record.connection(client_socket);
-    tls13record.Connection server = tls13record.connection(server_socket);
+    tls13record.Connection<net.Conn> client = tls13record.connection(client_socket);
+    tls13record.Connection<net.Conn> server = tls13record.connection(server_socket);
     client.use_suite(suite);
     server.use_suite(suite);
     bytes up_key = pattern(suite.hash_size(), 5, 9);
@@ -543,8 +543,8 @@ void loopback(tls13schedule.Suite suite, str label) {
     print(prefix + "client end " + describe(application_of(client)));
     net.Conn cut_client_socket = connected(listener);
     net.Conn cut_server_socket = accepted(listener);
-    tls13record.Connection cut_client = tls13record.connection(cut_client_socket);
-    tls13record.Connection cut_server = tls13record.connection(cut_server_socket);
+    tls13record.Connection<net.Conn> cut_client = tls13record.connection(cut_client_socket);
+    tls13record.Connection<net.Conn> cut_server = tls13record.connection(cut_server_socket);
     cut_client.use_suite(suite);
     cut_server.use_suite(suite);
     cut_client.install_write_keys(up_key);
