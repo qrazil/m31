@@ -1213,7 +1213,8 @@ does the program do anything for this; a loop without such a call has no cost.
 
 An item has the header of an object, so a `Point` of two `int`s takes 24 bytes.
 In an arena (§7.6) the list and its items are there; a buffer that the list has
-outgrown stays until the arena ends, so `reserve` is worth more there. In
+outgrown stays until the arena ends, up to 256 KB of it, so `reserve` is worth
+more there. In
 `stack(..)` the list itself is in the frame, and its items and what is built
 for them are on the heap.
 
@@ -3016,7 +3017,8 @@ program keeps up to 4.5 MB of the chunks when arenas end, for the next ones;
 the rest goes back to the system. A
 collection that outgrows its buffer leaves the old one behind until the arena
 ends, so a structure that lives long and is edited all the time belongs on the
-heap. `m31c -heapwatch` (docs/heap-watch.md) shows how much of the arenas is
+heap. From 256 KB on, the buffer of a list or a `bytes` has a chunk of its own
+and grows with it instead; a map always needs a second table to grow into. `m31c -heapwatch` (docs/heap-watch.md) shows how much of the arenas is
 still in use.
 
 ### 7.7 `stack`
