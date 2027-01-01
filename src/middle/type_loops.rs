@@ -123,6 +123,19 @@ impl Graph {
         comp
     }
 
+    /// The number of the loop each type is in, from 1, and 0 for a type that
+    /// is in none.
+    pub fn group_of(&self) -> Vec<u32> {
+        let comp = self.components(&self.out());
+        let mut looped = vec![false; self.nodes.len()];
+        for l in self.links.iter().filter(|l| comp[l.from] == comp[l.to]) {
+            looped[comp[l.from]] = true;
+        }
+        comp.iter()
+            .map(|&c| if looped[c] { c as u32 + 1 } else { 0 })
+            .collect()
+    }
+
     /// The shortest way from `start` back to `start`, as links.
     fn shortest(&self, out: &[Vec<usize>], comp: &[usize], start: usize) -> Option<Vec<usize>> {
         let mut came: Vec<Option<usize>> = vec![None; self.nodes.len()];

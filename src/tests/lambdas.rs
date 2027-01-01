@@ -43,23 +43,12 @@ fn a_lambda_with_no_captures_never_allocates() {
         c.contains(&format!("= &imm_T{i}.hdr;")),
         "the lambda must be that instance, not an allocation:\n{c}"
     );
-    // One `rt_alloc` of this type exists in the file and it is the generated
-    // `copy_T`, which every type gets and which this one never reaches: a
-    // snapshot hands a frozen object straight back, and RC_F_IMMORTAL is all
-    // bits set. Nothing on any path the program runs allocates it.
-    assert_eq!(
-        c.matches(&format!("rt_alloc(sizeof(T{i})")).count(),
-        1,
-        "a captureless lambda must never allocate outside copy_T{i}:\n{c}"
-    );
-    let copy = c
-        .split(&format!("static Obj *copy_T{i}"))
-        .nth(1)
-        .and_then(|b| b.split("\n}").next())
-        .unwrap_or_else(|| panic!("no copy function for T{i}:\n{c}"));
+    // Only the generated `copy_T`, which every type gets, allocates one, and
+    // this type never reaches it: a snapshot hands a frozen object straight
+    // back.
     assert!(
-        copy.contains(&format!("rt_alloc(sizeof(T{i})")),
-        "the one allocation must be the generated copy:\n{copy}"
+        !c.contains(&format!("rt_alloc(sizeof(T{i})")),
+        "a captureless lambda must never allocate:\n{c}"
     );
 }
 

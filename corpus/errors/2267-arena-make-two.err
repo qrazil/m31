@@ -1,0 +1,4 @@
+corpus/errors/2267-arena-make-two.m31:6:8: `make` takes one argument: the object to build in the arena
+  |
+6 | P p = a.make(P(1), P(2));
+  |        ^

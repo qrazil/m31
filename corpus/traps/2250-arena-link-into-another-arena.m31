@@ -1,0 +1,12 @@
+// Two arenas may not hold each other, so a link between objects whose types
+// can lead back stays inside one arena.
+type Node {
+    int v;
+    Option<Node> next;
+}
+
+Arena a = Arena();
+Arena b = Arena();
+Node n = a.make(Node(1, Option<Node>.None));
+Node m = b.make(Node(2, Option<Node>.Some(n)));
+print(m.v);

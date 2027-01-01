@@ -1,0 +1,11 @@
+// The same for an object on the heap whose type can lead back.
+type Node {
+    int v;
+    List<Node> next;
+}
+
+List<Node> none = [];
+Node heap = Node(1, none);
+Arena a = Arena();
+Node n = a.make(Node(2, []));
+n.next.push(heap);

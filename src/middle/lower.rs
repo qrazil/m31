@@ -21,6 +21,7 @@ use crate::front::diag::{Diag, Span};
 use crate::middle::ir::{self, BlockId, Inst, IrTy, Rt, Term, TypeDef, Value};
 use crate::middle::type_loops::Graph;
 
+mod arena;
 mod builtins;
 mod consts;
 mod decl;
@@ -341,6 +342,17 @@ pub struct Lowerer {
     /// What the loop check needs, when it was asked for
     /// (src/middle/lower/loops.rs).
     type_loops: Option<loops::LoopLog>,
+    /// Whether the program uses `Arena` at all.
+    arenas: bool,
+    /// The handle of the arena whose `make(..)` is being lowered: what is
+    /// built meanwhile goes there (src/middle/lower/arena.rs).
+    make_arena: Option<Value>,
+    /// What the `make` that is lowered next is wanted at.
+    make_want: Option<Ty>,
+    /// The values of this function that were built in an arena, and the type
+    /// of everything the program builds in one.
+    arena_made: std::collections::HashSet<Value>,
+    arena_types: Vec<IrTy>,
 }
 
 /// Every builtin function, whether it lives in `sigs` (`concat`) or is
@@ -686,6 +698,7 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
             Some("Map") => Rt::Map(id),
             Some("OrderedMap") => Rt::OrderedMap(id),
             Some("Chan") => Rt::Chan(id),
+            None if t.name == ir::ARENA => Rt::Arena(id),
             _ => Rt::User(id),
         })
     };
@@ -722,7 +735,9 @@ pub fn lower_program(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
         let mut lw = Lowerer::new();
         lw.forced_boxed = boxed.clone();
         lw.demote = Rc::clone(&asked);
-        let log = graph.is_some().then(loops::LoopLog::default);
+        // The runtime is told the loops too, when there are arenas.
+        let arenas = p.types.iter().any(|t| t.name == ir::ARENA);
+        let log = (arenas || graph.is_some()).then(loops::LoopLog::default);
         lw.type_loops = log.clone();
         let lowered = lw.lower_program(p);
         // Asked for whether the attempt ended in an error or not.
@@ -737,8 +752,23 @@ pub fn lower_program(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
             continue;
         }
         let mut m = lowered?; // an error is a real diagnostic, for the person
-        if let (Some(graph), Some(log)) = (graph.as_deref_mut(), &log) {
-            *graph = loops::finish(log, &m);
+        if let Some(log) = &log {
+            let g = loops::finish(log, &m);
+            if arenas {
+                let groups = g.group_of();
+                let of = |t: &IrTy| t.type_id().map_or(0, |i| groups[i as usize]);
+                let made: BTreeSet<u32> = m.arena_types.iter().map(of).collect();
+                for (i, t) in m.types.iter_mut().enumerate() {
+                    t.group = groups[i];
+                    if t.group != 0 && made.contains(&t.group) {
+                        // Only the number counts, not what kind of type.
+                        m.arena_types.push(IrTy::Iface(i as u32));
+                    }
+                }
+            }
+            if let Some(graph) = graph.as_deref_mut() {
+                *graph = g;
+            }
         }
         // docs/perf-board.md item 1, second half: hoist an
         // Array/List/bytes' data pointer and length out of a loop
@@ -1054,6 +1084,11 @@ impl Lowerer {
             locs: vec![("?".to_string(), 0)],
             loc_ids: HashMap::new(),
             type_loops: None,
+            arenas: false,
+            make_arena: None,
+            make_want: None,
+            arena_made: std::collections::HashSet::new(),
+            arena_types: Vec::new(),
         }
     }
 
@@ -1122,6 +1157,7 @@ impl Lowerer {
         // of one type would disagree about its shape.
         self.value_enum = value_enums(p, &self.forced_boxed);
         self.type_ir = declared_ir(p, &self.value_enum);
+        self.arenas = self.type_ir.contains_key(ir::ARENA);
 
         // Type table first: signatures and field types may refer to any type,
         // including one declared later in the file.
@@ -1163,6 +1199,7 @@ impl Lowerer {
             self.type_const.push(t.is_const);
             self.typedefs.push(TypeDef {
                 ordered: false,
+                group: 0,
                 name: t.name.clone(),
                 fields,
                 variants,
@@ -1173,7 +1210,8 @@ impl Lowerer {
                     || t.name.starts_with("Array$")
                     || t.name.starts_with("List$")
                     || t.name.starts_with("Map$")
-                    || t.name.starts_with("OrderedMap$"),
+                    || t.name.starts_with("OrderedMap$")
+                    || t.name == ir::ARENA,
                 is_distinct: t.distinct_base.is_some(),
                 vtable: Vec::new(),
                 // Filled in once every method is known, beside the vtable.
@@ -1560,6 +1598,7 @@ impl Lowerer {
             strings: self.strings,
             statics: self.static_objs,
             types: self.typedefs,
+            arena_types: self.arena_types,
             iface_slots: self.iface_slots,
             prim_targets,
             natives,
@@ -1593,11 +1632,14 @@ impl Lowerer {
             .expect("unknown block");
     }
 
-    fn push(&mut self, i: Inst) {
+    fn push(&mut self, mut i: Inst) {
         debug_assert!(
             self.blocks[self.cur].term.is_none(),
             "instruction after terminator"
         );
+        if let Some(arena) = self.make_arena {
+            self.build_in(arena, &mut i);
+        }
         // Heap watch: every allocation is preceded, in its own block, by
         // the line it is made at (`Inst::Site`).
         let allocates = match &i {

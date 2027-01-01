@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 
-use super::ir::{Func, Inst, IrTy, Module, Term, TypeDef, Value};
+use super::ir::{arena_call, without_arena, Func, Inst, IrTy, Module, Term, TypeDef, Value};
 
 /// What may happen to one object, as seen from the function that holds it.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -180,7 +180,9 @@ fn runtime(func: &str) -> Runtime {
         "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get" | "rt_chan_recv" => {
             Runtime::Takes
         }
-        "rt_seq_clone" | "rt_map_clone" | "rt_map_keys" | "rt_map_values" => Runtime::Copies,
+        "rt_seq_clone" | "rt_map_clone" | "rt_clone" | "rt_map_keys" | "rt_map_values" => {
+            Runtime::Copies
+        }
         "rt_array_new" | "rt_list_repeat" => Runtime::Fills,
         // A piece of a str holds the str it was cut from (rt.h, StrPiece).
         "rt_str_substr" | "rt_str_split" | "rt_str_trim" => Runtime::Fills,
@@ -194,7 +196,8 @@ fn runtime(func: &str) -> Runtime {
         | "rt_list_clear" | "rt_map_new" | "rt_map_has" | "rt_map_remove" | "rt_map_len"
         | "rt_map_clear" | "rt_seq_slice" | "rt_seq_reverse" | "rt_seq_contains"
         | "rt_seq_index_of" | "rt_sort_int" | "rt_sort_float" | "rt_sort_str" | "rt_sort_obj"
-        | "rt_chan_new" | "rt_chan_close" | "rt_concat" => Runtime::Reads,
+        | "rt_chan_new" | "rt_chan_close" | "rt_concat" | "rt_arena_new" | "rt_arena_hold"
+        | "rt_arena_unhold" => Runtime::Reads,
         // Text and bytes, one by one: a raw address (`rt_str_data_addr`)
         // says nothing about the object it came from, and is not here.
         "rt_str_byte_at"
@@ -414,7 +417,7 @@ impl Keeps {
             for bl in &f.blocks {
                 for inst in &bl.insts {
                     match inst {
-                        Inst::Alloc { dst, tid } => {
+                        Inst::Alloc { dst, tid, .. } => {
                             // The destructor is given the object at its end.
                             if let Some(d) = &m.types[*tid as usize].destructor {
                                 match funcs.get(d).and_then(|&d| param(d, 0)) {
@@ -470,6 +473,8 @@ impl Keeps {
                                 }
                                 continue;
                             }
+                            // The arena a call builds in is only read.
+                            let (func, args) = without_arena(func, args);
                             let refs: Vec<Value> = args.iter().copied().filter(is_ref).collect();
                             if calls_reserved(func) {
                                 for a in &refs {
@@ -603,7 +608,7 @@ fn made_here(m: &Module, f: &Func) -> Vec<Made> {
     let mut made = vec![Made::Elsewhere; f.types.len()];
     for inst in f.blocks.iter().flat_map(|b| &b.insts) {
         match inst {
-            Inst::Alloc { dst, tid } => {
+            Inst::Alloc { dst, tid, .. } => {
                 made[dst.0 as usize] = if is_lambda(&m.types[*tid as usize]) {
                     Made::Lambda
                 } else {
@@ -613,7 +618,7 @@ fn made_here(m: &Module, f: &Func) -> Vec<Made> {
             Inst::Call {
                 dst: Some(d), func, ..
             } if matches!(
-                func.as_str(),
+                arena_call(func).unwrap_or(func),
                 "rt_list_new"
                     | "rt_list_repeat"
                     | "rt_array_new"
@@ -621,6 +626,7 @@ fn made_here(m: &Module, f: &Func) -> Vec<Made> {
                     | "rt_map_new"
                     | "rt_map_clone"
                     | "rt_seq_clone"
+                    | "rt_clone"
             ) =>
             {
                 made[d.0 as usize] = Made::Here

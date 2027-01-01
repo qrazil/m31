@@ -32,7 +32,7 @@ has to know.
 
 | memory | how the free knows |
 |---|---|
-| a counted object, a channel | `spare` in its header: 1 is ours, 0 is glibc's (`obj_new`, `obj_free` in `rt.c`) |
+| a counted object, a channel | the low 8 bits of `spare` in its header (`RC_SPARE_SOURCE`): 1 is ours, 0 is glibc's (`obj_new`, `obj_free` in `rt.c`) |
 | the buffer of a List, Map, bytes or Chan | its capacity gives the size (`rt_buf_free`, `rt_buf_resize`) |
 | everything else | always glibc's `malloc` and `free` |
 

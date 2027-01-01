@@ -1,0 +1,9 @@
+// A channel that can carry the object itself would be a way back.
+type Node {
+    int v;
+    Chan<Node> home;
+}
+
+Arena a = Arena();
+Node n = a.make(Node(1, Chan<Node>(1)));
+print(n.v);

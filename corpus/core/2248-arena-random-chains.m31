@@ -1,0 +1,228 @@
+// Random chains of objects on the heap and in arenas that hold each other in
+// every allowed way, with references dropped in random order. In the end
+// every destructor has run exactly once (and the harness checks that nothing
+// is alive).
+type Count {
+    int made = 0;
+    int gone = 0;
+}
+
+type Res {
+    Count count;
+    int id;
+}
+
+void Res.drop() {
+    count.gone = count.gone + 1;
+}
+
+type Tail {
+    int height;
+    Res res;
+}
+
+// `height` orders the arenas: an object refers only to lower ones. A leaf on
+// the heap has the height of the highest tail it holds, or -1, and `limit` is
+// that of the lowest node that holds the leaf.
+type Leaf {
+    bool heap;
+    int height;
+    Res res;
+    List<Res> more;
+    List<Tail> tails;
+    int limit = 1000;
+}
+
+type Node {
+    int home;
+    int height;
+    Count count;
+    Leaf leaf;
+    List<Node> next;
+    Map<int, Leaf> leaves;
+    str text;
+}
+
+void Node.drop() {
+    count.gone = count.gone + 1;
+    if (next.size() > 0 && next[0].home != home) {
+        trap("a link left its arena");
+    }
+}
+
+// Holds a node from outside its loop group: in another arena or on the heap.
+type Top {
+    int height;
+    int home;
+    Node node;
+    Node other;
+    List<Top> more;
+}
+
+int lower(int a, int b) {
+    if (a < b) {
+        return a;
+    }
+    return b;
+}
+
+type World {
+    Count count;
+    int seed;
+    int arenas = 0;
+    List<Arena> homes = [];
+    List<int> ids = [];
+    List<int> heights = [];
+    List<Node> nodes = [];
+    List<Leaf> leaves = [];
+    List<Top> tops = [];
+}
+
+int World.rand(int n) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return (seed >> 8) % n;
+}
+
+Res World.res() {
+    count.made = count.made + 1;
+    return Res(count, count.made);
+}
+
+Leaf World.leaf() {
+    Res r = res();
+    if (rand(3) == 0) {
+        List<Res> more = [res()];
+        return Leaf(true, -1, r, more, []);
+    }
+    int i = rand(homes.size());
+    Leaf l = homes[i].make(Leaf(false, heights[i], r, [], []));
+    l.more.push(res());
+    return l;
+}
+
+void World.home() {
+    arenas = arenas + 1;
+    if (homes.size() < 12) {
+        homes.push(Arena());
+        ids.push(arenas);
+        heights.push(rand(100));
+        return;
+    }
+    int i = rand(homes.size());
+    homes[i] = Arena();
+    ids[i] = arenas;
+    heights[i] = rand(100);
+}
+
+Node World.node() {
+    int i = rand(homes.size());
+    count.made = count.made + 1;
+    Leaf l = Leaf(true, -1, res(), [], []);
+    if (leaves.size() > 0 && leaves[0].height < heights[i]) {
+        l = leaves[0];
+    }
+    l.limit = lower(l.limit, heights[i]);
+    str line = "a text long enough to be cut " + i.to_str();
+    str piece = line.substr(rand(5), 20);
+    return homes[i].make(Node(ids[i], heights[i], count, l, [], {}, piece));
+}
+
+Top World.top(Node n) {
+    int i = rand(homes.size());
+    if (heights[i] > n.height) {
+        return homes[i].make(Top(heights[i], ids[i], n, n, []));
+    }
+    return Top(1000, 0, n, n, []);
+}
+
+// A tail of some arena goes into a leaf that arenas may hold already.
+void World.tail(Leaf l) {
+    int i = rand(homes.size());
+    Res r = res();
+    if (l.heap && heights[i] < l.limit) {
+        l.tails.push(homes[i].make(Tail(heights[i], r)));
+        l.height = 0 - lower(0 - l.height, 0 - heights[i]);
+    } else if (!l.heap && heights[i] < l.height) {
+        l.tails.push(homes[i].make(Tail(heights[i], r)));
+    }
+}
+
+void World.step() {
+    int op = rand(17);
+    if (op == 0 && rand(4) == 0) {
+        home();
+    } else if (op < 4) {
+        nodes.push(node());
+    } else if (op < 6) {
+        leaves.push(leaf());
+    } else if (op == 6 && nodes.size() > 0) {
+        tops.push(top(nodes[rand(nodes.size())]));
+    } else if (op < 9 && nodes.size() > 1) {
+        Node a = nodes[rand(nodes.size())];
+        Node b = nodes[rand(nodes.size())];
+        if (a.home == b.home) {
+            a.next.push(b);
+        }
+    } else if (op < 11 && nodes.size() > 0 && leaves.size() > 0) {
+        Node n = nodes[rand(nodes.size())];
+        Leaf l = leaves[rand(leaves.size())];
+        if (l.height < n.height) {
+            l.limit = lower(l.limit, n.height);
+            n.leaf = l;
+            n.leaves.set(rand(6), l);
+        }
+    } else if (op == 11 && tops.size() > 1) {
+        Top a = tops[rand(tops.size())];
+        Top b = tops[rand(tops.size())];
+        if (b.node.height < a.height) {
+            a.other = b.node;
+        }
+        if (b.home == a.home && b.home > 0) {
+            a.more.push(b);
+        }
+    } else if (op == 12 && nodes.size() > 0) {
+        Node n = nodes[rand(nodes.size())];
+        if (n.next.size() > 0) {
+            n.next.remove_at(rand(n.next.size()));
+        } else {
+            n.leaf = Leaf(true, -1, res(), [], []);
+            n.leaves.remove(rand(6));
+        }
+    } else if (op == 13 && nodes.size() > 0) {
+        nodes.remove_at(rand(nodes.size()));
+    } else if (op == 14 && leaves.size() > 0) {
+        leaves.remove_at(rand(leaves.size()));
+    } else if (op == 16 && leaves.size() > 0) {
+        tail(leaves[rand(leaves.size())]);
+    } else if (op == 15 && tops.size() > 0) {
+        tops.remove_at(rand(tops.size()));
+    }
+    if (nodes.size() > 60) {
+        nodes.remove_at(0);
+        nodes.remove_at(rand(nodes.size()));
+    }
+    if (leaves.size() > 40) {
+        leaves.remove_at(0);
+    }
+    if (tops.size() > 30) {
+        tops.remove_at(0);
+    }
+}
+
+Count run(int seed, int steps) {
+    Count count = Count();
+    World w = World(count, seed);
+    w.home();
+    w.home();
+    for (int i in 0..steps) {
+        w.step();
+    }
+    return count;
+}
+
+int STEPS = 40000;
+for (int seed in 1..4) {
+    Count c = run(seed, STEPS);
+    print(c.made == c.gone);
+    print(c.made > STEPS / 3);
+}

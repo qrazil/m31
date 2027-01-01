@@ -150,6 +150,11 @@ typedef struct {
     /* What the allocator for small blocks holds, by class (alloc.h); entry 0
      * is its spare pages. All 0 in a file from before it, or with glibc. */
     RtMemUse mem[RT_MEM_CLASSES];
+    /* Arenas alive now, and the bytes of all of them (hw_arena_add). */
+    int64_t  arenas;
+    int64_t  arena_bytes;     /* in chunks */
+    int64_t  arena_outgrown;  /* in buffers a larger one has replaced */
+    int64_t  arena_reachable; /* reachable from outside, when last measured */
 } HwHeader;
 
 /* ---- process state ---------------------------------------------------- */
@@ -224,6 +229,7 @@ static void hw_trace_owner(Obj *o, void *task, bool birth);
 
 _Static_assert(offsetof(HwHeader, mem) == 280 && RT_MEM_CLASSES == 33 && sizeof(HwHeader) <= HW_PAGE,
                "src/tools/heapwatch.rs reads `mem` there");
+_Static_assert(offsetof(HwHeader, arenas) == 808, "and the arenas there");
 
 static inline uint32_t hw_now(void) {
     return __atomic_load_n(&hw_minute_now, __ATOMIC_RELAXED);
@@ -1628,7 +1634,9 @@ static void hw_edge_add(Obj *h, Obj *v, uint32_t where) {
 /* An immortal is never traced: its record is a type's own, site 0. Only
  * `ty` is read, which never changes once an object is made. */
 static bool hw_is_traced(const Obj *v) {
-    if (v == NULL) return false;
+    /* An arena's objects are not freed one by one, and `m31c -heapwatch`
+     * reports them together (hw_arena_add). */
+    if (v == NULL || (v->flags & RC_F_ARENA) != 0) return false;
     uint32_t s = hw_site(v);
     return s != 0 && __atomic_load_n(&hw_traced[s], __ATOMIC_RELAXED) != 0;
 }
@@ -2471,6 +2479,132 @@ void rt_hw_receive(Obj *v) {
     HwHot *h = rt_hw_task_slot;
     if (h == NULL) return;
     hw_adopt(v, 62 - h->depth);
+}
+
+/* ---- arenas -------------------------------------------------------------
+ *
+ * An arena's objects are neither sampled nor counted one by one: none is
+ * freed before the others. What can go wrong with an arena is that it grows
+ * and little of it is still in use. So the ledger has four numbers for all
+ * arenas together: how many there are, their bytes, how many of those a
+ * larger buffer has replaced, and how many can still be reached from a
+ * reference outside the arena.
+ *
+ * The last one takes a walk, the only one in heap watch. Its owner does it
+ * when the arena needs another chunk and has grown by a quarter since the
+ * last time, so all walks together are linear in the arena's size. */
+static void hw_arena_add(RtArena *a, int64_t n, int64_t bytes, int64_t outgrown, int64_t reachable) {
+    if (!hw_on) return;
+    __atomic_add_fetch(&hw_head->arenas, n, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&hw_head->arena_bytes, bytes - a->seen_bytes, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&hw_head->arena_outgrown, outgrown - a->seen_outgrown, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&hw_head->arena_reachable, reachable - a->seen_reachable, __ATOMIC_RELAXED);
+    a->seen_bytes = bytes;
+    a->seen_outgrown = outgrown;
+    a->seen_reachable = reachable;
+}
+
+static RtArenaWord *hw_arena_word(Obj *o) {
+    return (RtArenaWord *)(void *)o - 1;
+}
+
+typedef struct {
+    RtArena *a;
+    Obj    **todo;
+    size_t   len, cap;
+} HwReach;
+
+static void hw_reach_visit(void *ctx, Obj *c, const TypeInfo *ty) {
+    (void)ty;
+    HwReach *w = ctx;
+    if (c == NULL || (c->flags & RC_F_ARENA) == 0 || rt_arena_of(c) != w->a) return;
+    RtArenaWord *word = hw_arena_word(c);
+    if ((word->words & ARENA_SEEN) != 0) return;
+    word->words |= ARENA_SEEN;
+    if (w->len == w->cap) {
+        w->cap = w->cap == 0 ? 256 : w->cap * 2;
+        Obj **bigger = realloc(w->todo, w->cap * sizeof *bigger);
+        if (bigger == NULL) rt_trap("out of memory");
+        w->todo = bigger;
+    }
+    w->todo[w->len++] = c;
+}
+
+/* The bytes of the buffer `o` has now. */
+static int64_t hw_buffer_bytes(const Obj *o, const TypeInfo *ty) {
+    if (ty == &rt_lst_val_type || ty == &rt_lst_ref_type) {
+        const Lst *l = (const Lst *)o;
+        return l->cap * elem_slots(l->elem) * (int64_t)sizeof(int64_t);
+    }
+    if (ty == &rt_bytes_type) return ((const Bytes *)o)->cap;
+    if (ty == &rt_map_type || ty == &rt_insmap_type) {
+        return (int64_t)map_bytes(ty, ((const Map *)o)->cap);
+    }
+    return 0;
+}
+
+/* Every object of `a`: the ones with a reference from outside go to
+ * hw_reach_visit, or, with `clear`, the mark comes off again. */
+static void hw_arena_each(HwReach *w, bool clear) {
+    RtArena *a = w->a;
+    for (RtChunk *c = a->chunks; c != NULL; c = c->next) {
+        char *p = (char *)(c + 1);
+        char *end = c == a->chunks ? a->at : (char *)c + c->size;
+        if ((char *)a == p) p += sizeof(RtArena);
+        while (end - p >= (ptrdiff_t)ARENA_WORD) {
+            RtArenaWord *word = (RtArenaWord *)(void *)p;
+            if (word->words == 0) break;
+            Obj *o = (Obj *)(void *)(word + 1);
+            size_t size = (size_t)(word->words & ~(ARENA_BUFFER | ARENA_SEEN)) * 8;
+            if (clear) {
+                word->words &= ~ARENA_SEEN;
+            } else if ((word->words & ARENA_BUFFER) == 0 && word->outside != 0) {
+                hw_reach_visit(w, o, NULL);
+            }
+            p += ARENA_WORD + size;
+        }
+    }
+}
+
+static int64_t hw_arena_reachable(RtArena *a) {
+    HwReach w = { a, NULL, 0, 0 };
+    int64_t bytes = 0;
+    hw_arena_each(&w, false);
+    while (w.len > 0) {
+        Obj *o = w.todo[--w.len];
+        const TypeInfo *ty = rt_hw_ty(o);
+        bytes += (int64_t)(hw_arena_word(o)->words & ~(ARENA_BUFFER | ARENA_SEEN)) * 8;
+        bytes += hw_buffer_bytes(o, ty);
+        if (ty->walk != NULL && ty->canon != &rt_arena_type) ty->walk(o, hw_reach_visit, &w);
+    }
+    hw_arena_each(&w, true);
+    free(w.todo);
+    return bytes;
+}
+
+static void hw_arena_born(RtArena *a) {
+    hw_arena_add(a, 1, (int64_t)a->bytes, 0, 0);
+}
+
+/* `a` is about to get another chunk: everything in it is whole. */
+static void hw_arena_grows(RtArena *a) {
+    if (!hw_on || a->ending) return;
+    int64_t bytes = (int64_t)a->bytes, reachable = a->seen_reachable;
+    if (bytes >= a->measure_at) {
+        reachable = hw_arena_reachable(a);
+        a->measure_at = bytes + bytes / 4;
+    }
+    hw_arena_add(a, 0, bytes, (int64_t)a->outgrown, reachable);
+}
+
+/* `h`, in an arena, holds `c`, which is not in it. */
+static void hw_arena_holds(Obj *h, Obj *c) {
+    if (hw_on && hw_epochs_on) hw_epoch_store(h, c);
+}
+
+static void hw_arena_gone(RtArena *a) {
+    for (size_t i = 0; i < a->nnotes; i++) hw_trace_drop_holder(a->notes[i].o);
+    hw_arena_add(a, -1, 0, 0, 0);
 }
 
 /* ---- opening and closing --------------------------------------------- */

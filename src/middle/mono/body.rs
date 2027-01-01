@@ -423,12 +423,22 @@ impl Mono {
                         ));
                     }
                 }
-                Expr::MethodCall(
-                    Box::new(self.subst_expr(obj, sub)?),
-                    m.clone(),
-                    self.subst_args(args, sub)?,
-                    *s,
-                )
+                // `List<Node> ns = a.make([f(1)]);`: what is made has the
+                // type the whole call is wanted at.
+                let make = m == "make"
+                    && args.named.is_empty()
+                    && args.pos.len() == 1
+                    && self
+                        .recv_name(obj, sub)
+                        .is_none_or(|t| t == crate::middle::ir::ARENA);
+                let args = match (make, want) {
+                    (true, Some(_)) => Args {
+                        pos: vec![self.subst_expr_as(&args.pos[0], sub, want)?],
+                        named: Vec::new(),
+                    },
+                    _ => self.subst_args(args, sub)?,
+                };
+                Expr::MethodCall(Box::new(self.subst_expr(obj, sub)?), m.clone(), args, *s)
             }
             Expr::Call(written, args, s) => {
                 // A call to a generic function needs its type arguments

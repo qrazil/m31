@@ -1,0 +1,1 @@
+trap: an object of an arena that is ending cannot cross a thread boundary

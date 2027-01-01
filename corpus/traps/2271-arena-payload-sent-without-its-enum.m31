@@ -1,0 +1,24 @@
+// The payload moves out of the enum, but both are in one arena, which would
+// then be in two threads.
+type Node {
+    int v;
+}
+
+enum Found {
+    Nothing;
+    One(Node, int);
+}
+
+Found find() {
+    Arena a = Arena();
+    return a.make(Found.One(Node(1), 2));
+}
+
+void work(Node n) {
+    print(n.v);
+}
+
+match (find()) {
+    case One(Node n, int k): { spawn work(n); }
+    case Nothing: { }
+}

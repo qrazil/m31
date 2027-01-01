@@ -1,0 +1,1 @@
+trap: made on the heap, and it already holds something of this arena: make it in the same arena (a.make(..))

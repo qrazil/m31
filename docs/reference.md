@@ -2298,6 +2298,7 @@ Array<int> a = [0; 4]
 List<str> l = []
 Map<str, int> m = {}
 Chan<int>(8)
+Arena()                 // §7.6
 ```
 
 ### 6.5 Methods on `str`
@@ -2478,7 +2479,8 @@ cannot express. That is a **static method** — `int.parse(s)`, `Price.parse(s)`
 
 `clone` is shallow — the copy holds the same references, each retained once
 more. Deep copying would have to decide what copying each field means, which
-is a question only the program can answer. `clone` works on a `str`, a
+is a question only the program can answer. (In an arena, what is linked to the
+object in a loop comes along, §7.6.) `clone` works on a `str`, a
 `bytes`, an `Array`, a `List` and a struct; a channel and an interface value
 cannot be cloned.
 
@@ -2587,6 +2589,13 @@ let go of it is over, and a graph of any length or depth is freed in a small,
 fixed amount of stack. **The order of destructors** is this: an owner first,
 then everything it held, then everything those held — breadth-first. Within
 one object the destructor runs first, then the fields in declaration order.
+
+In an arena (§7.6) the order is another one: when it ends, its destructors
+run **from the newest object to the oldest**. Each still finds every object of
+the arena, and everything they hold outside it, alive and whole. An object
+made later may use one that was made earlier, so it goes first; owner before
+owned says nothing where objects may hold each other in a circle. What the
+arena held outside is released after its last destructor.
 
 Objects from which no destructor can be reached are freed directly, one after
 the other, in an order the language does not name and a program cannot see.
@@ -2745,13 +2754,99 @@ What counts as a link, from a type to another:
     the lambda. One that is only called, or passed on to functions that only
     call it, is no link. When the compiler cannot tell, it counts.
 
-Three ways to end a loop:
+An object built with `a.make(..)` (§7.6) is not on the heap and not listed: a
+type of a loop is fine in an arena.
+
+Four ways to deal with a loop:
+
+  - build the objects in an arena, when they are built, used and thrown away
+    together;
 
   - pass the object as a parameter, when it is only needed during a call;
   - keep the objects in a list and refer to them by position;
   - where a type wraps any value of an interface and has that interface
     itself (a stream around a stream), a type parameter in place of the
     interface: `Secure<S>` instead of a field of type `Stream`.
+
+### 7.6 Arenas
+
+An **arena** is for objects that are built, used and thrown away together: a
+parsed document, a syntax tree, what one request needs.
+
+```c
+type Node { int value; List<Node> next; }
+
+Arena a = Arena();
+Node n = a.make(Node(1, []));
+Node m = a.make(Node(2, [n]));
+n.next.push(m);                 // a circle, and it is freed
+```
+
+`a.make(..)` builds in `a` **every object written in its brackets**, at any
+depth: constructions, variants, literals of collections, lambdas, `clone`,
+and the pieces `substr`, `trim` and `split` give back. Two things stay what
+and where they are: a variable, and what a function returns. Its argument is
+such a new object; `make(x)` of a variable is an error, and
+`make(clone(x))` builds a copy. The defaults of a type's fields are part of
+its construction; those of a function's parameters are not.
+
+An object in an arena is used like any other. Nothing in an arena is freed on
+its own, and nothing in it moves.
+
+**How long it lives.** A reference from outside, to any object in it or to
+the `Arena` itself, keeps all of it. With the last one all of it goes at once.
+References from one of its objects to another are not counted, so a circle
+inside an arena is no leak. Taking an object out of a list in an arena frees no
+memory; what the object holds **outside** the arena is released when the field
+that holds it is set to something else, and at the latest when the arena ends.
+
+**What its objects may refer to.** Anything inside the arena; and values on
+the heap and in other arenas, as long as these do not lead back to it, because
+then neither would ever be freed. A store that would bring that about traps:
+
+  - objects whose types lead back to each other (§7.5) are linked only inside
+    one arena: `made in another arena: clone it into this one`, or `made on
+    the heap`. So a `List<Node>` in a `Node` is made there as well:
+    `a.make([])`. A `List<Node>` on the heap may hold nodes of any arena;
+  - otherwise it is allowed unless the one that is stored leads to the one it
+    is stored in, through whatever heap objects and arenas. This is also
+    checked when something is stored in a heap object that an arena holds,
+    and when it is sent into a channel that one holds.
+
+An object in an arena cannot hold a channel that can carry the object itself,
+because what waits in the channel would keep the arena that keeps the channel.
+
+**The end.** First every destructor runs, newest object first (§7.1), then
+everything the arena held outside is released, then the memory is given back.
+A destructor may still use every object. `make` in an arena that is ending
+traps, and none of its objects can be handed to another thread. An arena that
+ends because of this one waits until this one is done, so a chain of any
+length takes no stack.
+
+**`clone(n)`** of an object in an arena copies what is linked to it by types
+that lead back to each other, as one structure, into a new arena, and shares
+the rest. `a.make(clone(n))` copies into `a`. It traps when something with a
+destructor is among the copied. Of an object that is in no loop, and of a
+collection, `clone` is the shallow copy of §6.6. A `const` takes a frozen
+copy of an object in an arena, in an arena of its own; an `Arena` itself can
+be neither cloned nor `const`.
+
+**Text.** A piece of a string that is made in an arena points into the string
+it was cut from, which the arena holds until it ends, once for all pieces. A
+piece that is cut on the heap from a string in an arena is a copy, and so is
+one made in an arena that may not hold the string, because it leads back.
+
+**Threads.** An arena moves (§8.3) as a whole, with the one reference to it.
+
+These rules are strict on purpose, as a first version: what traps today may be
+allowed later, and never the other way round. The likely first step is the one
+for types that lead back to each other, which traps without a real circle too.
+
+An arena starts with 1 KB and grows by chunks that double up to 256 KB. A
+collection that outgrows its buffer leaves the old one behind until the arena
+ends, so a structure that lives long and is edited all the time belongs on the
+heap. `m31c -heapwatch` (docs/heap-watch.md) shows how much of the arenas is
+still in use.
 
 ---
 
@@ -2859,6 +2954,8 @@ So the whole graph reachable from the moved value must be unreachable from
 anywhere else. The check counts the references into each reachable object
 from within the graph and requires that to equal its refcount. An object
 reached twice *inside* the graph is fine — one thread still owns all of it.
+An arena (§7.6) counts as one object: it moves whole, and only when nobody
+else refers to anything in it.
 Immortal objects are skipped, which is why a literal and a channel cost
 nothing here (a channel's header reads as immortal; its real count is the
 atomic one, §8.2).

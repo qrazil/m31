@@ -38,6 +38,10 @@ impl Lowerer {
             Expr::SeqLit(..) | Expr::RepeatLit(..) | Expr::MapLit(..) => {
                 self.lower_literal(e, Some(want))
             }
+            Expr::MethodCall(_, m, ..) if m == "make" => {
+                self.make_want = Some(want);
+                self.lower_expr(e)
+            }
             _ => self.lower_expr(e),
         }
     }
@@ -331,6 +335,7 @@ impl Lowerer {
             }
 
             Expr::MethodCall(obj, m, args, span) => {
+                let want = self.make_want.take();
                 // `greet.hello(..)` -- a module qualifier, not a receiver.
                 // Checked before lowering the "receiver", because there is
                 // no value to lower.
@@ -375,6 +380,9 @@ impl Lowerer {
                     || args.pos.iter().any(|a| self.may_run_code(a, true))
                     || args.named.iter().any(|(_, a)| self.may_run_code(a, true));
                 let o = self.hold(obj, o, later);
+                if self.is_arena(o.ty) {
+                    return self.lower_make(&o, m, args, want, *span);
+                }
                 self.lower_method_on(&o, m, args, *span)
             }
 

@@ -1,0 +1,4 @@
+corpus/errors/2263-arena-type-argument.m31:1:1: `Arena` takes no type argument: one arena holds objects of any type
+  |
+1 | Arena<int> a = Arena();
+  | ^
