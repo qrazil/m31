@@ -55,8 +55,8 @@ pub fn check(m: &mut Module) -> Result<(), Diag> {
     };
     all.reserved(&lists)?;
     let mut marks = Vec::new();
-    for fi in 0..m.funcs.len() {
-        if !m.sources[fi].items.is_empty() {
+    for (fi, source) in m.sources.iter().enumerate() {
+        if !source.items.is_empty() {
             let found = Uses::of(&all, fi)?.marks()?;
             marks.extend(found.into_iter().map(|k| (fi, k)));
         }
