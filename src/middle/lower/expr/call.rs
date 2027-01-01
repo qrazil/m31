@@ -93,7 +93,7 @@ impl Lowerer {
         let slots = self.bind_args(key, &params, args, span)?;
         let mut vals = Vec::new();
         for (a, p) in slots.iter().zip(params.iter()) {
-            let mut v = self.lower_slot(a, p, &module)?;
+            let mut v = self.lower_slot(a, p, &module, None)?;
             if !self.accept(&mut v, p.ty) {
                 return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
             }
@@ -458,7 +458,7 @@ impl Lowerer {
         // argument is lowered in the method's own module (`lower_slot`).
         let mut vals = vec![o.val()];
         for (a, p) in slots.iter().zip(params.iter()) {
-            let mut v = self.lower_slot(a, p, &module)?;
+            let mut v = self.lower_slot(a, p, &module, None)?;
             if !self.accept(&mut v, p.ty) {
                 return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
             }
@@ -544,11 +544,16 @@ impl Lowerer {
     /// one could not be constructed outside its module, a bare call in a
     /// default resolved against the caller's module, and a default naming
     /// `y` read whatever the caller happened to call `y`.
+    ///
+    /// `arena` is where a default builds. A field's is part of the
+    /// construction and goes where that does; a parameter's is the
+    /// function's own and builds on the heap.
     pub(in crate::middle::lower) fn lower_slot(
         &mut self,
         a: &Expr,
         p: &Param,
         module: &str,
+        arena: Option<Value>,
     ) -> Result<Val, Diag> {
         let is_default = p.default.as_ref().is_some_and(|d| std::ptr::eq(d, a));
         if !is_default {
@@ -564,6 +569,7 @@ impl Lowerer {
         let saved_module = std::mem::replace(&mut self.cur_module, module.clone());
         let saved_scopes = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
         let saved_recv = self.recv.take();
+        let saved_arena = std::mem::replace(&mut self.make_arena, arena);
         // A `const` parameter's default is checked like an argument, in
         // the declaring module with no locals: only a constant passes.
         let r = self
@@ -579,6 +585,7 @@ impl Lowerer {
         self.cur_module = saved_module;
         self.scopes = saved_scopes;
         self.recv = saved_recv;
+        self.make_arena = saved_arena;
         // Its span is a line of the declaring file, so the error is too.
         r.map_err(|d| d.in_module(&module))
     }
@@ -794,6 +801,13 @@ impl Lowerer {
                 return Err(Diag::new(span, "`clone` takes one argument"));
             }
             let v = self.lower_expr(&args.pos[0])?;
+            // `a.make(clone(x))`: the copy of anything can go there.
+            let builtin = self.seq_elem(v.ty).is_some()
+                || self.map_kv(v.ty).is_some()
+                || matches!(self.underlying(v.ty), Ty::Str | Ty::Bytes);
+            if builtin && self.make_arena.is_some() {
+                return Ok(self.rt_value("rt_clone", vec![v.val()], v.ty));
+            }
             if self.seq_elem(v.ty).is_some() {
                 let d = self.new_val(self.irty(v.ty));
                 self.push(Inst::Call {
@@ -878,6 +892,13 @@ impl Lowerer {
                 ));
             }
 
+            // With arenas the runtime copies: an object that is in one takes
+            // what it is linked to inside its loop group along, into a new
+            // arena. What is not is copied as below, so its loops have been
+            // reported where the original was built.
+            if self.arenas && !self.typedefs[tid as usize].is_value {
+                return Ok(self.rt_value("rt_clone", vec![v.val()], v.ty));
+            }
             self.loop_built(tid, span);
             // An enum has no fields: what it carries is a tag and the
             // payload of whichever variant that tag names. The field loop
@@ -1018,7 +1039,7 @@ impl Lowerer {
 
         let mut vals = Vec::new();
         for (i, (a, p)) in slots.iter().zip(params.iter()).enumerate() {
-            let mut v = self.lower_slot(a, p, &module)?;
+            let mut v = self.lower_slot(a, p, &module, None)?;
             if !self.accept(&mut v, p.ty) {
                 return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
             }

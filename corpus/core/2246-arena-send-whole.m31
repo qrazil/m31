@@ -1,0 +1,49 @@
+// An arena crosses to another task whole, from any object in it, when
+// nothing outside refers to it any more.
+type Node {
+    int v;
+    str text;
+    List<Node> next;
+}
+
+Node build(int n) {
+    Arena a = Arena();
+    Node top = a.make(Node(0, "top", []));
+    for (int i in 1..n) {
+        top.next.push(a.make(Node(i, "n" + i.to_str(), [top])));
+    }
+    return top;
+}
+
+void work(Node given, Chan<Node> back) {
+    Node n = build(3);
+    n.v = given.next.size() * 2;
+    send(back, n);
+}
+
+void fill(int n, Chan<Arena> back) {
+    Arena a = Arena();
+    List<int> ns = a.make([]);
+    for (int i in 0..n) {
+        ns.push(i);
+    }
+    ns = [];
+    send(back, a);
+}
+
+Chan<Node> back = Chan<Node>(1);
+for (int i in 0..20) {
+    spawn work(build(100 + i), back);
+}
+int total = 0;
+for (int i in 0..20) {
+    Node n = recv(back);
+    total = total + n.v + n.next[1].next[0].next[0].v;
+}
+print(total);
+Chan<Arena> arenas = Chan<Arena>(1);
+spawn fill(1000, arenas);
+Arena a = recv(arenas);
+Node last = a.make(Node(5, "made after the trip", []));
+a = Arena();
+print(last.text);

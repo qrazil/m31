@@ -1,0 +1,1 @@
+trap: an arena holds the object on the heap that this is stored in, and this leads to that arena, so neither would ever be freed: make both in the arena (a.make(..))

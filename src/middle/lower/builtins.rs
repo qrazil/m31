@@ -1292,12 +1292,15 @@ impl Lowerer {
     pub(super) fn make_option(&mut self, tid: u32, tag: u32, payload: Option<Value>) -> Value {
         let d = self.enum_val(tid);
         self.push(Inst::EnumPack {
-            arena: None,
             dst: d,
             tid,
             tag,
             args: payload.into_iter().collect(),
+            arena: None,
         });
+        if let (Some(v), true) = (payload, self.arena_made.contains(&d)) {
+            self.arena_hold(d, v);
+        }
         self.stmt_temps.push(d);
         d
     }

@@ -49,10 +49,12 @@ impl Lowerer {
 
     /// An object of type `tid` is built here, on the heap.
     ///
-    /// The one place for `a.make(..)` (R1): while the brackets of a `make`
-    /// are lowered, return before recording. A group whose types are only
-    /// built that way then has no entry here, and is not reported.
+    /// In the brackets of `a.make(..)` nothing is recorded: a group whose
+    /// types are only built that way is in order, and is not reported.
     pub(super) fn loop_built(&self, tid: u32, span: Span) {
+        if self.make_arena.is_some() {
+            return;
+        }
         let Some(log) = &self.type_loops else { return };
         if !self.typedefs[tid as usize].is_value {
             log.built
@@ -117,6 +119,16 @@ impl Lowerer {
                     link(*t, &v.name, Some(v.span));
                 }
             }
+        }
+        // An arena holds whatever is built in it.
+        if let Some(arena) = self.typedefs.iter().position(|t| t.is_arena()) {
+            let made = self.arena_types.iter().filter_map(|t| t.type_id());
+            g.links.extend(made.map(|to| Link {
+                from: arena,
+                to: to as usize,
+                label: String::new(),
+                at: None,
+            }));
         }
         let built = log.built.borrow();
         for (&(iface, tid), at) in log.converted.borrow().iter() {

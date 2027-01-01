@@ -1,0 +1,47 @@
+// The end of an arena: destructors newest object first, each while
+// everything in the arena and everything it points to is still there; then
+// what it held outside. A destructor may use all of it, drop the last
+// reference to another arena, and change its own fields.
+type Out {
+    str name;
+}
+
+void Out.drop() {
+    print("  released " + name);
+}
+
+type Conn {
+    str name;
+    Out log;
+    List<Conn> all;
+}
+
+void Conn.drop() {
+    print("drop " + name + " sees " + all.size().to_str() + ", first is " + all[0].name + ", log " + all[0].log.name);
+    log = Out("late " + name);
+}
+
+type Holder {
+    Conn other;
+}
+
+void Holder.drop() {
+    print("holder of " + other.name);
+}
+
+void run() {
+    Arena a = Arena();
+    List<Conn> all = a.make([]);
+    for (int i in 0..3) {
+        Out log = Out("log " + i.to_str());
+        all.push(a.make(Conn("c" + i.to_str(), log, all)));
+    }
+    Arena b = Arena();
+    List<Conn> solo = b.make([]);
+    solo.push(b.make(Conn("b", Out("log b"), solo)));
+    Holder h = a.make(Holder(solo[0]));
+    print("end of run");
+}
+
+run();
+print("end");

@@ -1,0 +1,53 @@
+// A piece of a text made in an arena lives there, and the arena holds the
+// text it was cut from once, however many pieces there are. A piece of a
+// text that is itself in the arena needs nothing.
+type Word {
+    str text;
+    Option<Word> next;
+}
+
+Word words(Arena a, str line) {
+    Option<Word> next = Option<Word>.None;
+    Word w = a.make(Word("", next));
+    int end = line.size();
+    while (end > 0) {
+        int at = end;
+        while (at > 0 && line.byte_at(at - 1) != 32) {
+            at = at - 1;
+        }
+        w = a.make(Word(line.substr(at, end), next));
+        next = a.make(Option<Word>.Some(w));
+        end = at - 1;
+    }
+    return w;
+}
+
+str text() {
+    return "this is the first line with more than " + "twenty-three bytes in every-single-last-long-word";
+}
+
+Word w = words(Arena(), text());
+int n = 0;
+bool more = true;
+while (more) {
+    print(w.text);
+    match (w.next) {
+        case Some(Word nx): { w = nx; }
+        case None: { more = false; }
+    }
+}
+
+Arena b = Arena();
+List<str> parts = b.make((text() + ";" + text()).split(";"));
+str piece = parts[1];
+str inner = b.make(piece.substr(5, 45));
+str outside = inner.substr(3, 33);
+parts = [];
+piece = "";
+inner = "";
+b = Arena();
+print(outside);
+str trimmed = b.make(("   " + text() + "   ").trim());
+print(trimmed);
+str copy = b.make(clone(trimmed));
+print(copy == trimmed);

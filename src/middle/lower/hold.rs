@@ -318,13 +318,7 @@ impl Lowerer {
                 .any(|(k, v)| self.may_run_code(k, scoped) || self.may_run_code(v, scoped)),
             // A variant's construction is an allocation; the same spelling
             // can also be a static method call, which is user code.
-            Expr::EnumNew(ty, variant, args, _) => {
-                let is_variant = self.tdef_of(*ty).is_some_and(|t| {
-                    let td = &self.typedefs[t as usize];
-                    td.is_enum && td.variants.iter().any(|v| v.name == *variant)
-                });
-                !is_variant || any(&args.pos)
-            }
+            Expr::EnumNew(_, _, args, _) => !self.names_variant(e) || any(&args.pos),
             // A call, a construction (whose field defaults are expressions
             // of their own), and `?` (which may return, releasing every
             // local) are all taken to run code.
@@ -332,6 +326,18 @@ impl Lowerer {
             // whose fields are its captures -- so it is treated as one.
             Expr::Call(..) | Expr::New(..) | Expr::Try(..) | Expr::Lambda(..) => true,
         }
+    }
+
+    /// Whether `e` is `T.Name` or `T.Name(..)` with `Name` a variant of the
+    /// enum `T`, and not a call of a static method.
+    pub(super) fn names_variant(&self, e: &Expr) -> bool {
+        let Expr::EnumNew(ty, variant, ..) = e else {
+            return false;
+        };
+        self.tdef_of(*ty).is_some_and(|t| {
+            let td = &self.typedefs[t as usize];
+            td.is_enum && td.variants.iter().any(|v| v.name == *variant)
+        })
     }
 
     /// Whether `a OP b` with `a` of type `t` dispatches to a method.

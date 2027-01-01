@@ -340,6 +340,13 @@ with `__rc_live=0` in every case. `corpus/core/979` keeps 200 000 of them in
 the gate -- both numbers that used to crash -- which is small enough to run
 four times under two sanitizers without being noticed.
 
+**In an arena** (docs/reference.md §7.6) the order is newest object first. All
+of the arena's memory is readable until its last destructor is done, and what
+it holds outside is released only after that, so each destructor finds
+everything it can reach. Releasing each object's references right behind its
+own destructor was the other choice: an older object would then find a file
+that a newer one shared with it closed already.
+
 **What it cost.** The order across objects. The queue is FIFO, so an owner
 is released, then everything it held, then everything those held:
 breadth-first, where the recursion was depth-first. Within one object

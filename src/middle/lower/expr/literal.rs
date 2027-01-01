@@ -401,6 +401,12 @@ impl Lowerer {
             return Ok(Val::new(d, ty, true));
         }
         if self.typedefs[tid as usize].is_chan {
+            if self.is_arena(ty) {
+                if !args.pos.is_empty() || !args.named.is_empty() {
+                    return Err(Diag::new(span, "an arena takes no arguments: `Arena()`"));
+                }
+                return Ok(self.rt_value("rt_arena_new", vec![], ty));
+            }
             // `Chan<int>(8)` -- one positional argument, the capacity.
             if args.pos.len() != 1 || !args.named.is_empty() {
                 return Err(Diag::new(
@@ -440,7 +446,7 @@ impl Lowerer {
             // is an expression lowered here, at each construction, so a
             // literal default builds a fresh collection for every object
             // rather than one shared by all of them.
-            let mut v = self.lower_slot(e, f, &module)?;
+            let mut v = self.lower_slot(e, f, &module, self.make_arena)?;
             if !self.accept(&mut v, f.ty) {
                 return Err(Diag::new(
                     e.span(),
@@ -480,6 +486,9 @@ impl Lowerer {
                 idx: i as u32,
                 val: v.val(),
             });
+            if self.make_arena.is_some() {
+                self.arena_hold(obj, v.val());
+            }
         }
         // A `const type` is frozen from its construction, deeply: the same
         // snapshot a `const` binding takes (docs/const-decision.md), so a

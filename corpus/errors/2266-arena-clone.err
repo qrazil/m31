@@ -1,0 +1,4 @@
+corpus/errors/2266-arena-clone.m31:2:17: `Arena` cannot be cloned
+  |
+2 | Arena b = clone(a);
+  |                 ^

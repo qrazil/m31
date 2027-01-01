@@ -1,0 +1,21 @@
+// Nor can it hand one of the objects to another task. (It cannot store one
+// outside either: whatever it reaches that could hold a `Node` is of a type
+// that leads back to `Node`, and so is in the arena itself.)
+type Node {
+    int v;
+    List<Node> others;
+}
+
+void work(Node n) {
+    print(n.v);
+}
+
+void Node.drop() {
+    if (others.size() > 0) {
+        spawn work(others.pop());
+    }
+}
+
+Arena a = Arena();
+Node n = a.make(Node(1, []));
+n.others.push(a.make(Node(2, [])));

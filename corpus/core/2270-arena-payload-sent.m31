@@ -1,0 +1,50 @@
+// A payload in an arena of its own is taken out of an enum on the heap and
+// sent, and the arena goes with it. So is a file-like value out of an enum
+// in an arena: it was never in there itself.
+type Node {
+    int v;
+    List<Node> next;
+}
+
+type Res {
+    str name;
+    Chan<int> gone;
+}
+
+void Res.drop() {
+    print("drop " + name);
+    send(gone, 1);
+}
+
+enum Found {
+    Nothing;
+    One(Node, int);
+    Thing(Res, int);
+}
+
+Found find(bool inside, Chan<int> gone) {
+    Arena a = Arena();
+    if (inside) {
+        Res r = Res("outside", gone);
+        return a.make(Found.Thing(r, 2));
+    }
+    return Found.One(a.make(Node(1, [Node(7, [])])), 2);
+}
+
+void work(Node n, Chan<int> done) {
+    send(done, n.next[0].v);
+}
+
+void keep(Res r) {
+    print(r.name);
+}
+
+Chan<int> done = Chan<int>(1);
+for (int i in 0..2) {
+    match (find(i == 1, done)) {
+        case One(Node n, int k): { spawn work(n, done); }
+        case Thing(Res r, int k): { spawn keep(r); }
+        case Nothing: { }
+    }
+    print(recv(done));
+}

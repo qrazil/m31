@@ -1,0 +1,4 @@
+corpus/errors/2261-arena-make-of-a-number.m31:2:18: `make` builds an object in the arena, and int is none
+  |
+2 | int n = a.make(1 + 2);
+  |                  ^

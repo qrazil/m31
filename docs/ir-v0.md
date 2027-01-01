@@ -172,6 +172,14 @@ keeps them out of the instruction set entirely, which is where they belong.
 | `rc_inc r` | `(ref)` | |
 | `rc_dec r` | `(ref)` | frees at zero |
 
+`alloc` and the construction of an enum may name an arena, `alloc type3 in v2`,
+and a runtime function that builds something has a second name for it,
+`rt_list_new_in`, which takes the arena as its first argument. In a program
+that uses `Arena`, each store of a reference into an object that existed before
+comes with `rt_arena_hold(object, value)`, and each reference taken out of one
+with `rt_arena_unhold(object, value)` (src/middle/lower/arena.rs,
+runtime/arena.c).
+
 ## 4. Two forms of the IR
 
 The IR is valid in two states, and the distinction matters:

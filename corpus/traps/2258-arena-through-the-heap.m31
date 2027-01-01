@@ -1,0 +1,18 @@
+// Nor does the way through the heap: `box` could hold a leaf of the arena
+// that holds `box`, so it has to be made there too.
+type Leaf {
+    int v;
+}
+
+type Box {
+    List<Leaf> leaves;
+}
+
+type Node {
+    Box box;
+}
+
+Arena a = Arena();
+Box box = Box([]);
+Node n = a.make(Node(box));
+box.leaves.push(a.make(Leaf(1)));

@@ -1,6 +1,7 @@
 //! Instantiating generic types, and substituting inside type declarations.
 
 use super::*;
+use crate::middle::ir::ARENA;
 
 impl Mono {
     /// Resolve a type written inside a declaration into a concrete output
@@ -60,6 +61,19 @@ impl Mono {
             }
             let mangled = self.builtin_decl(&e.name, &args, span);
             return Ok(self.intern(mangled, Vec::new()));
+        }
+
+        // So does an arena, which has no type parameter: one arena holds
+        // objects of any type.
+        if e.name == ARENA {
+            if !args.is_empty() {
+                return Err(Diag::new(
+                    span,
+                    "`Arena` takes no type argument: one arena holds objects of any type",
+                ));
+            }
+            let name = self.builtin_decl(ARENA, &[], span);
+            return Ok(self.intern(name, Vec::new()));
         }
 
         if let Some(decl) = self.generic_types.get(&e.name).cloned() {
@@ -221,8 +235,10 @@ impl Mono {
     /// to carry the type arguments for the rest of the compiler to read.
     pub(super) fn builtin_decl(&mut self, name: &str, args: &[Ty], span: Span) -> String {
         let mangled = self.mangle(name, args);
-        self.shown
-            .insert(mangled.clone(), (name.to_string(), args.to_vec()));
+        if !args.is_empty() {
+            self.shown
+                .insert(mangled.clone(), (name.to_string(), args.to_vec()));
+        }
         if self.done.insert(mangled.clone()) {
             self.out_types.push(TypeDecl {
                 doc: None,

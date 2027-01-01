@@ -1,0 +1,4 @@
+corpus/errors/2264-arena-with-size.m31:1:11: an arena takes no arguments: `Arena()`
+  |
+1 | Arena a = Arena(4096);
+  |           ^
