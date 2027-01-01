@@ -1,0 +1,19 @@
+// The scanner of corpus/core/1720, and one store elsewhere in the program
+// that makes its position negative.
+type Cursor { int at = 0; }
+
+int read(Cursor c, str text) {
+    int spaces = 0;
+    while (c.at < text.size()) {
+        if (text.byte_at(c.at) == 32) {
+            spaces = spaces + 1;
+        }
+        c.at = c.at + 1;
+    }
+    return spaces;
+}
+
+Cursor c = Cursor();
+print(read(c, " a b "));
+c.at = c.at - 6;
+print(read(c, " a b "));

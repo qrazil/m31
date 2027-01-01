@@ -1,0 +1,13 @@
+// The guard keeps `i` below `top`, and `i + 2` can still be too large.
+int count(int from, int top) {
+    int steps = 0;
+    int i = from;
+    while (i < top) {
+        i = i + 2;
+        steps = steps + 1;
+    }
+    return steps;
+}
+int most = 9223372036854775807;
+print(count(most - 4, most - 1));
+print(count(most - 3, most));

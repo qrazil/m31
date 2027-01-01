@@ -172,7 +172,7 @@ fn byte_at_in_a_plain_loop_is_hoisted() {
     assert!(out.contains("call rt_str_data_addr("), "{out}");
     // `i < s.size()` and `i` counting up from 0 prove the read in range, so
     // src/middle/prove.rs leaves no check at all.
-    assert!(out.contains("call rt_str_byte_at_raw("), "{out}");
+    assert!(out.contains("call rt_str_byte_at_ptr_known_i("), "{out}");
     assert!(!out.contains("call rt_str_byte_at("), "{out}");
 }
 
@@ -198,8 +198,8 @@ fn byte_at_in_a_loop_with_a_call_is_hoisted_and_the_list_is_not() {
                   while (i < s.size()) { n = bump(n) + l[0]; if (s.byte_at(i) == 32) { n = n + 1; } i = i + 1; } \
                   return n; }\nprint(count(\"a b\", [1]));");
     let f = out.split("func $main").next().unwrap();
-    assert!(f.contains("call rt_str_byte_at_raw("), "{f}");
+    assert!(f.contains("call rt_str_byte_at_ptr_known_i("), "{f}");
     assert!(!f.contains("call rt_str_byte_at("), "{f}");
     assert!(f.contains("call rt_index_get("), "{f}");
-    assert!(!f.contains("call rt_index_get_at("), "{f}");
+    assert!(!f.contains("call rt_index_get_at"), "{f}");
 }

@@ -2179,6 +2179,10 @@ unary `-`, on every target. Division and remainder by zero trap too, as does
 `wrapping_sub` and `wrapping_mul` (§6.5a), whose names put every wrap in
 plain sight at the place it happens.
 
+The compiler leaves a check out where the program itself shows that it cannot
+fire: an index that a comparison keeps below the length, a sum of two small
+numbers. What a program does is the same with and without it.
+
 Overflow trapping is why an overflowing program cannot have a Go twin in the
 corpus: Go wraps, so the twin would be confidently wrong. Those cases live in
 `corpus/traps/` instead.

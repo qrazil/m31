@@ -1,0 +1,13 @@
+// The comparison is about a length the list no longer has.
+int up(List<int> xs) {
+    int total = 0;
+    int i = 0;
+    while (i < xs.size()) {
+        xs.pop();
+        xs.pop();
+        total = total ^ xs[i];
+        i = i + 1;
+    }
+    return total;
+}
+print(up([3, 5, 7, 11, 13]));

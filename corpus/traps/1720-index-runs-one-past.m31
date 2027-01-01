@@ -1,0 +1,11 @@
+// The loop of corpus/core/1720 with `<=`: the last index is the length.
+int up(Array<int> xs) {
+    int total = 0;
+    int i = 0;
+    while (i <= xs.size()) {
+        total = total ^ xs[i];
+        i = i + 1;
+    }
+    return total;
+}
+print(up([3, 5, 7, 11]));

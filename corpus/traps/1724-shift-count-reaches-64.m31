@@ -1,0 +1,6 @@
+// One step further than the loop of corpus/core/1720.
+int total = 0;
+for (int n in 0 .. 65) {
+    total = total ^ (1 << n);
+}
+print(total);

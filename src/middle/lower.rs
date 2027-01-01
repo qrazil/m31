@@ -771,10 +771,10 @@ pub fn lower_program(p: &Program, graph: Option<&mut Graph>) -> Result<ir::Modul
     crate::middle::unswitch::unswitch_frozen_checks(&mut m);
     crate::middle::promote::promote_loop_fields(&mut m);
     crate::middle::hoist::hoist_seq_metadata(&mut m);
-    // After it: remove the bounds checks the program's own
-    // comparisons prove, once every access has its final shape.
-    crate::middle::prove::prove(&mut m);
+    // After it: remove the checks the program itself proves cannot
+    // fire, once every access has its final shape.
     crate::middle::ordered::mark(&mut m);
+    crate::middle::prove::prove(&mut m);
     m.verify();
     Ok(m)
 }

@@ -1,0 +1,116 @@
+// Every access below, and every sum but the two that only count, is one the
+// compiler can prove in range inside its function (src/middle/facts.rs), and
+// it removes the check. The trap cases 1720 to 1729 are the same lines with
+// one thing different, so that the fact does not hold.
+int up(Array<int> xs) {
+    int total = 0;
+    int i = 0;
+    while (i < xs.size()) {
+        total = total ^ xs[i];
+        i = i + 1;
+    }
+    return total;
+}
+
+int down(List<int> xs) {
+    int total = 0;
+    int j = xs.size() - 1;
+    while (j >= 0) {
+        total = total ^ xs[j];
+        j = j - 1;
+    }
+    return total;
+}
+
+int shifts() {
+    int total = 0;
+    for (int n in 0 .. 64) {
+        total = total ^ (1 << n);
+    }
+    return total;
+}
+
+int quotients(int top) {
+    int total = 0;
+    int d = 5;
+    while (d > 0) {
+        total = total ^ (top / d) ^ (top % d);
+        d = d - 1;
+    }
+    return total;
+}
+
+bytes low_bytes(List<int> xs) {
+    bytes out = [0; xs.size()];
+    int i = 0;
+    while (i < xs.size() && i < out.size()) {
+        out[i] = xs[i] & 255;
+        i = i + 1;
+    }
+    return out;
+}
+
+int between(bytes text, int at) {
+    if (at >= 0 && at < text.size()) {
+        return text[at];
+    }
+    return 0 - 1;
+}
+
+int outside(bytes text, int at) {
+    if (at < 0 || at >= text.size()) {
+        return 0 - 1;
+    }
+    return text[at];
+}
+
+int swaps(Array<int> xs) {
+    int low = 0;
+    int high = xs.size() - 1;
+    int count = 0;
+    while (low < high) {
+        int held = xs[low];
+        xs[low] = xs[high];
+        xs[high] = held;
+        low = low + 1;
+        high = high - 1;
+        count = count + 1;
+    }
+    return count;
+}
+
+type Cursor { int at = 0; }
+
+int read(Cursor c, str text) {
+    int spaces = 0;
+    while (c.at < text.size()) {
+        if (text.byte_at(c.at) == 32) {
+            spaces = spaces + 1;
+        }
+        c.at = c.at + 1;
+    }
+    return spaces;
+}
+
+Array<int> row = [3, 5, 7, 11];
+print(up(row));
+print(down([1, 2, 3]));
+print(shifts());
+print(quotients(1000));
+print(low_bytes([255, 256, 257, 0 - 1]).hex());
+print(between([7, 8, 9], 2));
+print(between([7, 8, 9], 3));
+print(between([7, 8, 9], 0 - 1));
+print(outside([7, 8, 9], 2));
+print(outside([7, 8, 9], 3));
+print(outside([7, 8, 9], 0 - 1));
+print(swaps(row));
+print(row[0]);
+print(row[3]);
+print(read(Cursor(), " a b "));
+// The largest and the smallest int, where nothing is left over.
+int most = 9223372036854775807;
+int least = 0 - most - 1;
+print(most - 1 + 1);
+print(least + 1 - 1);
+print((most - 1) / 2 * 2);

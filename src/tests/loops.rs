@@ -51,15 +51,14 @@ fn a_loop_carried_field_lives_in_a_register() {
     assert!(f.contains("call rt_is_mutable("), "{f}");
 }
 
-/// The same loop's read is proven in range. Its `+ 1` keeps the checked
-/// add: gcc drops that check itself once the field is in a register.
+/// The same loop's read is proven in range, and its `+ 1` not to overflow.
 #[test]
 fn the_scanners_bounds_check_is_proven_away() {
     let out = ir(SCAN);
     let f = func(&out, "skip");
-    assert!(f.contains("call rt_str_byte_at_raw("), "{f}");
+    assert!(f.contains("call rt_str_byte_at_ptr_known_i("), "{f}");
     assert!(!f.contains("call rt_str_byte_at_ptr("), "{f}");
-    assert!(f.contains("iadd"), "{f}");
+    assert!(f.contains("= iadd.plain "), "{f}");
 }
 
 /// A field some store sets negative is not trusted to be an index.
@@ -100,7 +99,7 @@ fn a_const_parameter_is_hoisted_across_a_call() {
         int weigh(const List<int> xs) { int t = 0; for (int i in 0 .. xs.size()) { t = bump(t) + xs[i]; } return t; }\n\
         const List<int> f = [1, 2]; print(weigh(f));");
     let f = func(&out, "weigh");
-    assert!(f.contains("call rt_index_get_at("), "{f}");
+    assert!(f.contains("call rt_index_get_at"), "{f}");
 }
 
 /// The same loop over a List that is not frozen is not hoisted.
@@ -110,7 +109,7 @@ fn a_mutable_list_is_not_hoisted_across_a_call() {
         int weigh(List<int> xs) { int t = 0; for (int i in 0 .. xs.size()) { t = bump(t) + xs[i]; } return t; }\n\
         print(weigh([1, 2]));");
     let f = func(&out, "weigh");
-    assert!(!f.contains("call rt_index_get_at("), "{f}");
+    assert!(!f.contains("call rt_index_get_at"), "{f}");
 }
 
 /// A module constant read inside a loop that calls out.
@@ -121,7 +120,7 @@ fn a_module_constant_is_hoisted_across_a_call() {
         int sum() { int t = 0; for (int i in 0 .. 3) { t = bump(t) + T[i]; } return t; }\n\
         print(sum());");
     let f = func(&out, "sum");
-    assert!(f.contains("call rt_index_get_at("), "{f}");
+    assert!(f.contains("call rt_index_get_at"), "{f}");
 }
 
 /// A `const` block that encloses the loop; one inside the loop is a
@@ -133,11 +132,11 @@ fn a_const_block_around_the_loop_is_hoisted_and_one_inside_is_not() {
         int inside(List<int> xs) { int t = 0; for (int i in 0 .. 2) { const xs { t = bump(t) + xs[i]; } } return t; }\n\
         print(around([1, 2])); print(inside([1, 2]));");
     assert!(
-        func(&out, "around").contains("call rt_index_get_at("),
+        func(&out, "around").contains("call rt_index_get_at"),
         "{out}"
     );
     assert!(
-        !func(&out, "inside").contains("call rt_index_get_at("),
+        !func(&out, "inside").contains("call rt_index_get_at"),
         "{out}"
     );
 }
@@ -152,11 +151,11 @@ fn only_a_load_inside_the_const_block_is_frozen() {
         int inside(B b) { int t = 0; const b { List<int> xs = b.items; for (int i in 0 .. xs.size()) { t = bump(t) + xs[i]; } } return t; }\n\
         print(before(B([1, 2]))); print(inside(B([1, 2])));");
     assert!(
-        !func(&out, "before").contains("call rt_index_get_at("),
+        !func(&out, "before").contains("call rt_index_get_at"),
         "{out}"
     );
     assert!(
-        func(&out, "inside").contains("call rt_index_get_at("),
+        func(&out, "inside").contains("call rt_index_get_at"),
         "{out}"
     );
 }
@@ -170,7 +169,7 @@ fn a_load_inside_the_const_block_is_not_frozen_after_it() {
         int after(B b) { List<int> xs = b.items; const b { xs = b.items; } int t = 0; for (int i in 0 .. xs.size()) { t = bump(t) + xs[i]; } return t; }\n\
         print(after(B([1, 2])));");
     let f = func(&out, "after");
-    assert!(!f.contains("call rt_index_get_at("), "{f}");
+    assert!(!f.contains("call rt_index_get_at"), "{f}");
     assert!(!f.contains("rt_seq_data_addr"), "{f}");
 }
 

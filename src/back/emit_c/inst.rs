@@ -5,7 +5,9 @@ use super::types::{
     release, retain, to_slot, type_info, typed, value_tag,
 };
 use super::*;
-use crate::middle::ir::{arena_call, plain_call, room_call, stack_call, BitCount, Place, Rt};
+use crate::middle::ir::{
+    arena_call, known_call, plain_call, room_call, stack_call, BitCount, Place, Rt,
+};
 
 pub(super) fn emit_inst(
     o: &mut String,
@@ -100,6 +102,13 @@ pub(super) fn emit_inst(
         },
         Inst::Simd { dst, op, args } => super::simd::emit_inst(o, *dst, *op, args),
         Inst::Call { dst, func, args } => {
+            // An accessor without some of its checks is the accessor, told
+            // which (runtime/rt.h, RT_KNOWN_INDEX).
+            let (plain, known) = match known_call(func) {
+                Some((base, known)) => (base.to_string(), known),
+                None => (func.clone(), ""),
+            };
+            let func = &plain;
             // Blocking FFI (docs/concurrency-decision.md, "Blocking FFI",
             // Phase 3): a genuine `prim` call -- the ONLY way emitted code
             // reaches outside the runtime's own control, where `O_NONBLOCK`
@@ -202,6 +211,11 @@ pub(super) fn emit_inst(
                 (_, Some(one)) => format!("{one}_in2"),
                 (_, None) => format!("{callee}_in"),
             };
+            let callee = if known.is_empty() {
+                callee
+            } else {
+                format!("{callee}_known")
+            };
             // The channel runtime is typed in terms of Chan *, and a slot is
             // 64 bits: the compiler knows the element type statically, so a
             // reference rides as its pointer with no tagging.
@@ -288,6 +302,15 @@ pub(super) fn emit_inst(
                         a.insert(0, format!("(RtPlace){{ {r}, 0 }}"));
                     }
                 }
+            }
+            if !known.is_empty() {
+                let flags = known.chars().map(|c| match c {
+                    'i' => "RT_KNOWN_INDEX",
+                    'v' => "RT_KNOWN_BYTE",
+                    'm' => "RT_KNOWN_MUTABLE",
+                    c => unreachable!("no check is called {c}"),
+                });
+                a.push(flags.collect::<Vec<_>>().join(" | "));
             }
             match dst {
                 // The same object under a second name.
