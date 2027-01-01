@@ -1,0 +1,32 @@
+// A piece of something in an arena, on the heap and in the arena itself, and
+// a piece in an arena of something on the heap.
+type Row {
+    bytes key;
+    List<int> cells;
+}
+
+bytes outside() {
+    Arena a = Arena();
+    bytes source = a.make([104, 101, 108, 108, 111]);
+    // The piece keeps the arena.
+    return source.substr(1, 4);
+}
+
+print(outside().utf8().or("?"));
+
+Arena arena = Arena();
+List<int> cells = arena.make([1, 2, 3, 4, 5]);
+bytes key = arena.make(clone("key=value".to_bytes()));
+Row row = arena.make(Row(arena.make(key.substr(0, 3)), arena.make(cells.slice(1, 4))));
+for (int i in 0 .. 100) {
+    cells.push(i);
+}
+print(row.key.utf8().or("?"));
+print(row.cells[2] + row.cells.size());
+
+// The source is on the heap, and the arena holds it until it ends.
+List<int> heap = [7, 8, 9];
+List<int> part = arena.make(heap.slice(0, 2));
+heap.push(10);
+heap.pop();
+print(part[1]);

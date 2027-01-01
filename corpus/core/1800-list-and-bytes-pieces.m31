@@ -1,0 +1,148 @@
+// `slice` of a List, and `substr`, `trim` and `split` of bytes, copy nothing:
+// what they give back refers to what it was cut from. Only reading is allowed.
+type Point {
+    int x;
+}
+
+type Holder {
+    bytes name;
+    List<Point> points;
+}
+
+// bytes are no key of a map, and a type that holds them may be one.
+type Word {
+    bytes text;
+}
+
+int Word.hash() {
+    int total = 0;
+    for (int octet in text) {
+        total = total * 31 + octet;
+    }
+    return total;
+}
+
+bool Word.eq(Word other) {
+    return text == other.text;
+}
+
+int sum(const bytes b) {
+    int total = 0;
+    for (int octet in b) {
+        total = total + octet;
+    }
+    return total;
+}
+
+// The source is a variable of this function: the piece keeps it.
+bytes outlives() {
+    bytes source = "hello world".to_bytes();
+    return source.substr(6, 11);
+}
+
+bytes source = "abcdefghij".to_bytes();
+bytes piece = source.substr(2, 6);
+// A piece of a piece refers to the same source.
+bytes inner = piece.substr(1, 3);
+print(piece.utf8().or("?") + " " + inner.utf8().or("?"));
+source[3] = 'Z';
+print(piece.utf8().or("?") + " " + inner.utf8().or("?"));
+// The buffer moves, and the pieces still show it.
+for (int i in 0 .. 1000) {
+    source.push(i % 256);
+}
+print(piece.utf8().or("?") + " " + inner.utf8().or("?"));
+print(sum(piece) == 'c' + 'Z' + 'e' + 'f');
+// Behind the last piece it may shrink again.
+source.truncate(6);
+print(source.size());
+source.extend(piece);
+print(source.utf8().or("?"));
+print(outlives().utf8().or("?"));
+print(piece == "cZef".to_bytes());
+print(piece.index_of("ef".to_bytes()).or(-1));
+print(piece.hex());
+
+// Empty ones keep nothing and stop nothing.
+bytes nothing = source.substr(3, 3);
+bytes blank = "   ".to_bytes().trim();
+print(nothing.size() + blank.size() + nothing.substr(0, 0).size());
+List<int> numbers = [1, 2, 3];
+List<int> none = numbers.slice(1, 1);
+numbers.clear();
+for (int number in none) {
+    print(number);
+}
+print(none.size());
+
+// A list of references: the slots are read-only, the objects are shared.
+List<Point> points = [Point(1), Point(2), Point(3), Point(4)];
+List<Point> middle = points.slice(1, 3);
+middle[0].x = 20;
+points.push(Point(5));
+points[2] = Point(30);
+for (Point point in middle) {
+    print(point.x);
+}
+// What is added behind a piece may go again.
+points.pop();
+
+// In a struct, and as the key of a map.
+Holder holder = Holder(source.substr(0, 2), points.slice(2, 4));
+print(holder.name.size() + holder.points[1].x);
+Map<Word, int> counts = {};
+for (bytes part in "a b a  c".to_bytes().split(" ".to_bytes())) {
+    Word word = Word(part);
+    counts.set(word, counts.get(word).or(0) + 1);
+}
+print(counts.get(Word("a".to_bytes())).or(0));
+print(counts.size());
+
+// A clone is writable and refers to nothing.
+List<Point> own = clone(middle);
+own.push(Point(9));
+own[0].x = 7;
+print(str(own.size()) + " " + str(middle[0].x));
+bytes copy = clone(piece);
+copy[0] = 'x';
+copy.drop_front(1);
+print(copy.utf8().or("?") + " " + piece.utf8().or("?"));
+
+// A list of interface values has two words an item.
+interface Named {
+    str name();
+}
+
+type Tag {
+    int n;
+}
+
+str Tag.name() {
+    return "tag " + str(n);
+}
+
+List<Named> names = [Tag(1), Tag(2), Tag(3), Tag(4)];
+List<Named> some = names.slice(1, 4).slice(1, 3);
+names.push(Tag(5));
+for (Named one in some) {
+    print(one.name());
+}
+names.pop();
+print(names.size());
+
+// Each step reads through the piece what the one before wrote to the source.
+List<int> steps = [];
+for (int i in 0 .. 100) {
+    steps.push(0);
+}
+List<int> before = steps.slice(0, 99);
+for (int i in 0 .. 99) {
+    steps[i + 1] = before[i] + 1;
+}
+print(steps[99]);
+bytes octets = [0; 100];
+bytes earlier = octets.substr(0, 99);
+for (int i in 0 .. 99) {
+    octets[i + 1] = earlier[i] + 2;
+}
+print(octets[99]);

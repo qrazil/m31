@@ -1,0 +1,38 @@
+// A piece and its source cross to another thread together or not at all. What
+// may cross: a piece whose source nobody else holds, all pieces of a source in
+// one value, a clone.
+bytes made(int n) {
+    return ("first second third " + str(n)).to_bytes();
+}
+
+void consumer(Chan<bytes> one, Chan<List<bytes>> many, Chan<List<int>> lists, Chan<int> done) {
+    int sum = 0;
+    for (int i in 0 .. 2) {
+        sum = sum + recv(one).size();
+    }
+    List<bytes> parts = recv(many);
+    sum = sum * 100 + parts.size();
+    parts.clear();
+    for (int number in recv(lists)) {
+        sum = sum + number * 1000;
+    }
+    send(done, sum);
+}
+
+List<int> middle() {
+    List<int> all = [1, 2, 3, 4];
+    return all.slice(1, 3);
+}
+
+Chan<bytes> one = Chan<bytes>(1);
+Chan<List<bytes>> many = Chan<List<bytes>>(1);
+Chan<List<int>> lists = Chan<List<int>>(1);
+Chan<int> done = Chan<int>(1);
+spawn consumer(one, many, lists, done);
+send(one, made(1).substr(0, 5));
+bytes line = made(2);
+send(one, clone(line.substr(0, 5)));
+send(many, made(3).split(" ".to_bytes()));
+send(lists, middle());
+print(recv(done));
+print(line.size());

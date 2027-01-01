@@ -1,0 +1,4 @@
+List<int> source = [1, 2, 3];
+List<int> head = source.slice(0, 1);
+source.clear();
+print("not reached: " + str(head[0]));

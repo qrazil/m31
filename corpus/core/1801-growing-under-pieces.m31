@@ -1,0 +1,203 @@
+import os;
+
+// Random steps on a List<int>, a List<str> and a bytes with live pieces, each
+// next to a model that copies: a second list with the same steps, in which a
+// piece is two numbers. Every piece must always show what the model says, and
+// nothing the rule allows may trap. The steps are an argument; a million, as
+// CHANGELOG.md reports, takes a few seconds.
+int steps = 20_000;
+if (os.arguments().size() > 1) {
+    steps = os.arguments()[1].parse_int().or(0);
+}
+
+type Random {
+    int state;
+}
+
+int Random.below(int limit) {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    return ((state >> 33) & 0x7FFF_FFFF) % limit;
+}
+
+/* Where the source may be cut: behind the highest end that a piece has reached
+ * since there last was none. */
+type Mark {
+    int count;
+    int end;
+}
+
+void Mark.add(int from, int to) {
+    if (from < to) {
+        count = count + 1;
+        end = max(end, to);
+    }
+}
+
+void Mark.remove(int size) {
+    if (size > 0) {
+        count = count - 1;
+        if (count == 0) {
+            end = 0;
+        }
+    }
+}
+
+type Part<T> {
+    List<T> seen;
+    int from;
+}
+
+void compare<T>(List<T> model, Part<T> part) {
+    for (int i in 0 .. part.seen.size()) {
+        if (part.seen[i] != model[part.from + i]) {
+            trap("a piece shows something else at " + str(i));
+        }
+    }
+}
+
+interface Maker<T> {
+    T of(int number);
+}
+
+int lists<T>(int seed, int steps, Maker<T> make) {
+    Random random = Random(seed);
+    List<T> source = [];
+    List<T> model = [];
+    List<Part<T>> parts = [];
+    Mark mark = Mark(0, 0);
+    int compared = 0;
+    for (int step in 0 .. steps) {
+        int size = model.size();
+        int what = random.below(16);
+        if (what < 5) {
+            T item = make.of(random.below(1000));
+            source.push(item);
+            model.push(item);
+        } else if (what == 5) {
+            List<T> more = [];
+            for (int i in 0 .. random.below(40)) {
+                more.push(make.of(i));
+            }
+            for (T item in more) {
+                source.push(item);
+                model.push(item);
+            }
+        } else if (what == 6 && size > 0) {
+            int at = random.below(size);
+            T item = make.of(random.below(1000));
+            source[at] = item;
+            model[at] = item;
+        } else if (what < 10 && parts.size() < 12) {
+            int from = random.below(size + 1);
+            int to = from + random.below(size - from + 1);
+            parts.push(Part<T>(source.slice(from, to), from));
+            mark.add(from, to);
+        } else if (what == 10 && parts.size() > 0 && parts.size() < 12) {
+            Part<T> old = parts[random.below(parts.size())];
+            int from = random.below(old.seen.size() + 1);
+            int to = from + random.below(old.seen.size() - from + 1);
+            parts.push(Part<T>(old.seen.slice(from, to), old.from + from));
+            mark.add(old.from + from, old.from + to);
+        } else if (what < 13 && parts.size() > 0) {
+            int at = random.below(parts.size());
+            mark.remove(parts[at].seen.size());
+            parts.remove_at(at);
+        } else if (what == 13 && size > mark.end) {
+            source.pop();
+            model.pop();
+        } else if (what == 14 && size > mark.end) {
+            int at = mark.end + random.below(size - mark.end);
+            source.remove_at(at);
+            model.remove_at(at);
+        } else if (what == 15 && mark.end == 0 && size > 300) {
+            source.clear();
+            model.clear();
+        }
+        if (parts.size() > 0) {
+            Part<T> one = parts[random.below(parts.size())];
+            compare(model, one);
+            compared = compared + one.seen.size();
+        }
+        if (step % 1000 == 0) {
+            for (Part<T> part in parts) {
+                compare(model, part);
+                List<T> own = clone(part.seen);
+                own.push(make.of(1));
+            }
+        }
+    }
+    return compared;
+}
+
+type Cut {
+    bytes seen;
+    int from;
+}
+
+void octets(int seed, int steps) {
+    Random random = Random(seed);
+    bytes source = [];
+    List<int> model = [];
+    List<Cut> cuts = [];
+    Mark mark = Mark(0, 0);
+    for (int step in 0 .. steps) {
+        int size = model.size();
+        int what = random.below(16);
+        if (what < 5) {
+            int octet = random.below(256);
+            source.push(octet);
+            model.push(octet);
+        } else if (what == 5 && cuts.size() > 0 && size < 20_000) {
+            // Out of itself: the buffer may move under the piece that is read.
+            Cut old = cuts[random.below(cuts.size())];
+            source.extend(old.seen);
+            for (int i in 0 .. old.seen.size()) {
+                model.push(model[old.from + i]);
+            }
+        } else if (what == 6 && size > 0) {
+            int at = random.below(size);
+            int octet = random.below(256);
+            source[at] = octet;
+            model[at] = octet;
+        } else if (what < 10 && cuts.size() < 12) {
+            int from = random.below(size + 1);
+            int to = from + random.below(size - from + 1);
+            cuts.push(Cut(source.substr(from, to), from));
+            mark.add(from, to);
+        } else if (what == 10 && cuts.size() > 0 && cuts.size() < 12) {
+            Cut old = cuts[random.below(cuts.size())];
+            int from = random.below(old.seen.size() + 1);
+            int to = from + random.below(old.seen.size() - from + 1);
+            cuts.push(Cut(old.seen.substr(from, to), old.from + from));
+            mark.add(old.from + from, old.from + to);
+        } else if (what < 13 && cuts.size() > 0) {
+            int at = random.below(cuts.size());
+            mark.remove(cuts[at].seen.size());
+            cuts.remove_at(at);
+        } else if (what == 13 && size > mark.end) {
+            int left = mark.end + random.below(size - mark.end);
+            source.truncate(left);
+            while (model.size() > left) {
+                model.pop();
+            }
+        } else if (what == 14 && mark.end == 0) {
+            int gone = random.below(size + 1);
+            source.drop_front(gone);
+            List<int> rest = clone(model.slice(gone, size));
+            model = rest;
+        }
+        if (cuts.size() > 0) {
+            Cut one = cuts[random.below(cuts.size())];
+            for (int i in 0 .. one.seen.size()) {
+                if (one.seen[i] != model[one.from + i]) {
+                    trap("a piece shows something else at " + str(i));
+                }
+            }
+        }
+    }
+}
+
+int ints = lists<int>(1, steps, (int n) => n);
+int strs = lists<str>(2, steps, (int n) => "item " + str(n));
+octets(3, steps);
+print(ints > 0 && strs > 0);
