@@ -1,0 +1,4 @@
+corpus/errors/1907-ordered-map-key-missing-hash.m31:10:28: a map key is an `int`, a `str`, or a type that declares both `int Point.hash()` and `bool Point.eq(Point other)`, and that hashes equal keys equally; `Point` declares no `hash`
+   |
+10 | OrderedMap<Point, str> m = {};
+   |                            ^

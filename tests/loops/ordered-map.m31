@@ -1,0 +1,7 @@
+type Folder {
+    OrderedMap<str, Folder> entries;
+}
+
+Folder top = Folder({});
+top.entries.set("bin", Folder({}));
+print(top.entries.size());

@@ -24,7 +24,7 @@ impl Lowerer {
             return Ok(Val::new(v.val(), want, v.owned));
         }
 
-        // A Map wants `{..}`; an Array or List wants `[..]`.
+        // A Map or an OrderedMap wants `{..}`; an Array or List wants `[..]`.
         if let Some((k, v)) = self.map_kv(want) {
             let Expr::MapLit(items, _) = e else {
                 return Err(Diag::new(
@@ -295,7 +295,7 @@ impl Lowerer {
         // base, spelled as the base type the way `int(price)` is. A
         // collection is otherwise never constructed by name, so one argument
         // of a distinct type over exactly this collection is unambiguous.
-        if ["Array$", "List$", "Map$"]
+        if ["Array$", "List$", "Map$", "OrderedMap$"]
             .iter()
             .any(|p| tname.starts_with(p))
             && !self.building_literal
@@ -311,8 +311,7 @@ impl Lowerer {
             // always gave -- before lowering any argument, so nothing is
             // evaluated twice.
         }
-        if tname.starts_with("Map$") {
-            let (k, _) = self.map_kv(ty).expect("a map has a key and a value");
+        if let Some((k, _)) = self.map_kv(ty) {
             // The key type is checked BEFORE the spelling, and on the `{}`
             // path too: a bad key type must be caught either way, and it is
             // the more useful of the two things to be told.

@@ -1221,11 +1221,11 @@ extern const TypeInfo rt_lst_ref_type;
 /* The same for a collection of an `ordered` type. A collection is made as
  * one of the two above and these differ in nothing else, so what has to
  * recognise a collection compares `canon`. */
-extern const TypeInfo rt_arr_ord_type, rt_lst_ord_type, rt_map_ord_type;
+extern const TypeInfo rt_arr_ord_type, rt_lst_ord_type, rt_map_ord_type, rt_insmap_ord_type;
 /* Never an object's type: the `elem` of a collection of interface values. */
 extern const TypeInfo rt_iface_type;
-extern const RtVt rt_arr_val_vt, rt_arr_ref_vt, rt_lst_val_vt, rt_lst_ref_vt, rt_map_vt, rt_chan_vt;
-extern const RtVt rt_arr_ord_vt, rt_lst_ord_vt, rt_map_ord_vt;
+extern const RtVt rt_arr_val_vt, rt_arr_ref_vt, rt_lst_val_vt, rt_lst_ref_vt, rt_map_vt, rt_insmap_vt, rt_chan_vt;
+extern const RtVt rt_arr_ord_vt, rt_lst_ord_vt, rt_map_ord_vt, rt_insmap_ord_vt;
 
 /* `fill` is the initial value of every element. There is no null in the
  * language, so an array cannot start with empty slots: the caller must say
@@ -1241,6 +1241,7 @@ Obj *rt_list_new_in(RtPlace at, const TypeInfo *elem);
 Obj *rt_list_repeat_in(RtPlace at, int64_t n, int64_t fill, const TypeInfo *elem);
 Obj *rt_list_repeat_in2(RtPlace at, int64_t n, RtIface fill, const TypeInfo *elem);
 Obj *rt_map_new_in(RtPlace at, int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
+Obj *rt_insmap_new_in(RtPlace at, int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
 Obj *rt_bytes_new_in(RtPlace at, int64_t cap);
 Obj *rt_bytes_fill_in(RtPlace at, int64_t n, int64_t v);
 Obj *rt_str_substr_in(RtPlace at, Obj *o, int64_t from, int64_t to);
@@ -1575,6 +1576,30 @@ int64_t rt_map_len(Obj *o);
 Obj    *rt_map_keys(Obj *o);
 Obj    *rt_map_values(Obj *o);
 void    rt_map_clear(Obj *o);
+
+/* An OrderedMap is a Map whose slots are used from the front, in the order
+ * the keys were first set: `used` of them, of which a removed one stays
+ * SLOT_DEAD until the next growth packs the rest. Above 8 slots a hash index
+ * of `2 * cap` words follows them in the same block (rt.c, "OrderedMap").
+ * So everything that only walks the slots -- len, keys, values, drop
+ * -- is the Map's own function, and the ones here are those that search or
+ * have to know the size of the block.
+ *
+ * In C it is an insmap, for insertion order. `ordered` in a TypeInfo and
+ * `_ord` in a name are about the order in which destructors run: an
+ * OrderedMap is released that way only when a key or value may run one, and
+ * its type is then rt_insmap_ord_type, as for a Map. */
+extern const TypeInfo rt_insmap_type;
+
+Obj    *rt_insmap_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
+Obj    *rt_insmap_clone(Obj *o);
+void    rt_insmap_set(Obj *o, int64_t k, int64_t v);
+void    rt_insmap_set2(Obj *o, int64_t k, RtIface v);
+int64_t rt_insmap_get(Obj *o, int64_t k);
+RtIface rt_insmap_get2(Obj *o, int64_t k);
+bool    rt_insmap_has(Obj *o, int64_t k);
+void    rt_insmap_remove(Obj *o, int64_t k);
+void    rt_insmap_clear(Obj *o);
 int64_t rt_list_pop(Obj *o);
 void    rt_list_insert(Obj *o, int64_t i, int64_t v);
 int64_t rt_list_remove_at(Obj *o, int64_t i);

@@ -1,0 +1,83 @@
+// An OrderedMap in an arena: it grows past the 8 entries it searches one by
+// one, so its index is in the arena too; it keeps its order through removals
+// and growth; and what it holds outside is let go of when it is replaced,
+// removed or cleared.
+type Res {
+    int id;
+}
+
+void Res.drop() {
+    print("drop " + id.to_str());
+}
+
+type Node {
+    int v;
+    OrderedMap<str, Node> by_name;
+}
+
+interface Named {
+    str name();
+}
+
+type Dog {
+    int n;
+}
+
+str Dog.name() {
+    return "dog " + n.to_str();
+}
+
+void resources(Arena a) {
+    OrderedMap<str, Res> m = a.make({"b": Res(1), "a": Res(2)});
+    Res held = Res(3);
+    m.set("b", held);
+    m.set("b", Res(4));
+    m.remove("a");
+    for (int i in 0..40) {
+        m.set("k" + i.to_str(), held);
+    }
+    for (int i in 0..39) {
+        m.remove("k" + i.to_str());
+    }
+    for (int i in 0..40) {
+        m.set("z" + i.to_str(), held);
+    }
+    List<str> keys = m.keys();
+    print(keys.size());
+    print(keys[0] + " " + keys[1] + " " + keys[2] + " " + keys[41]);
+    print(m.contains("k39") && !m.contains("k38") && m.get("z7").or(Res(99)).id == 3);
+    m.clear();
+    print("cleared");
+    m.set("last", Res(5));
+    print(m.size());
+}
+
+Arena a = Arena();
+resources(a);
+
+// A circle through one, and one built past 8 entries in the brackets.
+Node top = a.make(Node(0, {}));
+for (int i in 1..30) {
+    top.by_name.set("n" + i.to_str(), a.make(Node(i, {"up": top})));
+}
+print(top.by_name.get("n17").or(top).by_name.get("up").or(Node(0, {})).by_name.keys()[28]);
+OrderedMap<int, str> squares = a.make({1: "1", 2: "4", 3: "9", 4: "16", 5: "25", 6: "36", 7: "49", 8: "64", 9: "81", 10: "100"});
+print(squares.get(9).or("none") + " " + squares.values()[0] + " " + squares.size().to_str());
+
+// Interface values take two words of an entry.
+OrderedMap<int, Named> names = a.make({});
+for (int i in 0..20) {
+    names.set(i, a.make(Dog(i)));
+}
+print(names.get(13).or(Dog(99)).name());
+
+// One on the heap may hold what is in the arena.
+OrderedMap<str, Node> outside = {"top": top};
+a = Arena();
+top = Node(0, {});
+squares = {};
+names = {};
+print("the heap map keeps the arena");
+print(outside.get("top").or(Node(0, {})).by_name.size());
+outside.clear();
+print("end");

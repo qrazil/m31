@@ -1,0 +1,75 @@
+// An OrderedMap is copied out of an arena with its order and its index, by
+// `clone`, by `make(clone(..))` and as a `const` snapshot, and goes to another
+// thread with its arena.
+type Node {
+    int v;
+    OrderedMap<int, Node> next;
+}
+
+Node build(int n) {
+    Arena a = Arena();
+    Node top = a.make(Node(0, {}));
+    for (int i in 0..n) {
+        top.next.set(n - i, a.make(Node(i, {0: top})));
+    }
+    top.next.remove(n);
+    return top;
+}
+
+Node at(Node n, int key) {
+    return n.next.get(key).or(Node(-1, {}));
+}
+
+void check(Node top, int n) {
+    top.v = 7777;
+    List<int> keys = top.next.keys();
+    bool right = keys.size() == n - 1;
+    for (int i in 0..keys.size()) {
+        right = right && keys[i] == n - 1 - i && at(top, keys[i]).v == i + 1;
+        right = right && at(at(top, keys[i]), 0).v == 7777;
+    }
+    print(right);
+}
+
+void snapshot() {
+    Node made = build(12);
+    const Node frozen = made;
+    made.next.clear();
+    List<int> keys = frozen.next.keys();
+    print(keys.size() == 11 && keys[0] == 11 && at(frozen, 3).v == 9 && at(at(frozen, 3), 0).v == 0);
+}
+
+void work(Node given, Chan<Node> back) {
+    Node n = build(given.next.size() + 1);
+    n.v = 5555;
+    n.next.set(1000, n);
+    send(back, n);
+}
+
+Node top = build(50);
+Node copy = clone(top);
+top.next.clear();
+check(copy, 50);
+Arena a = Arena();
+Node third = a.make(clone(copy));
+copy = third;
+check(third, 50);
+
+OrderedMap<int, str> plain = a.make({});
+for (int i in 0..20) {
+    plain.set(20 - i, "v" + i.to_str());
+}
+OrderedMap<int, str> shallow = clone(plain);
+OrderedMap<int, str> inside = a.make(clone(plain));
+plain.clear();
+print(shallow.get(1).or("none") + " " + inside.get(20).or("none") + " " + inside.keys()[19].to_str());
+
+snapshot();
+
+Chan<Node> back = Chan<Node>(1);
+List<int> sizes = [5, 9, 200];
+for (int n in sizes) {
+    spawn work(build(n), back);
+    Node got = recv(back);
+    print(got.next.size() == n && got.next.keys()[n - 1] == 1000 && at(got, 1000).v == 5555);
+}

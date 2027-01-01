@@ -240,11 +240,12 @@ after the load -- no later operand, and not the operation itself -- can run
 the program's own code. The runtime alone runs in between then, and the
 runtime writes no field or element the program can see except by releasing
 a reference; a release can run a destructor, so the built-in methods that
-release (`clear` on a List; `clear`, `remove` and `set` on a Map) count as
-running code in a program that declares a destructor. The test for "can run
-code" is syntactic and conservative: any call, construction or `?` can; a
-field, element or local read, a literal and a built-in operator cannot. The
-rule and its reasoning live in `src/middle/lower/hold.rs`.
+release (`clear` on a List; `clear`, `remove` and `set` on a Map or an
+OrderedMap) count as running code in a program that declares a destructor.
+The test for "can run code" is syntactic and conservative: any call,
+construction or `?` can; a field, element or local read, a literal and a
+built-in operator cannot. The rule and its reasoning live in
+`src/middle/lower/hold.rs`.
 
 A hold is also skipped when the place cannot be written while the operation
 runs, because the object it is read from is frozen (docs/const-decision.md)

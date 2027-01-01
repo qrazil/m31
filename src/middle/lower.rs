@@ -696,6 +696,7 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
             Some("Array") => Rt::Array(id),
             Some("List") => Rt::List(id),
             Some("Map") => Rt::Map(id),
+            Some("OrderedMap") => Rt::OrderedMap(id),
             Some("Chan") => Rt::Chan(id),
             None if t.name == ir::ARENA => Rt::Arena(id),
             _ => Rt::User(id),
@@ -868,7 +869,7 @@ fn value_enums(p: &Program, forced: &BTreeSet<String>) -> HashMap<String, u32> {
     // Monomorphisation planted the type arguments as the declaration's
     // `$t0`/`$t1` fields (src/middle/mono/, `builtin_decl`).
     for t in &p.types {
-        let container = ["Array$", "List$", "Map$", "Chan$"]
+        let container = ["Array$", "List$", "Map$", "OrderedMap$", "Chan$"]
             .iter()
             .any(|k| t.name.starts_with(k));
         if container {
@@ -1209,6 +1210,7 @@ impl Lowerer {
                     || t.name.starts_with("Array$")
                     || t.name.starts_with("List$")
                     || t.name.starts_with("Map$")
+                    || t.name.starts_with("OrderedMap$")
                     || t.name == ir::ARENA,
                 is_distinct: t.distinct_base.is_some(),
                 vtable: Vec::new(),

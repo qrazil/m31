@@ -1,0 +1,141 @@
+// An OrderedMap in every place a collection can be: a type argument worked
+// out from a literal, a distinct type, an interface value and a collection
+// of them, a channel, a generic type, a map in a map, pieces of a longer
+// text as keys, and the destructors its release paths run.
+
+str first<V>(OrderedMap<str, V> m) {
+    return m.keys()[0];
+}
+
+print(first({"b": 1, "a": 2}));
+
+distinct OrderedMap<str, int> Ages;
+
+Ages ages = {"zoe": 3, "ann": 4};
+ages.set("bob", 5);
+print(ages.keys().join(" "));
+OrderedMap<str, int> plain = OrderedMap<str, int>(ages);
+print(plain.size());
+
+interface Anything {}
+
+List<Anything> things = [plain, clone(plain)];
+things.clear();
+
+interface Shape {
+    int area();
+}
+
+type Square {
+    int side;
+    Log log;
+}
+
+type Log {
+    List<str> seen;
+}
+
+int Square.area() {
+    return side * side;
+}
+
+void Square.drop() {
+    log.seen.push("square " + str(side));
+}
+
+type Line {
+    int length;
+}
+
+int Line.area() {
+    return 0;
+}
+
+// Two words for each value, on both sides of 8 entries.
+Log log = Log([]);
+OrderedMap<int, Shape> shapes = {};
+int i = 0;
+while (i < 12) {
+    if (i % 3 == 0) {
+        shapes.set(i, Line(i));
+    } else {
+        shapes.set(i, Square(i, log));
+    }
+    i = i + 1;
+}
+shapes.set(1, Line(1));
+shapes.remove(2);
+OrderedMap<int, Shape> both = clone(shapes);
+int sum = 0;
+for (Shape s in shapes.values()) {
+    sum = sum + s.area();
+}
+print(sum);
+print(shapes.get(11).or(Line(0)).area());
+shapes.clear();
+print(log.seen.join(", "));
+both.clear();
+print(log.seen.join(", "));
+
+// What a destructor sees of the map it leaves: its final state.
+type Note {
+    int number;
+    Board board;
+}
+
+type Board {
+    OrderedMap<int, Note> notes;
+    List<str> seen;
+}
+
+void Note.drop() {
+    board.seen.push(str(number) + " left " + str(board.notes.size()));
+    if (number == 3) {
+        board.notes.set(50, Note(50, board));
+    }
+}
+
+Board board = Board({}, []);
+i = 0;
+while (i < 4) {
+    board.notes.set(i, Note(i, board));
+    i = i + 1;
+}
+board.notes.set(1, Note(10, board));
+board.notes.remove(0);
+board.notes.clear();
+print(board.seen.join(", "));
+print(board.notes.keys()[0]);
+board.notes.clear();
+
+// Pieces of one text as keys, equal to keys with bytes of their own.
+str line = "one=1;two=2;three=3;one=4;four=4;five=5;six=6;seven=7;eight=8;nine=9;on=0";
+OrderedMap<str, str> fields = {};
+for (str part in line.split(";")) {
+    int at = part.index_of("=").or(0);
+    fields.set(part.substr(0, at), part.substr(at + 1, part.size()));
+}
+print(fields.keys().join(" "));
+print(fields.values().join(" "));
+print(fields.get("one").or("?") + fields.get("on").or("?") + fields.get("o").or("?"));
+print(fields.get("xninex".substr(1, 5)).or("?"));
+
+// An OrderedMap in a Map and the other way round.
+Map<str, OrderedMap<str, int>> outer = {"in": {"q": 1, "p": 2}};
+outer.get("in").or({}).set("o", 3);
+print(outer.get("in").or({}).keys().join(" "));
+OrderedMap<str, Map<str, int>> inner = {"b": {"x": 1}, "a": {"x": 2}};
+print(inner.get("a").or({}).get("x").or(0));
+
+// To another green thread and back.
+void worker(OrderedMap<str, float> m, Chan<OrderedMap<str, float>> out) {
+    m.set("added", 2.5);
+    send(out, clone(m));
+}
+
+Chan<OrderedMap<str, float>> out = Chan<OrderedMap<str, float>>(1);
+OrderedMap<str, float> sent = {"z": 0.5, "y": 1.5};
+spawn worker(sent, out);
+OrderedMap<str, float> back = recv(out);
+print(back.keys().join(" "));
+print(back.get("added").or(0.0));

@@ -347,7 +347,7 @@ static bool in_group(const Obj *c, const TypeInfo *ty, uint32_t g) {
     const TypeInfo *also = NULL;
     if (ty->canon == &rt_lst_ref_type || ty->canon == &rt_arr_ref_type) {
         ty = ((const Arr *)c)->elem;
-    } else if (ty->canon == &rt_map_type) {
+    } else if (ty->canon == &rt_map_type || ty->canon == &rt_insmap_type) {
         ty = ((const Map *)c)->key_ty;
         also = ((const Map *)c)->val_ty;
     } else if (ty == &rt_chan_type) {

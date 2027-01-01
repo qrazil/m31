@@ -74,6 +74,8 @@ Run the gates as `GATE_LOAD_BASE=origin/master ./dev gates-quick` (or
 | `bench/parity/callbench.sh [-n N] [-c core] <dir> [label=m31c ...]` | per-call microbenchmarks (`bench/parity/mathcall/`, `bench/parity/textcall/`): builds `<dir>/main.m31` with each compiler (the stdlib is embedded in m31c, so a saved binary is a saved stdlib) and `main.c` when there is one, runs them alternately pinned, prints min ns per function, ratios and whether the checksums agree; heavy 2G |
 | `tests/math/test_ulp.sh` | math ulp bounds against `tests/math/bounds.txt` (never loosen); also builds with `M31C_MATH_SPEC=1` (m31 bodies instead of the float built-ins) and requires the same bits |
 | `tests/math/tables.py [--check]` | prints, or checks against lib/math.m31, the exp and log tables (mpmath); test_ulp.sh runs `--check` |
+| `tests/ordered_map/test_dict.sh [COUNT] [SEED]` | random operations on an OrderedMap against Python's dict, under ASan+UBSan; 400 000 by default, `SANITIZE=0` for a large count |
+| `tests/ordered_map/iterate.m31` | ns per entry of reading an OrderedMap in order, against a Map through its sorted keys, for 3 to 100 000 entries; build it with build.sh |
 | `tests/json/suite.sh [--simd=scalar] [--doc] [--pin]` | JSONTestSuite conformance; `--doc` runs the cases through `json.parse_doc` |
 | `tests/json/diff.py` | byte differential between two `jsondrv` builds and the CPython value oracle; `--doc` drives the new driver through json.Doc |
 | `tests/json/jsondrv.m31` | the differential driver; `--doc` reads through json.Doc and its cursor |
