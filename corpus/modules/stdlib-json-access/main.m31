@@ -118,12 +118,20 @@ match (json.parse(document_text)) {
             case Object: {
             }
         }
-        copied.members().set("name", json.Value.Str("Cy"));
+        /* What is added has to be made where the document is, so the copy to change
+         * goes into an arena at hand. */
+        Arena arena = Arena();
+        copied = arena.make(clone(copied));
+        copied.members().set("name", arena.make(json.Value.Str("Cy")));
         json.Value inner = copied.member("langs").items()[1];
-        inner.members().get("deep").or(json.Value.Null).items().push(json.Value.Int(3));
+        inner.members().get("deep").or(json.Value.Null).items().push(arena.make(json.Value.Int(3)));
         print("copy changed: " + shown(copied));
         print("original: " + shown(doc.member("user")));
-        print("scalar copy: " + shown(json.Value.Float(2.5).deep_copy()) + " " + shown(json.Value.Null.deep_copy()));
+        print("scalar copy: " + shown(arena.make(json.Value.Float(2.5)).deep_copy()) + " " + shown(json.Value.Null.deep_copy()));
+        // A clone is a whole copy too, strings included, and keeps nothing of `doc`.
+        json.Value cloned = clone(doc.member("user"));
+        doc = json.Value.Null;
+        print("clone: " + shown(cloned));
     }
     case Err(json.Error failure): {
         print("error: " + failure.to_str());

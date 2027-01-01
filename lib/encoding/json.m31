@@ -57,6 +57,24 @@
 
 /** A JSON value.
  *
+ * What `parse` gives back is one piece of memory: an arena (reference §7.6)
+ * with every value, list and map of the document, whose strings are pieces of
+ * the text that was parsed. It is freed at once, with the last reference to
+ * anything in it. So one string, or one small member, that a program keeps
+ * also keeps the whole document and its text. `clone(value)` is a copy of its
+ * own, and `clone(text)` of a string is one too: keep that one instead.
+ *
+ * A value built by hand is made in an arena as well, lists and maps included:
+ *
+ *     Arena arena = Arena();
+ *     json.Value user = arena.make(json.Value.Object({"name": json.Value.Str("Ada")}));
+ *
+ * What is added to a document has to be made in the document's own arena. To
+ * change one that `parse` gave, copy it into an arena at hand first:
+ *
+ *     json.Value draft = arena.make(clone(document));
+ *     draft.members().set("size", arena.make(json.Value.Int(1)));
+ *
  * Reading one is a member lookup and a typed getter, without a seven-armed
  * `match` at every step. Each getter -- `text`, `integer`, `number`,
  * `boolean`, `array`, `object` -- answers `None` for every other kind of
@@ -87,7 +105,24 @@ pub enum Value {
  *     doc.get("a")   -> Some(Null)
  *     doc.get("b")   -> None */
 pub Option<Value> Value.get(str key) {
-    return members().get(key);
+    match (this) {
+        case Object(OrderedMap<str, Value> fields): {
+            return fields.get(key);
+        }
+        case Null: {
+        }
+        case Bool: {
+        }
+        case Int: {
+        }
+        case Float: {
+        }
+        case Str: {
+        }
+        case Array: {
+        }
+    }
+    return Option<Value>.None;
 }
 
 /** The member `key` of an object, or `Null` when this is not an object or
@@ -95,19 +130,31 @@ pub Option<Value> Value.get(str key) {
  *
  *     doc.member("size").integer().or(0) */
 pub Value Value.member(str key) {
-    return members().get(key).or(Value.Null);
+    return get(key).or(Value.Null);
 }
 
 /// The members of an object, in order, or an empty map for any other value.
 pub OrderedMap<str, Value> Value.members() {
-    OrderedMap<str, Value> none = {};
-    return object().or(none);
+    match (object()) {
+        case Some(OrderedMap<str, Value> fields): {
+            return fields;
+        }
+        case None: {
+            return {};
+        }
+    }
 }
 
 /// The items of an array, in order, or an empty list for any other value.
 pub List<Value> Value.items() {
-    List<Value> none = [];
-    return array().or(none);
+    match (array()) {
+        case Some(List<Value> entries): {
+            return entries;
+        }
+        case None: {
+            return [];
+        }
+    }
 }
 
 /// The members, or `None` when this is not an object.
@@ -269,28 +316,30 @@ pub bool Value.is_null() {
     return false;
 }
 
-/** A copy that shares nothing with this value: new lists and maps all the
- * way down, and new strings. `clone` is shallow and would share them, so
- * this is the copy to `send` or `spawn` with while the original is kept
- * (reference §8.3).
+/** A copy that shares nothing with this value, in an arena of its own: new
+ * lists and maps all the way down, and new strings. `clone` does the same for
+ * a value that `parse` gave, but shares a string that is on the heap; this is
+ * the copy to `send` or `spawn` with while the original is kept (reference
+ * §8.3).
  *
  * Iterative, like `parse` and `stringify`, so depth costs heap and not
  * stack; and bounded the same way, so a value that contains itself traps
  * rather than copying forever. */
 pub Value Value.deep_copy() {
     List<CopyJob> pending = [];
-    Value top = copy_shell(this, 0, pending);
+    Arena arena = Arena();
+    Value top = copy_shell(this, 0, arena, pending);
     while (pending.size() > 0) {
         CopyJob job = pending.pop();
         if (job.is_object) {
             List<Value> children = job.source_members.values();
             List<str> keys = job.source_members.keys();
             for (int index in 0 .. keys.size()) {
-                job.target_members.set(clone(keys[index]), copy_shell(children[index], job.level + 1, pending));
+                job.target_members.set(arena.make(clone(keys[index])), copy_shell(children[index], job.level + 1, arena, pending));
             }
         } else {
             for (Value item in job.source_items) {
-                job.target_items.push(copy_shell(item, job.level + 1, pending));
+                job.target_items.push(copy_shell(item, job.level + 1, arena, pending));
             }
         }
     }
@@ -338,15 +387,11 @@ type Parser {
     int next_backslash = 0;
     int position = 0;
     int mantissa = 0;
-}
-
-/* A container the parser is in the middle of: its items or members so far,
- * and for an object the key whose value is being read. */
-type Frame {
-    bool is_object;
-    List<Value> items = [];
-    OrderedMap<str, Value> members = {};
-    str key = "";
+    /* The strings with an escape in them, decoded, one after the other, and
+     * where each ends; `next_decoded` is the first not yet read. */
+    str decoded = "";
+    List<int> decoded_ends = [];
+    int next_decoded = 0;
 }
 
 /* A container `write` is in the middle of. Entry `position` is the next to
@@ -378,10 +423,10 @@ type Writer {
  *         -> Ok(Object({"a": Array([Int(1), Float(2.5), Bool(true), Null])})) */
 pub Result<Value, Error> parse(str text) {
     Parser parser = Parser(text);
-    if (!did_index_structure(text, parser.positions, parser.backslashes)) {
+    if (!did_index_structure(text, parser.positions, parser.backslashes) || !did_decode_strings(parser)) {
         return Result<Value, Error>.Err(Error.Syntax);
     }
-    return value(parser);
+    return value(parser, Arena());
 }
 
 /** `document` as JSON text: compact, or one value per line with `indent` spaces per
@@ -420,36 +465,36 @@ type CopyJob {
     OrderedMap<str, Value> target_members = {};
 }
 
-/* A copy of `value` at nesting `level`. A scalar is copied whole; a container
+/* A copy of `value`, at nesting `level`, in `arena`. A scalar is copied whole; a container
  * comes back new and empty, and the job of filling it is pushed on `pending`. */
-Value copy_shell(Value value, int level, List<CopyJob> pending) {
+Value copy_shell(Value value, int level, Arena arena, List<CopyJob> pending) {
     match (value) {
         case Null: {
             return Value.Null;
         }
         case Bool(bool flag_value): {
-            return Value.Bool(flag_value);
+            return arena.make(Value.Bool(flag_value));
         }
         case Int(int whole): {
-            return Value.Int(whole);
+            return arena.make(Value.Int(whole));
         }
         case Float(float real): {
-            return Value.Float(real);
+            return arena.make(Value.Float(real));
         }
         case Str(str text): {
-            return Value.Str(clone(text));
+            return arena.make(Value.Str(clone(text)));
         }
         case Array(List<Value> entries): {
             check_copy_depth(level);
-            List<Value> copied = [];
+            List<Value> copied = arena.make([]);
             pending.push(CopyJob(level, source_items: entries, target_items: copied));
-            return Value.Array(copied);
+            return arena.make(Value.Array(copied));
         }
         case Object(OrderedMap<str, Value> fields): {
             check_copy_depth(level);
-            OrderedMap<str, Value> copied = {};
+            OrderedMap<str, Value> copied = arena.make({});
             pending.push(CopyJob(level, is_object: true, source_members: fields, target_members: copied));
-            return Value.Object(copied);
+            return arena.make(Value.Object(copied));
         }
     }
 }
@@ -579,16 +624,26 @@ const int INT_MIN = -0x7FFF_FFFF_FFFF_FFFF - 1;
 // --- stage 2: the value ------------------------------------------------------
 /* One complete document, from the index.
  *
- * Iterative, not recursive: a container being built is pushed onto `pending`,
- * so nesting costs heap and never the C stack. Recursion was tried first and
+ * Everything that is part of the value is made in `arena`. What is read goes
+ * onto `done`, and an object's keys onto `names`; a container takes its
+ * entries from there when it closes. So its list or map is made with the
+ * room it needs, and no outgrown buffer stays behind in the arena.
+ *
+ * Iterative, not recursive: a container being built is a mark in `open`, so
+ * nesting costs heap and never the C stack. Recursion was tried first and
  * overflowed an 8 MiB stack at 10 000 levels in an unoptimised build -- a
  * document chooses its own depth, so the parser must not let it choose how
  * much stack it uses. */
-Result<Value, Error> value(Parser parser) {
+Result<Value, Error> value(Parser parser, Arena arena) {
     str text = parser.text;
     int text_length = text.size();
     List<int> positions = parser.positions;
-    List<Frame> pending = [];
+    List<Value> done = [];
+    List<str> names = [];
+    /* For each container still open, where its entries begin: in `done` for an
+     * array, and in `names`, as -1 - position, for an object. */
+    List<int> open = [];
+    bool is_object = false;
     // Whether the next thing to read is an object key rather than a value.
     bool is_key_expected = false;
     while (true) {
@@ -598,20 +653,18 @@ Result<Value, Error> value(Parser parser) {
             if (start >= text_length || text.byte_at(start) != '"') {
                 return fail();
             }
-            str key = string(parser)?;
+            names.push(string(parser, arena));
             start = positions[parser.next];
             if (start >= text_length || text.byte_at(start) != ':') {
                 return fail();
             }
             parser.next = parser.next + 1;
-            pending[pending.size() - 1].key = key;
             start = positions[parser.next];
         }
         if (start >= text_length) {
             return fail();
         }
         int first_byte = text.byte_at(start);
-        Value item = Value.Null;
         if (first_byte == '{' || first_byte == '[') {
             parser.next = parser.next + 1;
             int after = positions[parser.next];
@@ -622,86 +675,147 @@ Result<Value, Error> value(Parser parser) {
             if (after < text_length && text.byte_at(after) == closer) {
                 parser.next = parser.next + 1;
                 if (first_byte == '{') {
-                    item = Value.Object({});
+                    done.push(arena.make(Value.Object({})));
                 } else {
-                    item = Value.Array([]);
+                    done.push(arena.make(Value.Array([])));
                 }
             } else {
                 /* Only a container with something in it is a level: an
                  * empty one is finished where it opens. */
-                if (pending.size() >= max_depth()) {
+                if (open.size() >= max_depth()) {
                     return fail();
                 }
-                pending.push(Frame(first_byte == '{'));
-                is_key_expected = first_byte == '{';
+                is_object = first_byte == '{';
+                is_key_expected = is_object;
+                if (is_object) {
+                    open.push(-1 - names.size());
+                } else {
+                    open.push(done.size());
+                }
                 continue;
             }
         } else if (first_byte == '"') {
-            item = Value.Str(string(parser)?);
+            done.push(arena.make(Value.Str(string(parser, arena))));
         } else {
             parser.next = parser.next + 1;
             if (first_byte == '-' || is_digit(first_byte)) {
-                item = number(parser, start)?;
+                if (read_number(parser, start)?) {
+                    done.push(arena.make(Value.Float(float.from_bits(parser.mantissa))));
+                } else {
+                    done.push(arena.make(Value.Int(parser.mantissa)));
+                }
             } else if (has_word(text, start, "true")) {
-                item = Value.Bool(true);
+                done.push(arena.make(Value.Bool(true)));
             } else if (has_word(text, start, "false")) {
-                item = Value.Bool(false);
-            } else if (!has_word(text, start, "null")) {
+                done.push(arena.make(Value.Bool(false)));
+            } else if (has_word(text, start, "null")) {
+                done.push(Value.Null);
+            } else {
                 return fail();
             }
         }
-        /* A value is finished: hand it to the container underneath, and keep
-         * handing containers up for as long as they close here. */
+        /* A value is finished: go on to the next, and close containers for as
+         * long as they end here. */
         bool is_closing = true;
         while (is_closing) {
-            if (pending.size() == 0) {
-                if (positions[parser.next] < text_length) {
+            int next_at = positions[parser.next];
+            if (open.size() == 0) {
+                if (next_at < text_length) {
                     return fail();
                 }
-                return Result<Value, Error>.Ok(item);
+                return Result<Value, Error>.Ok(done.pop());
             }
-            Frame top = pending[pending.size() - 1];
-            if (top.is_object) {
-                // A repeated key keeps the last value.
-                top.members.set(top.key, item);
-            } else {
-                top.items.push(item);
-            }
-            int next_at = positions[parser.next];
             if (next_at >= text_length) {
                 return fail();
             }
             parser.next = parser.next + 1;
             int delimiter = text.byte_at(next_at);
             if (delimiter == ',') {
-                is_key_expected = top.is_object;
+                is_key_expected = is_object;
                 is_closing = false;
-            } else if (top.is_object && delimiter == '}') {
-                pending.pop();
-                item = Value.Object(top.members);
-            } else if (!top.is_object && delimiter == ']') {
-                pending.pop();
-                item = Value.Array(top.items);
+            } else if (is_object && delimiter == '}') {
+                OrderedMap<str, Value> members = arena.make({});
+                __map_take(members, names, -1 - open.pop(), done);
+                done.push(arena.make(Value.Object(members)));
+            } else if (!is_object && delimiter == ']') {
+                List<Value> items = arena.make([]);
+                __list_take(items, done, open.pop());
+                done.push(arena.make(Value.Array(items)));
             } else {
                 return fail();
             }
+            is_object = open.size() > 0 && open[open.size() - 1] < 0;
         }
     }
 }
 
-/* The string literal whose opening quote is the next entry. The entry after it
+/* Move the elements of `from` at `start` and after to `items`, which is empty,
+ * with room for exactly those. */
+prim void __list_take(List<Value> items, List<Value> from, int start);
+/* Move the keys of `names` at `start` and after, and as many values from the
+ * end of `done`, to `members`, which is empty. A repeated key keeps its first
+ * place and its last value. */
+prim void __map_take(OrderedMap<str, Value> members, List<str> names, int start, List<Value> done);
+
+/* The string literal whose opening quote is the next entry, as a piece of the
+ * text, or of the decoded strings when it holds an escape. The entry after it
  * is its closing quote: stage 1 refused a string without one. */
-Result<str, Error> string(Parser parser) {
+str string(Parser parser, Arena arena) {
     int open = parser.positions[parser.next];
     int closing = parser.positions[parser.next + 1];
     parser.next = parser.next + 2;
-    /* No escape before the closing quote -- nearly every key and value: the
-     * run is the whole string, one substr. */
     if (!has_escapes(parser, closing)) {
-        return Result<str, Error>.Ok(parser.text.substr(open + 1, closing));
+        return arena.make(parser.text.substr(open + 1, closing));
     }
-    parser.position = open + 1;
-    return escaped_string(parser, open + 1);
+    int from = 0;
+    if (parser.next_decoded > 0) {
+        from = parser.decoded_ends[parser.next_decoded - 1];
+    }
+    int end = parser.decoded_ends[parser.next_decoded];
+    parser.next_decoded = parser.next_decoded + 1;
+    return arena.make(parser.decoded.substr(from, end));
+}
+
+/* Decode every string that holds an escape, into one text, so that a document
+ * full of them costs no more objects than one without. False if an escape is
+ * bad. */
+bool did_decode_strings(Parser parser) {
+    List<int> backslashes = parser.backslashes;
+    if (backslashes.size() == 0) {
+        return true;
+    }
+    List<int> positions = parser.positions;
+    bytes out = [];
+    int entry = 0;
+    int next = 0;
+    while (next < backslashes.size()) {
+        // The last entry before the backslash is the string's opening quote.
+        while (positions[entry + 1] < backslashes[next]) {
+            entry = entry + 1;
+        }
+        int closing = positions[entry + 1];
+        if (!did_unescape(parser, positions[entry] + 1, out)) {
+            return false;
+        }
+        parser.decoded_ends.push(out.size());
+        while (next < backslashes.size() && backslashes[next] < closing) {
+            next = next + 1;
+        }
+    }
+    parser.decoded = text_of(out);
+    return true;
+}
+
+// The text that `did_unescape` wrote: whole characters only.
+str text_of(bytes out) {
+    match (out.utf8()) {
+        case Some(str text): {
+            return text;
+        }
+        case None: {
+            trap("json: decoded a string into bytes that are not text");
+        }
+    }
 }
 
 /* Whether the string ending at `closing` holds an escape, passing over its
@@ -717,79 +831,89 @@ bool has_escapes(Parser parser, int closing) {
     return true;
 }
 
-/* A string literal with an escape in it, its first run starting at `first`: runs and decoded escapes collected and joined once at the end. */
-Result<str, Error> escaped_string(Parser parser, int first) {
+/* Append what a string literal spells to `out`: its first character is at
+ * `first`, and its closing quote ends it. False if an escape is bad. */
+bool did_unescape(Parser parser, int first, bytes out) {
     str text = parser.text;
     int text_length = text.size();
-    List<str> parts = [];
-    int from = first;
+    parser.position = first;
     while (true) {
         /* Copy the longest run that needs no decoding in one go. Every byte
          * that stops it is ASCII, and UTF-8 never uses an ASCII byte inside a
-         * character, so the substr cannot cut one. */
-        parser.position = next_escape(text, parser.position);
-        if (parser.position > from) {
-            parts.push(text.substr(from, parser.position));
-        }
+         * character, so the run cannot cut one. */
+        int from = parser.position;
+        parser.position = next_escape(text, from);
+        out.extend_str(text, from, parser.position);
         if (parser.position >= text_length) {
-            return Result<str, Error>.Err(Error.Syntax);
+            return false;
         }
         int stop_byte = text.byte_at(parser.position);
         if (stop_byte == '"') {
-            parser.position = parser.position + 1;
-            return Result<str, Error>.Ok(parts.join(""));
+            return true;
         }
-        if (stop_byte == '\\') {
-            parts.push(escape(parser)?);
-        } else {
-            return Result<str, Error>.Err(Error.Syntax);
+        if (stop_byte != '\\' || !did_escape(parser, out)) {
+            return false;
         }
-        from = parser.position;
     }
 }
 
-// One escape sequence, with `p.at` on its backslash.
-Result<str, Error> escape(Parser parser) {
+// Append one escape sequence, with `parser.position` on its backslash.
+bool did_escape(Parser parser, bytes out) {
     str text = parser.text;
     parser.position = parser.position + 1;
     if (parser.position >= text.size()) {
-        return Result<str, Error>.Err(Error.Syntax);
+        return false;
     }
     int escape_char = text.byte_at(parser.position);
     if (escape_char == 'u') {
-        int code_point = unicode_escape(parser)?;
-        /* Never a surrogate and never past U+10FFFF -- `unicode_escape` has
-         * refused the one and cannot build the other -- so from_chars, which
-         * traps on both, never does here. */
-        return Result<str, Error>.Ok(str.from_chars([code_point]));
+        match (unicode_escape(parser)) {
+            case Ok(int code_point): {
+                put_character(out, code_point);
+                return true;
+            }
+            case Err(Error failure): {
+                return false;
+            }
+        }
     }
     parser.position = parser.position + 1;
-    if (escape_char == '"') {
-        return Result<str, Error>.Ok("\"");
+    if (escape_char == '"' || escape_char == '\\' || escape_char == '/') {
+        out.push(escape_char);
+    } else if (escape_char == 'n') {
+        out.push('\n');
+    } else if (escape_char == 'r') {
+        out.push('\r');
+    } else if (escape_char == 't') {
+        out.push('\t');
+    } else if (escape_char == 'b') {
+        out.push(8);
+    } else if (escape_char == 'f') {
+        out.push(12);
+    } else {
+        return false;
     }
-    if (escape_char == '\\') {
-        return Result<str, Error>.Ok("\\");
+    return true;
+}
+
+/* Append a character in UTF-8. Never a surrogate and never past U+10FFFF:
+ * `unicode_escape` has refused the one and cannot build the other. */
+void put_character(bytes out, int code_point) {
+    if (code_point < 0x80) {
+        out.push(code_point);
+        return;
     }
-    if (escape_char == '/') {
-        return Result<str, Error>.Ok("/");
+    if (code_point < 0x800) {
+        out.push(0xC0 | code_point >> 6);
+    } else {
+        if (code_point < 0x1_0000) {
+            out.push(0xE0 | code_point >> 12);
+        } else {
+            out.push(0xF0 | code_point >> 18);
+            out.push(0x80 | code_point >> 12 & 0x3F);
+        }
+        out.push(0x80 | code_point >> 6 & 0x3F);
     }
-    if (escape_char == 'n') {
-        return Result<str, Error>.Ok("\n");
-    }
-    if (escape_char == 'r') {
-        return Result<str, Error>.Ok("\r");
-    }
-    if (escape_char == 't') {
-        return Result<str, Error>.Ok("\t");
-    }
-    if (escape_char == 'b') {
-        return Result<str, Error>.Ok("\x08");
-    }
-    if (escape_char == 'f') {
-        return Result<str, Error>.Ok("\x0c");
-    }
-    parser.position = parser.position - 1;
-    return Result<str, Error>.Err(Error.Syntax);
+    out.push(0x80 | code_point & 0x3F);
 }
 
 /* The code point of a `\uXXXX`, or of a surrogate pair of them, with `p.at`
@@ -916,22 +1040,15 @@ Result<bool, Error> read_number(Parser parser, int start) {
     }
     int total = digit_total + fraction_digits;
     if (!is_float) {
-        // 18 digits are below 2^63 whatever they are.
-        if (total <= 18) {
-            if (is_negative) {
-                parser.mantissa = -parser.mantissa;
-            }
-            return Result<bool, Error>.Ok(false);
+        /* 18 digits are below 2^63 whatever they are, and 19, without a
+         * leading zero, below 2^64: past 2^63 the mantissa reads as negative. */
+        if (total > 19 || parser.mantissa < 0 && !(is_negative && parser.mantissa == INT_MIN)) {
+            return Result<bool, Error>.Err(Error.Syntax);
         }
-        match (text.substr(start, end).parse_int()) {
-            case Some(int whole): {
-                parser.mantissa = whole;
-                return Result<bool, Error>.Ok(false);
-            }
-            case None: {
-                return Result<bool, Error>.Err(Error.Syntax);
-            }
+        if (is_negative) {
+            parser.mantissa = parser.mantissa.wrapping_mul(-1);
         }
+        return Result<bool, Error>.Ok(false);
     }
     if (total <= 19) {
         int bits = __float_from_decimal(parser.mantissa, exponent - fraction_digits);
@@ -959,15 +1076,6 @@ Result<bool, Error> read_number(Parser parser, int start) {
         }
     }
     return Result<bool, Error>.Ok(true);
-}
-
-// The `Value` of the number literal starting at `start`.
-Result<Value, Error> number(Parser parser, int start) {
-    bool is_float = read_number(parser, start)?;
-    if (is_float) {
-        return Result<Value, Error>.Ok(Value.Float(float.from_bits(parser.mantissa)));
-    }
-    return Result<Value, Error>.Ok(Value.Int(parser.mantissa));
 }
 
 /* Step over a run of digits, collecting them into `parser.mantissa`: eight at
@@ -1202,16 +1310,17 @@ pub bool Cursor.is_null() {
  * built for it. Iterative, so depth costs heap and not stack. */
 pub Value Cursor.to_value() {
     List<BuildJob> pending = [];
-    Value top = build_shell(doc, node, pending);
+    Arena arena = Arena();
+    Value top = build_shell(doc, node, arena, pending);
     while (pending.size() > 0) {
         BuildJob job = pending.pop();
         int first = doc.data[job.node];
         for (int entry in 0 .. doc.counts[job.node]) {
             if (doc.kinds[job.node] == NODE_OBJECT) {
-                str key = string_at(doc, doc.children[first + 2 * entry]);
-                job.members.set(key, build_shell(doc, doc.children[first + 2 * entry + 1], pending));
+                str key = arena_string(doc, doc.children[first + 2 * entry], arena);
+                job.members.set(key, build_shell(doc, doc.children[first + 2 * entry + 1], arena, pending));
             } else {
-                job.items.push(build_shell(doc, doc.children[first + entry], pending));
+                job.items.push(build_shell(doc, doc.children[first + entry], arena, pending));
             }
         }
     }
@@ -1262,33 +1371,41 @@ type BuildJob {
     OrderedMap<str, Value> members = {};
 }
 
-/* The `Value` of one node. A container comes back empty, and the job of
+/* The `Value` of one node, in `arena`. A container comes back empty, and the job of
  * filling it is pushed on `pending`. */
-Value build_shell(Doc doc, int node, List<BuildJob> pending) {
+Value build_shell(Doc doc, int node, Arena arena, List<BuildJob> pending) {
     int found = doc.kinds[node];
     if (found == NODE_STR || found == NODE_ESCAPED) {
-        return Value.Str(string_at(doc, node));
+        return arena.make(Value.Str(arena_string(doc, node, arena)));
     }
     if (found == NODE_INT) {
-        return Value.Int(doc.data[node]);
+        return arena.make(Value.Int(doc.data[node]));
     }
     if (found == NODE_FLOAT) {
-        return Value.Float(float.from_bits(doc.data[node]));
+        return arena.make(Value.Float(float.from_bits(doc.data[node])));
     }
     if (found == NODE_BOOL) {
-        return Value.Bool(doc.data[node] == 1);
+        return arena.make(Value.Bool(doc.data[node] == 1));
     }
     if (found == NODE_ARRAY) {
-        BuildJob job = BuildJob(node);
-        pending.push(job);
-        return Value.Array(job.items);
+        List<Value> items = arena.make([]);
+        pending.push(BuildJob(node, items: items));
+        return arena.make(Value.Array(items));
     }
     if (found == NODE_OBJECT) {
-        BuildJob job = BuildJob(node);
-        pending.push(job);
-        return Value.Object(job.members);
+        OrderedMap<str, Value> members = arena.make({});
+        pending.push(BuildJob(node, members: members));
+        return arena.make(Value.Object(members));
     }
     return Value.Null;
+}
+
+// The string a string node spells, in `arena`: a piece of the text if it can be.
+str arena_string(Doc doc, int node, Arena arena) {
+    if (doc.kinds[node] == NODE_STR) {
+        return arena.make(doc.text.substr(doc.data[node] + 1, doc.counts[node]));
+    }
+    return arena.make(clone(string_at(doc, node)));
 }
 
 // The string a string node spells. `parse_doc` has checked its escapes.
@@ -1297,16 +1414,11 @@ str string_at(Doc doc, int node) {
     if (doc.kinds[node] == NODE_STR) {
         return doc.text.substr(open + 1, doc.counts[node]);
     }
-    Parser parser = Parser(doc.text);
-    parser.position = open + 1;
-    match (escaped_string(parser, open + 1)) {
-        case Ok(str decoded): {
-            return decoded;
-        }
-        case Err(Error failure): {
-            trap("json.Doc: a checked string is " + failure.to_str());
-        }
+    bytes out = [];
+    if (!did_unescape(Parser(doc.text), open + 1, out)) {
+        trap("json.Doc: a checked string has a bad escape");
     }
+    return text_of(out);
 }
 
 // Whether the key at `node` spells `key`, without making a string if it can.
@@ -1464,15 +1576,11 @@ int note_string(Parser parser, Doc doc) {
     if (!has_escapes(parser, closing)) {
         return add_node(doc, NODE_STR, open, closing);
     }
-    parser.position = open + 1;
-    match (escaped_string(parser, open + 1)) {
-        case Ok(str decoded): {
-            return add_node(doc, NODE_ESCAPED, open, closing);
-        }
-        case Err(Error failure): {
-            return -1;
-        }
+    bytes out = [];
+    if (!did_unescape(parser, open + 1, out)) {
+        return -1;
     }
+    return add_node(doc, NODE_ESCAPED, open, closing);
 }
 
 /* Move the nodes of `container`, everything in `pending` from `mark` on, to

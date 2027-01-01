@@ -2867,7 +2867,8 @@ length takes no stack.
 
 **`clone(n)`** of an object in an arena copies what is linked to it by types
 that lead back to each other, as one structure, into a new arena, and shares
-the rest. `a.make(clone(n))` copies into `a`. It traps when something with a
+the rest; only the text that lives in another arena is copied too, because it
+would keep that arena. `a.make(clone(n))` copies into `a`. It traps when something with a
 destructor is among the copied. Of an object that is in no loop, and of a
 collection, `clone` is the shallow copy of §6.6. A `const` takes a frozen
 copy of an object in an arena, in an arena of its own; an `Arena` itself can
@@ -2884,7 +2885,9 @@ These rules are strict on purpose, as a first version: what traps today may be
 allowed later, and never the other way round. The likely first step is the one
 for types that lead back to each other, which traps without a real circle too.
 
-An arena starts with 1 KB and grows by chunks that double up to 256 KB. A
+An arena starts with 1 KB and grows by chunks that double up to 256 KB. The
+program keeps up to 4.5 MB of the chunks when arenas end, for the next ones;
+the rest goes back to the system. A
 collection that outgrows its buffer leaves the old one behind until the arena
 ends, so a structure that lives long and is edited all the time belongs on the
 heap. `m31c -heapwatch` (docs/heap-watch.md) shows how much of the arenas is
@@ -3325,6 +3328,22 @@ The members of an object are an `OrderedMap<str, json.Value>` (§3.9): they
 keep the order of the document, or the order in which a program set them, and
 `json.stringify` writes them in it. A repeated key keeps its first place and
 its last value.
+
+What `json.parse` gives back is one arena (§7.6): every value, list and map of
+the document, with strings that are pieces of the text. It is freed at once,
+with the last reference to anything in it, so a program that keeps one string
+of a document keeps the document and its text. `clone(value)`, or `clone(text)`
+of the string, is a copy of its own. A program builds a value in an arena
+too, and a function that builds one takes the arena as a parameter:
+
+```c
+Arena arena = Arena();
+json.Value user = arena.make(json.Value.Object({"name": json.Value.Str("Ada")}));
+user.members().set("age", arena.make(json.Value.Int(36)));
+```
+
+Only what was made in the same arena can be added to a value. To change a
+document that `parse` gave, copy it first: `arena.make(clone(document))`.
 
 ```c
 match (json.parse_doc("{\"user\": {\"name\": \"ann\", \"tags\": [1, 2]}}")) {

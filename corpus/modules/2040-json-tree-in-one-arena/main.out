@@ -1,0 +1,18 @@
+Ada 0, Bö 0, Ada 1, Bö 1, Ada 2, Bö 2
+{"n":[0,"x\ty",{"deep":null}],"e":{}}
+{"n":[1,"x\ty",{"deep":null}],"e":{}}
+{"n":[2,"x\ty",{"deep":null}],"e":{}}
+{"list":[1,{"left":3,"top":0.5}],"name":"new","none":null}
+{"list":[1],"name":"old"}
+{"a":null,"b":"e"}
+{"a":"last","b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9,"j":{}}
+["plain","\"\\/\b\f\n\r\t","","😀!","a\u0000b","plain again","é"]
+true
+[9223372036854775807,-9223372036854775808,1000000000000000000,-1000000000000000001,0]
+true
+true
+true
+true
+true
+true
+true

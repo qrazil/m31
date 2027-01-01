@@ -1,7 +1,6 @@
-/* The standard library builds no type that leads back to itself, apart from
- * `json.Value` (encoding.json, and net.http with what imports it): every
- * other module is here. A type that only loops once a program uses it as an
- * interface is used that way below. */
+/* The standard library builds no type that leads back to itself outside an
+ * arena: every module is here. A type that only loops once a program uses it
+ * as an interface is used that way below. */
 import args;
 import compress.zlib;
 import crypto.accel;
@@ -32,6 +31,7 @@ import encoding.csv;
 import encoding.der;
 import encoding.hexcodec;
 import encoding.html;
+import encoding.json;
 import fs;
 import hash.crc32;
 import heapwatch;
@@ -40,6 +40,9 @@ import io;
 import math;
 import net;
 import net.deadlinestream;
+import net.http;
+import net.httpfile;
+import net.https;
 import os;
 import pki.clientcert;
 import pki.ocsp;

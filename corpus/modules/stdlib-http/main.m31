@@ -315,8 +315,9 @@ write_one("custom reason", "GET", custom, false);
 // `json_response` and `Response.json` are the two halves of the one place
 // this module meets `lib/encoding/json.m31`: it stringifies on the way out and parses
 // on the way in, and nothing else here knows what JSON is.
-OrderedMap<str, json.Value> doc = {"ok": json.Value.Bool(true), "n": json.Value.Int(7)};
-match (http.json_response(json.Value.Object(doc))) {
+Arena arena = Arena();
+OrderedMap<str, json.Value> doc = arena.make({"ok": json.Value.Bool(true), "n": json.Value.Int(7)});
+match (http.json_response(arena.make(json.Value.Object(doc)))) {
     case Ok(http.Response resp): {
         write_one("json", "GET", resp, false);
     }

@@ -1651,6 +1651,9 @@ void    rt_map_clear(Obj *o);
 extern const TypeInfo rt_insmap_type;
 
 Obj    *rt_insmap_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
+/* lib/encoding/json.m31 (rt.c). */
+void    rt_list_take(Obj *l, Obj *from, int64_t start);
+void    rt_map_take(Obj *m, Obj *names, int64_t start, Obj *values);
 Obj    *rt_insmap_clone(Obj *o);
 void    rt_insmap_set(Obj *o, int64_t k, int64_t v);
 void    rt_insmap_set2(Obj *o, int64_t k, RtIface v);

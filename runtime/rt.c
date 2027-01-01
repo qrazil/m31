@@ -2874,6 +2874,83 @@ static inline int64_t insmap_find(const Map *m, int64_t k, uint32_t *h) {
     return -1;
 }
 
+/* The reference to `c` that its old holder gives up is now `h`'s, which is in
+ * the arena `a`. */
+static inline void take_slot(RtArena *a, Obj *h, const TypeInfo *hty, Obj *c, const TypeInfo *cty) {
+    if (c == NULL) return; /* a case without a payload */
+    if ((c->flags & RC_F_ARENA) != 0 && rt_arena_of(c) == a) {
+        a->count--;
+        RT_ARENA_OUTSIDE(c, -1);
+    } else {
+        rt_arena_hold(h, hty, c, cty);
+    }
+}
+
+/* What lib/encoding/json.m31 builds a document with: an empty list or
+ * OrderedMap in an arena gets the last elements of lists on the heap, all at
+ * once and with just the room they need. Nothing of the program runs in here:
+ * the keys are strings. */
+void rt_list_take(Obj *o, Obj *from, int64_t start) {
+    Lst *l = (Lst *)o;
+    Lst *f = (Lst *)from;
+    int64_t n = f->len - start;
+    if (l->cap > 0 || start < 0 || n < 0 || (o->flags & RC_F_ARENA) == 0) rt_trap("internal: list_take");
+    if (n == 0) return;
+    l->data = buf_new(o, slot_bytes(0, n, 1));
+    l->cap = n;
+    l->len = n;
+    f->len = start;
+    memcpy(l->data, f->data + start, (size_t)n * sizeof(int64_t));
+    HW_ONLY(for (int64_t i = 0; hw_watching() && i < n; i++) hw_let_go(from, l->data[i], HW_WHERE_ELEM);)
+    RtArena *a = rt_arena_of(o);
+    for (int64_t i = 0; i < n; i++) {
+        take_slot(a, o, &rt_lst_ref_type, (Obj *)(intptr_t)l->data[i], l->elem);
+    }
+    HW_ONLY(if (hw_tracing()) hw_fresh_collection(o);)
+}
+
+void rt_map_take(Obj *o, Obj *names, int64_t start, Obj *values) {
+    Map *m = (Map *)o;
+    Lst *ks = (Lst *)names;
+    Lst *vs = (Lst *)values;
+    int64_t n = ks->len - start;
+    if (m->cap > 0 || start < 0 || n < 0 || n > vs->len || m->key != MK_STR || (o->flags & RC_F_ARENA) == 0) {
+        rt_trap("internal: map_take");
+    }
+    if (n == 0) return;
+    int64_t cap = 1;
+    while (cap < n) cap *= 2;
+    if (cap > INT64_C(1) << 31) rt_trap("map too large");
+    m->slots = map_table(m, map_bytes(&rt_insmap_type, cap));
+    m->cap = cap;
+    const int64_t *k = ks->data + start;
+    const int64_t *v = vs->data + (vs->len - n);
+    ks->len = start;
+    vs->len -= n;
+    RtArena *a = rt_arena_of(o);
+    for (int64_t j = 0; j < n; j++) {
+        HW_ONLY(if (hw_watching()) { hw_let_go(names, k[j], HW_WHERE_ELEM); hw_let_go(values, v[j], HW_WHERE_ELEM); })
+        uint32_t h = 0;
+        int64_t i = insmap_find(m, k[j], &h);
+        if (i >= 0) {
+            /* The value that was there has to be let go of first. */
+            unhold_slot(o, m->slots[i].v, m->val_ty);
+            elem_dec(m->slots[i].v, 0, m->val_ty);
+            rc_dec((Obj *)(intptr_t)k[j], &rt_str_type);
+        } else {
+            i = m->used++;
+            m->len++;
+            if (cap > INSMAP_SMALL) insmap_index_add(m, h, i);
+            m->slots[i].state = SLOT_FULL;
+            m->slots[i].k = k[j];
+            take_slot(a, o, &rt_map_type, (Obj *)(intptr_t)k[j], &rt_str_type);
+        }
+        m->slots[i].v = v[j];
+        take_slot(a, o, &rt_map_type, (Obj *)(intptr_t)v[j], m->val_ty);
+    }
+    HW_ONLY(if (hw_tracing()) hw_fresh_collection(o);)
+}
+
 /* Every slot is used: move the live entries to a new block, twice the size
  * or more only if they fill over half of this one. The new block is put in
  * place when it is complete, because the program's `hash` runs in here and
@@ -3835,7 +3912,7 @@ static void copymap_add(CopyMap *m, Obj *old, Obj *copy, const TypeInfo *ty) {
 
 /* Where the copy of `o` goes. */
 static RtPlace copy_place(CopyMap *m, const Obj *o, const TypeInfo *ty) {
-    if (m->clone) return (RtPlace){ m->arena, m->group != 0 ? m->group : ty->group };
+    if (m->clone) return (RtPlace){ m->arena, m->group != 0 && ty != &rt_str_type ? m->group : ty->group };
     if ((o->flags & RC_F_ARENA) == 0) return RT_HEAP;
     if (m->arena == NULL) {
         RtArena *a = rt_arena_of(o);
@@ -3882,8 +3959,13 @@ static void refuse_resource(const TypeInfo *ty);
 Obj *rt_copy_child(void *ctx, Obj *c, const TypeInfo *ty) {
     CopyMap *m = ctx;
     if (c == NULL) return NULL;
+    /* A text in another arena would keep all of that one, and a clone is there
+     * to be kept without it. */
+    bool text = m->clone && m->group != 0 && ty == &rt_str_type && (c->flags & RC_F_ARENA) != 0
+                && rt_arena_of(c) != rt_arena_of(m->arena);
     /* A channel reads as permanent: its one header flag is immortal. */
-    bool shared = m->clone ? m->group == 0 || !in_group(c, ty, m->group)
+    bool shared = text       ? false
+                  : m->clone ? m->group == 0 || !in_group(c, ty, m->group)
                            : rc_permanent(c) || ty == &rt_str_type;
     if (shared || ty == &rt_chan_type) {
         elem_inc((int64_t)(intptr_t)c, 0, ty);

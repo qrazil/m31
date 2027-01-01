@@ -55,11 +55,54 @@ static void hw_arena_holds(Obj *h, Obj *c);
 
 static const TypeInfo *chan_elem(const Obj *o);
 
+/* Chunks that ended arenas left, for the next ones: 16 of the largest size
+ * and 2 of each size from 16 KB on, 4.5 MB for the whole program. glibc gives
+ * blocks of these sizes back to the kernel, so an arena made over and over,
+ * one per document or per request, would pay for the same pages each time. A
+ * build that looks for errors or measures memory keeps none. */
+#define ARENA_KEEPS (!RT_ALLOC_GLIBC && !RT_HEAPWATCH)
+#define ARENA_KEPT_FROM (16 * 1024)
+#define ARENA_KEPT_LARGEST 16
+#define ARENA_KEPT_OTHER 2
+#define ARENA_KEPT (ARENA_KEPT_LARGEST + 4 * ARENA_KEPT_OTHER)
+static RtChunk *_Atomic kept_chunks[ARENA_KEPT];
+
+/* The places for chunks of `size`: how many, and the first. */
+static int kept_places(size_t size, int *first) {
+    *first = 0;
+    if (!ARENA_KEEPS || size > ARENA_LARGEST || size < ARENA_KEPT_FROM || (size & (size - 1)) != 0) return 0;
+    if (size == ARENA_LARGEST) return ARENA_KEPT_LARGEST;
+    *first = ARENA_KEPT_LARGEST + __builtin_ctzll(size / ARENA_KEPT_FROM) * ARENA_KEPT_OTHER;
+    return ARENA_KEPT_OTHER;
+}
+
 static RtChunk *chunk_new(size_t size) {
-    RtChunk *c = malloc(size);
+    RtChunk *c = NULL;
+    int first;
+    int n = kept_places(size, &first);
+    for (int i = first; c == NULL && i < first + n; i++) {
+        if (atomic_load_explicit(&kept_chunks[i], memory_order_relaxed) != NULL) {
+            c = atomic_exchange_explicit(&kept_chunks[i], NULL, memory_order_acquire);
+        }
+    }
+    if (c == NULL) c = malloc(size);
     if (c == NULL) rt_trap("out of memory");
     c->size = size;
     return c;
+}
+
+static void chunk_free(RtChunk *c) {
+    int first;
+    int n = kept_places(c->size, &first);
+    for (int i = first; i < first + n; i++) {
+        RtChunk *none = NULL;
+        if (atomic_load_explicit(&kept_chunks[i], memory_order_relaxed) == NULL
+            && atomic_compare_exchange_strong_explicit(&kept_chunks[i], &none, c, memory_order_release,
+                                                       memory_order_relaxed)) {
+            return;
+        }
+    }
+    free(c);
 }
 
 /* A heap watch build puts a word in front of every object and buffer, so
@@ -150,7 +193,7 @@ static Obj *alloc_in(RtPlace at, size_t size, const TypeInfo *ty) {
     if ((at.arena->flags & RC_F_STACK) != 0) return at.arena;
     size_t whole;
     if (__builtin_add_overflow(size, 7, &whole)) rt_trap("out of memory");
-    return rt_arena_alloc_slow(rt_arena_of(at.arena), whole & ~(size_t)7, ty, at.group);
+    return rt_arena_alloc(at.arena, whole, ty, at.group);
 }
 
 /* --- the buffer of a collection ------------------------------------------
@@ -514,7 +557,7 @@ static void arena_end(RtArena *a) {
 #ifdef RC_DEBUG
         memset(c, 0xDB, c->size);
 #endif
-        free(c);
+        chunk_free(c);
     }
 }
 

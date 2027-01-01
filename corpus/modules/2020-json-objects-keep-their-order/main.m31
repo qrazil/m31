@@ -67,8 +67,9 @@ print("wide kept: " + (written(read("{" + wide + "}")) == "{" + wide + "}").to_s
 print("wide, k17 repeated: " + written(read("{" + wide + ",\"k17\":-1}")));
 print("same through parse_doc: " + (through_doc("{" + wide + ",\"k17\":-1}") == written(read("{" + wide + ",\"k17\":-1}"))).to_str());
 // By hand: a replaced member stays, one removed and set again goes last.
-json.Value made = json.Value.Object({"z": json.Value.Int(1), "a": json.Value.Int(2), "m": json.Value.Int(3)});
-made.members().set("a", json.Value.Str("new"));
+Arena arena = Arena();
+json.Value made = arena.make(json.Value.Object({"z": json.Value.Int(1), "a": json.Value.Int(2), "m": json.Value.Int(3)}));
+made.members().set("a", arena.make(json.Value.Str("new")));
 print(written(made));
 made.members().remove("z");
 made.members().set("z", json.Value.Null);
