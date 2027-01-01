@@ -33,7 +33,7 @@
 #ifndef RT_GREENTHREAD_H
 #define RT_GREENTHREAD_H
 
-#include "rt.h" /* rt_stack_limit, RT_STACK_LIMIT_POISON, rt_trap */
+#include "rt.h" /* rt_stack_limit, rt_trap */
 
 #include <stddef.h>
 #include <stdint.h>

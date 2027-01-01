@@ -232,11 +232,12 @@ after the load -- no later operand, and not the operation itself -- can run
 the program's own code. The runtime alone runs in between then, and the
 runtime writes no field or element the program can see except by releasing
 a reference; a release can run a destructor, so the built-in methods that
-release (`clear` on a List; `clear`, `remove` and `set` on a Map) count as
-running code in a program that declares a destructor. The test for "can run
-code" is syntactic and conservative: any call, construction or `?` can; a
-field, element or local read, a literal and a built-in operator cannot. The
-rule and its reasoning live in `src/middle/lower/hold.rs`.
+release (`clear` on a List; `clear`, `remove` and `set` on a Map or an
+OrderedMap) count as running code in a program that declares a destructor.
+The test for "can run code" is syntactic and conservative: any call,
+construction or `?` can; a field, element or local read, a literal and a
+built-in operator cannot. The rule and its reasoning live in
+`src/middle/lower/hold.rs`.
 
 A hold is also skipped when the place cannot be written while the operation
 runs (docs/const-decision.md): the object it is read from is frozen, and a
@@ -464,6 +465,11 @@ takes it from the value's `IrTy`, which for a reference names what it refers
 to (`IrTy::Ref(Rt)`), and for an interface value from the method table beside
 the object (`IrTy::Iface`, made by `iface`). `Module::verify` checks that
 every value has the type of the place it goes to.
+
+For a type of the program that cannot run a destructor the emitted code says
+`rc_dec_to(o, &ti_T5, free_T5)` instead: the same test and decrement, and at
+zero a direct call to the type's own `free_T5`, which releases the fields and
+calls `rc_free` (`rt.c`). The free path stays out of line.
 
 The sketch leaves out the other flags (`RC_F_FROZEN`, `RC_F_BUSY`, ...) and the
 release queue; `runtime/rt.h` and `runtime/rt.c` have them.

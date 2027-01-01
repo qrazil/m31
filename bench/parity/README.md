@@ -92,6 +92,14 @@ m31 Branch is an object header plus tag plus two pointers, where the C node
 is 16 bytes. m31 frees each node when its count reaches zero, C in one
 `release()` walk.*
 
+**records** measures the allocator without recursion: a million flat
+three-field objects pushed on a list, read once and dropped, 20 times. The C
+twin mallocs each struct, keeps the pointers in an array that grows as the
+list does, and frees them one by one.
+*Fairness: same algorithm. Representation: an m31 object is an 8-byte header
+plus the three fields, 32 bytes; C's 24-byte struct takes a 32-byte chunk of
+glibc.*
+
 **nbody** measures float arithmetic. The Benchmarks Game n-body: 5 bodies,
 6000000 steps of `advance(0.01)`, with energy printed before and after to
 nine places. Both sides use the same loop order and expression shapes, with

@@ -29,8 +29,12 @@ impl Mono {
         // layout. Emit an opaque type carrying the element type, so the rest
         // of the compiler can see what a channel carries without knowing how
         // it is built.
-        if matches!(e.name.as_str(), "Chan" | "Array" | "List" | "Map") {
-            let want = if e.name == "Map" { 2 } else { 1 };
+        if matches!(
+            e.name.as_str(),
+            "Chan" | "Array" | "List" | "Map" | "OrderedMap"
+        ) {
+            let is_map = matches!(e.name.as_str(), "Map" | "OrderedMap");
+            let want = if is_map { 2 } else { 1 };
             if args.len() != want {
                 return Err(Diag::new(
                     span,
@@ -47,7 +51,7 @@ impl Mono {
             // the map's arguments are known. A container carries no drop or
             // walk function, so an unused one costs a typedef and nothing
             // else.
-            if e.name == "Map" && args.len() == 2 {
+            if is_map && args.len() == 2 {
                 self.builtin_decl("List", &args[0..1], span);
                 self.builtin_decl("List", &args[1..2], span);
                 // `get` hands back an Option<V>. Nothing in the source spells

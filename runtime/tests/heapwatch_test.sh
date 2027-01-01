@@ -21,6 +21,7 @@
 #     object left, and names the sites of the sampled ones;
 #   - sampling: with a sample every few hundred bytes rather than every
 #     object, the leaking site is still found;
+#   - the allocator's unused bytes, in total and by size class;
 #   - the count word: a retain and a release touch only the count.
 #
 # Every program here is a heap watch build (-DRT_HEAPWATCH, docs/heap-watch-
@@ -125,6 +126,12 @@ grep -qE '^forever +Config +t_age.m31:29 +1 alive \(marked\)$' <<<"$out" \
 if grep -qE '^SUSPECT +(Asset|Mesh|Config)' <<<"$out"; then
     bad "a type marked forever is a suspect"
 fi
+# The allocator's unused bytes, in total and by size class.
+grep -qE '^allocator: [0-9]+ of [1-9][0-9]* bytes held for small blocks are unused$' <<<"$out" \
+    || bad "no line for the allocator"
+out=$("$LANGC" -heapwatch --all "$ledger" 2>&1)
+grep -qE '^  [0-9]+ bytes +[0-9]+ of +[1-9][0-9]* unused$' <<<"$out" \
+    || bad "no size class of the allocator with --all"
 [ -s "$WORK/age.stderr" ] && bad "the program wrote to stderr: $(head -3 "$WORK/age.stderr")"
 
 # --- sampled: the leak is still found ----------------------------------------

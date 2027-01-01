@@ -1,0 +1,4 @@
+corpus/errors/1906-ordered-map-is-not-a-map.m31:3:32: type mismatch: expected OrderedMap<str, int>, found Map<str, int>
+  |
+3 | OrderedMap<str, int> ordered = m;
+  |                                ^

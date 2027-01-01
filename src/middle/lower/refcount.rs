@@ -263,6 +263,12 @@ impl Lowerer {
         Ok(())
     }
 
+    /// Whether `v` is what the caller passed for a parameter or `this`. A
+    /// parameter that was assigned to has another value by then.
+    pub(super) fn is_param(&self, v: Value) -> bool {
+        self.blocks[0].params.contains(&v)
+    }
+
     fn owns_local(&self, name: &str) -> bool {
         self.owned.iter().any(|ns| ns.iter().any(|n| n == name))
     }

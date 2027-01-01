@@ -207,7 +207,7 @@ pub(super) fn emit_inst(
                         | "rt_chan_new",
                         t,
                     ) => a.push(elem_info(types, t)),
-                    ("rt_map_new", IrTy::Ref(Rt::Map(m))) => {
+                    ("rt_map_new", IrTy::Ref(Rt::Map(m) | Rt::OrderedMap(m))) => {
                         let kv = &types[m as usize].fields;
                         a.push(type_info(types, kv[0].1));
                         a.push(type_info(types, kv[1].1));
@@ -525,7 +525,9 @@ pub(super) fn emit_inst(
 /// The runtime function behind the IR's name for an operation. The IR says
 /// `rt_index_get` of any sequence; the runtime has one for an Array and one
 /// for a List, and, for elements that are interface values, one of each that
-/// moves two slots, whose name ends in 2 (runtime/rt.h, Arr).
+/// moves two slots, whose name ends in 2 (runtime/rt.h, Arr). `rt_map_set`
+/// and the others that search a map have one for an OrderedMap as well; the
+/// rest of a map's functions serve both.
 fn runtime_name(
     f: &crate::middle::ir::Func,
     func: &str,
@@ -547,11 +549,18 @@ fn runtime_name(
         IrTy::Ref(Rt::Array(_)) => "arr",
         t => unreachable!("{func} of a {t:?}"),
     };
+    let keeps_insertion = |v: &Value| matches!(f.ty_of(*v), IrTy::Ref(Rt::OrderedMap(_)));
     let name = match func {
         "rt_index_get" => format!("rt_{}_get", kind()),
         "rt_index_set" => format!("rt_{}_set", kind()),
         "rt_len_of" => format!("rt_{}_len", kind()),
         "rt_seq_data_addr" => format!("rt_{}_data_addr", kind()),
+        "rt_map_new" if dst.is_some_and(keeps_insertion) => "rt_insmap_new".to_string(),
+        "rt_map_clone" | "rt_map_set" | "rt_map_get" | "rt_map_has" | "rt_map_remove"
+            if keeps_insertion(&args[0]) =>
+        {
+            func.replace("rt_map", "rt_insmap")
+        }
         _ => func.to_string(),
     };
     if two {

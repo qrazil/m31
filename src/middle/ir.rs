@@ -47,6 +47,10 @@ pub enum Rt {
     Array(u32),
     List(u32),
     Map(u32),
+    /// A map that keeps the order its keys were set in. The IR calls its
+    /// operations by the names a Map's have, `rt_map_set`; the emitter picks
+    /// the C function (src/back/emit_c/inst.rs, `runtime_name`).
+    OrderedMap(u32),
     Chan(u32),
     /// A struct, a boxed enum, or a synthesised callback type.
     User(u32),
@@ -331,6 +335,9 @@ pub struct TypeDef {
     /// object: what heap watch's ledger and reports call it (`Conn`,
     /// `net.Conn`, `Box<int>`).
     pub display: String,
+    /// Whether releasing a value of this type may run a destructor, its own
+    /// or that of anything it holds (src/middle/ordered.rs).
+    pub ordered: bool,
 }
 
 impl TypeDef {
@@ -860,6 +867,16 @@ pub enum StaticObj {
         len: usize,
         table: Vec<Option<(StaticSlot, StaticSlot)>>,
     },
+    /// An `OrderedMap`: its entries in order, room for `cap` of them, and
+    /// the words of its index, none for a small one (runtime/rt.c,
+    /// "OrderedMap").
+    OrderedMap {
+        key_is_str: bool,
+        val: IrTy,
+        cap: usize,
+        entries: Vec<(StaticSlot, StaticSlot)>,
+        index: Vec<u64>,
+    },
     /// An instance of a user struct, `T{tid}`: one slot per field, in
     /// declaration order. A `Word` in a float field is the float's bit
     /// pattern, and in a bool field 0 or 1; the emitter reads the field's
@@ -1242,10 +1259,10 @@ impl Module {
                         "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_chan_recv",
                         Rt::Array(t) | Rt::List(t) | Rt::Chan(t),
                     ) => dst.iter().map(|d| (*d, field(t, 0))).collect(),
-                    ("rt_map_set", Rt::Map(t)) => {
+                    ("rt_map_set", Rt::Map(t) | Rt::OrderedMap(t)) => {
                         vec![(args[1], field(t, 0)), (args[2], field(t, 1))]
                     }
-                    ("rt_map_get", Rt::Map(t)) => {
+                    ("rt_map_get", Rt::Map(t) | Rt::OrderedMap(t)) => {
                         let mut out = vec![(args[1], field(t, 0))];
                         out.extend(dst.iter().map(|d| (*d, field(t, 1))));
                         out

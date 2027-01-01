@@ -720,6 +720,86 @@ static void test_blocking_ffi_handoff(void) {
 }
 
 /* ========================================================================
+ * Work behind a green thread that computes: stays while every carrier is
+ * busy, goes to a carrier that becomes idle later.
+ * ====================================================================== */
+
+static uint64_t t_now_ns(void);
+
+typedef struct {
+    _Atomic bool     spinning;
+    _Atomic bool     stop;
+    _Atomic uint64_t ran_ns; /* when the thread queued behind it started */
+} held_t;
+
+static void held_spinner(void *argp) {
+    held_t *h = (held_t *)argp;
+    atomic_store(&h->spinning, true);
+    while (!atomic_load(&h->stop)) { }
+}
+
+static void held_waiter(void *argp) {
+    atomic_store(&((held_t *)argp)->ran_ns, t_now_ns());
+}
+
+/* One round: the wait in ms between the second carrier's release and the
+ * start of the waiting thread; -1 if a step before that went wrong. */
+static double held_work_round(void) {
+    rt_scheduler_t *s = rt_sched_create(2);
+    rt_sched_start_blocking_monitor(s, 20ull * 1000 * 1000, 5ull * 1000 * 1000);
+    hgate_t gate[2];
+    bool ok = true, step;
+    for (int i = 0; i < 2; i++) {
+        hgate_init(&gate[i]);
+        rt_sched_spawn(s, hgate_worker, &gate[i]);
+        WAIT_UNTIL(atomic_load(&gate[i].carrier) != UINT32_MAX, 2000, &step);
+        ok = ok && step;
+    }
+    /* Both carriers are held, so these two are drawn as one batch. */
+    held_t h = { false, false, 0 };
+    rt_sched_spawn(s, held_spinner, &h);
+    rt_sched_spawn(s, held_waiter, &h);
+    hgate_release(&gate[0]);
+    WAIT_UNTIL(atomic_load(&h.spinning), 2000, &step);
+    ok = ok && step && rt_sched_queue_len(s) == 0;
+
+    sleep_ms(30); /* several polls, every carrier busy */
+    ok = ok && atomic_load(&h.ran_ns) == 0 && rt_sched_handoff_items(s) == 0;
+
+    uint64_t freed = t_now_ns();
+    hgate_release(&gate[1]);
+    WAIT_UNTIL(atomic_load(&h.ran_ns) != 0, 1000, &step);
+    double ms = ok && step ? (double)(atomic_load(&h.ran_ns) - freed) / 1e6 : -1;
+    atomic_store(&h.stop, true);
+
+    WAIT_UNTIL(rt_sched_completed(s) == 4, 2000, &step);
+    rt_sched_stop_blocking_monitor(s);
+    rt_sched_shutdown(s);
+    rt_sched_destroy(s);
+    for (int i = 0; i < 2; i++) hgate_destroy(&gate[i]);
+    return ms;
+}
+
+static void test_held_work(void) {
+    enum { ROUNDS = 50 };
+    double worst = 0, sum = 0;
+    int bad = 0;
+    for (int i = 0; i < ROUNDS; i++) {
+        double ms = held_work_round();
+        if (ms < 0) { bad++; continue; }
+        sum += ms;
+        if (ms > worst) worst = ms;
+    }
+    printf("    [held work] %d rounds: started %.2f ms after a carrier went "
+           "idle, worst %.2f ms\n", ROUNDS, sum / ROUNDS, worst);
+    CHECK(bad == 0, "[held work] nothing moves while every carrier is busy, "
+                    "and the work does run once one is idle");
+    /* Two 5 ms polls are the bound; the rest is for a slow machine. */
+    CHECK(worst < 100.0, "[held work] a carrier that goes idle soon gets the "
+                         "work behind a computing green thread");
+}
+
+/* ========================================================================
  * Test 4 -- bounded waits: rt_reactor_wait_timeout (docs/net-timeouts-
  * decision.md). A deadline parks only the green thread; the reactor thread
  * keeps the deadline heap and claims each wait exactly once, whichever of
@@ -1113,6 +1193,7 @@ int main(void) {
     test_park_unpark_race();
     test_reactor_real_pipe_wakeup();
     test_blocking_ffi_handoff();
+    test_held_work();
     test_timeout_basic();
     test_timeout_spurious_wake();
     test_timeout_race();

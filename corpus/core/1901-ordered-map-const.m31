@@ -1,0 +1,82 @@
+// Constant OrderedMaps. The compiler lays out the entries and the index with
+// the runtime's hash, so every key has to be found where the runtime looks:
+// no entry, up to 8 without an index, 9 with one, and a table of 25.
+
+const OrderedMap<str, int> NONE = {};
+const OrderedMap<str, int> KEYWORDS = {"while": 3, "if": 1, "else": 2};
+const OrderedMap<int, str> EIGHT = {
+    8: "a", 7: "b", 6: "c", 5: "d", 4: "e", 3: "f", 2: "g", 1: "h"
+};
+const OrderedMap<str, int> NINE = {
+    "i": 1, "h": 2, "g": 3, "f": 4, "e": 5, "d": 6, "c": 7, "b": 8, "a": 9
+};
+const OrderedMap<int, int> CUBES = {
+    20: 8000, 19: 6859, 18: 5832, 17: 4913, 16: 4096, 15: 3375, 14: 2744,
+    13: 2197, 12: 1728, 11: 1331, 10: 1000, 9: 729, 8: 512, 7: 343,
+    6: 216, 5: 125, 4: 64, 3: 27, 2: 8, 1: 1, 0: 0,
+    -1: -1, -2: -8, -3: -27, 1000000: 1000000000000000000
+};
+const OrderedMap<str, Array<int>> ROWS = {"b": [3], "a": [1, 2]};
+
+type Table {
+    OrderedMap<str, int> rows;
+}
+
+const Table TABLE = Table({"y": 1, "x": 2});
+
+print(NONE.size());
+print(NONE.contains("if"));
+print(KEYWORDS.keys().join(" "));
+print(KEYWORDS.get("else").or(-1));
+print(KEYWORDS.contains("until"));
+print(EIGHT.values().join(" "));
+print(EIGHT.get(1).or("?") + EIGHT.get(9).or("?"));
+print(NINE.keys().join(" "));
+int found = 0;
+for (str key in NINE.keys()) {
+    found = found + NINE.get(key).or(-100);
+}
+print(found);
+print(NINE.contains("j"));
+int ok = 0;
+int k = -3;
+while (k <= 20) {
+    if (CUBES.get(k).or(-99) == k * k * k) {
+        ok = ok + 1;
+    }
+    k = k + 1;
+}
+print(ok);
+print(CUBES.get(1000000).or(0));
+print(CUBES.contains(21));
+print(CUBES.keys()[0]);
+print(ROWS.get("a").or([]).size());
+print(TABLE.rows.keys().join(" "));
+
+// A copy can be changed: it grows, and keeps the order.
+OrderedMap<str, int> mine = clone(NINE);
+mine.remove("g");
+int i = 0;
+while (i < 10) {
+    mine.set("n" + str(i), i);
+    i = i + 1;
+}
+print(mine.keys().join(" "));
+print(mine.get("a").or(-1) + mine.get("n9").or(-1));
+print(NINE.size());
+
+// A `const` local: frozen in place when nobody else holds the map, copied
+// with its index when somebody does.
+void frozen(OrderedMap<str, int> shared) {
+    const OrderedMap<str, int> fresh = {"one": 1, "two": 2};
+    print(fresh.keys().join(" "));
+    const OrderedMap<str, int> copy = shared;
+    shared.set("late", 1);
+    shared.remove("n3");
+    print(copy.size());
+    print(copy.contains("late"));
+    print(copy.get("n3").or(-1));
+    print(copy.keys().join(" "));
+}
+
+frozen(mine);

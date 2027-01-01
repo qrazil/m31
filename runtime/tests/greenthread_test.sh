@@ -69,15 +69,6 @@ for cc in gcc clang; do
             echo "    exit=$rc depth=${depth:-?}"
             fail=1
         fi
-
-        poout=$("$bin" poison 2>&1); rc=$?
-        if [ "$rc" -eq 134 ] && echo "$poout" | grep -q "no scheduler exists yet"; then
-            note "poison trap [$label]" "ok (exit 134, correct message)"
-        else
-            note "poison trap [$label]" FAILED
-            echo "$poout" | sed 's/^/    /' | tail -10
-            fail=1
-        fi
     done
 done
 

@@ -1,0 +1,111 @@
+// OrderedMap: a Map whose keys() and values() come in the order the keys
+// were first set. Up to 8 entries it searches them one by one, above that
+// through an index, so every step is done on both sides of that line.
+
+str shown(OrderedMap<str, int> m) {
+    str out = "";
+    List<int> values = m.values();
+    int i = 0;
+    for (str key in m.keys()) {
+        out = out + key + "=" + str(values[i]) + " ";
+        i = i + 1;
+    }
+    return out + "(" + str(m.size()) + ")";
+}
+
+OrderedMap<str, int> filled(int n) {
+    OrderedMap<str, int> m = {};
+    int i = 0;
+    while (i < n) {
+        // Not in the order of the keys or of their hashes.
+        m.set("k" + str(i * 7 % n), i);
+        i = i + 1;
+    }
+    return m;
+}
+
+void steps(int n) {
+    OrderedMap<str, int> m = filled(n);
+    print(shown(m));
+    // A key that is there keeps its place; the others keep theirs when one
+    // is removed; a removed key that comes back is the last.
+    m.set("k0", 100);
+    m.set("k3", 103);
+    m.remove("k2");
+    m.remove("absent");
+    print(shown(m));
+    m.set("k2", 102);
+    print(shown(m));
+    print(m.get("k2").or(-1) + m.get("k3").or(-1));
+    print(m.contains("k" + str(n)));
+    print(m.get("").or(-1));
+    OrderedMap<str, int> copy = clone(m);
+    copy.remove("k3");
+    copy.set("new", 1);
+    print(shown(copy));
+    m.clear();
+    print(shown(m));
+    m.set("again", 1);
+    print(shown(m));
+}
+
+steps(5);
+steps(8);
+steps(9);
+steps(40);
+
+// In literal order, and a repeated key keeps its first place.
+print(shown({"z": 1, "a": 2, "m": 3, "z": 4}));
+
+// Filled and emptied over and over: the order stays, the map does not grow.
+OrderedMap<int, int> queue = {};
+int i = 0;
+while (i < 5000) {
+    queue.set(i, i);
+    if (i >= 12) {
+        queue.remove(i - 12);
+    }
+    i = i + 1;
+}
+str left = "";
+for (int key in queue.keys()) {
+    left = left + str(key) + " ";
+}
+print(left);
+
+// A user key, all of whose instances collide.
+type Point {
+    int x;
+    int y;
+}
+
+int Point.hash() {
+    return 7;
+}
+
+bool Point.eq(Point other) {
+    return x == other.x && y == other.y;
+}
+
+OrderedMap<Point, str> named = {};
+i = 0;
+while (i < 20) {
+    named.set(Point(i, -i), "p" + str(i));
+    i = i + 1;
+}
+named.remove(Point(3, -3));
+named.set(Point(1, -1), "one");
+print(named.size());
+print(named.get(Point(1, -1)).or("none") + named.get(Point(19, -19)).or("none"));
+print(named.contains(Point(3, -3)));
+print(named.values().join(" "));
+
+// keys() is a list of its own, so the map may change while it is read.
+OrderedMap<int, int> shrinking = {5: 0, 3: 0, 4: 0, 1: 0};
+for (int key in shrinking.keys()) {
+    shrinking.remove(key);
+    if (key > 3) {
+        shrinking.set(key * 10, 0);
+    }
+}
+print(shrinking.keys()[0] + shrinking.size());

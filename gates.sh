@@ -236,6 +236,9 @@ run "simd equivalence" bash tests/simd/equiv.sh
 # plus one dedicated ASan+UBSan build -- see runtime/tests/greenthread_test.c's
 # header for what is and is not reachable from a pure-C test at this phase.
 run "green threads, Phase 1" bash runtime/tests/greenthread_test.sh
+# The allocator for small blocks (docs/allocator.md): random operations
+# against a shadow table, on one thread and eight, under each sanitizer.
+run "allocator" bash runtime/tests/alloc_test.sh
 
 # Phase 2 of docs/concurrency-decision.md: the scheduler itself (shared
 # global queue with real backpressure, per-carrier local buffers with no
@@ -311,6 +314,8 @@ run "http byte ranges and serve_file" bash tests/http/test_range.sh
 # made and dropped, and per-request reply channels across threads, in flat
 # resident memory, then under ASan+UBSan.
 run "channels are freed" bash tests/chan/test_chan_churn.sh
+# OrderedMap does what Python's dict does, order included.
+run "ordered map vs python3 dict" bash tests/ordered_map/test_dict.sh
 # lib/encoding/json.m31 against the vendored JSONTestSuite (test_parsing):
 # every y_ accepted, every n_ rejected, i_ verdicts as pinned in
 # tests/json/expected_i.txt, nothing crashing or past 2 s.

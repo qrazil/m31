@@ -7,6 +7,7 @@ pub mod keeps;
 pub mod loops;
 pub mod lower;
 pub mod mono;
+pub mod ordered;
 pub mod probe;
 pub mod promote;
 pub mod prove;

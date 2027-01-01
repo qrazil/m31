@@ -48,7 +48,9 @@
  *   bits  0..31  count   references; bit 31 is the overflow bit
  *   bits 32..39  flags   RC_F_*, below
  *   bits 40..47  tag     an enum's variant; 0 for everything else
- *   bits 48..63  spare   0 today; an arena object's distance to its chunk
+ *   bits 48..63  spare   1 when the object is a block of our own allocator,
+ *                        0 when it is glibc's or static (runtime/alloc.h);
+ *                        an arena object's distance to its chunk
  *
  * The parts are separate fields rather than shifts of one 64-bit word. Each
  * is read and written at its own width, so no load is ever wider than the
@@ -299,6 +301,10 @@ struct TypeInfo {
     const char  *name;
     const RtField *fields;
     uint32_t     nfields;
+    /* Releasing such an object may run a destructor, its own or one of
+     * something it holds: it goes through the queue, which keeps the order
+     * (rt.c, "releasing a graph"; src/middle/ordered.rs). */
+    bool         ordered;
 };
 
 /* Every heap object starts with this: the header word described at
@@ -466,6 +472,48 @@ static inline void rc_dec(Obj *o, const TypeInfo *ty) {
 #endif
 }
 
+/* How deep objects free each other directly before the rest goes to the
+ * queue. Data decides how long a chain is, and everything here has to fit in
+ * the guard below a green thread's stack (runtime/greenthread.h,
+ * RT_STACK_GUARD): a release checks no stack. One level is at most a
+ * collection's drop function and two helpers. */
+#define RT_FREE_DEPTH 16
+extern _Thread_local int rt_free_depth;
+
+/* Give back the memory of `o`, which holds nothing any more (rt.c). */
+void rc_free(Obj *o);
+/* Release `o`, whose count is zero, in its turn (rt.c). */
+void rc_release_queued(Obj *o, const TypeInfo *ty);
+
+/* Around the drop function of an object that is freed directly. When the
+ * first says false, the queue has taken the object. */
+static inline bool rt_free_enter(Obj *o, const TypeInfo *ty) {
+    if (__builtin_expect(rt_free_depth >= RT_FREE_DEPTH, 0)) {
+        rc_release_queued(o, ty);
+        return false;
+    }
+    rt_free_depth++;
+    return true;
+}
+
+static inline void rt_free_leave(Obj *o) {
+    rt_free_depth--;
+    rc_free(o);
+}
+
+/* rc_dec for a type of the program that is not `ordered`: `release` is the
+ * type's own function, called directly instead of through the TypeInfo. */
+static inline void rc_dec_to(Obj *o, const TypeInfo *ty, void (*release)(Obj *)) {
+    RT_COUNT_RC(true);
+    RT_CHECK_TY(o, ty);
+    (void)ty;
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) return;
+#ifdef RC_DEBUG
+    if (o->rc == 0) rc_dec_last(o, ty); /* says what is wrong */
+#endif
+    if (__builtin_expect(--o->rc == 0, 0)) release(o);
+}
+
 /* The same for an interface value, which may hold a channel: every type
  * satisfies an interface without methods. A channel is never counted in its
  * header, so the test for one is behind that flag and off the usual path. */
@@ -495,6 +543,7 @@ typedef struct {
     size_t head;
     size_t tail;
     bool   releasing;
+    int    depth;
 } RcDrain;
 
 /* Around the call to a user `drop` body, and nothing else. Between them the
@@ -976,9 +1025,14 @@ extern const TypeInfo rt_arr_val_type;
 extern const TypeInfo rt_arr_ref_type;
 extern const TypeInfo rt_lst_val_type;
 extern const TypeInfo rt_lst_ref_type;
+/* The same for a collection of an `ordered` type. A collection is made as
+ * one of the two above and these differ in nothing else, so what has to
+ * recognise a collection compares `canon`. */
+extern const TypeInfo rt_arr_ord_type, rt_lst_ord_type, rt_map_ord_type, rt_insmap_ord_type;
 /* Never an object's type: the `elem` of a collection of interface values. */
 extern const TypeInfo rt_iface_type;
-extern const RtVt rt_arr_val_vt, rt_arr_ref_vt, rt_lst_val_vt, rt_lst_ref_vt, rt_map_vt, rt_chan_vt;
+extern const RtVt rt_arr_val_vt, rt_arr_ref_vt, rt_lst_val_vt, rt_lst_ref_vt, rt_map_vt, rt_insmap_vt, rt_chan_vt;
+extern const RtVt rt_arr_ord_vt, rt_lst_ord_vt, rt_map_ord_vt, rt_insmap_ord_vt;
 
 /* `fill` is the initial value of every element. There is no null in the
  * language, so an array cannot start with empty slots: the caller must say
@@ -1315,6 +1369,28 @@ int64_t rt_map_len(Obj *o);
 Obj    *rt_map_keys(Obj *o);
 Obj    *rt_map_values(Obj *o);
 void    rt_map_clear(Obj *o);
+
+/* An OrderedMap is a Map whose slots are used from the front, in the order
+ * the keys were first set: `used` of them, of which a removed one stays
+ * SLOT_DEAD until the next growth packs the rest. Above 8 slots a hash index
+ * of `2 * cap` words follows them in the same block (rt.c, "OrderedMap").
+ * So everything that only walks the slots -- len, keys, values, clear, drop
+ * -- is the Map's own function, and the ones here are those that search.
+ *
+ * In C it is an insmap, for insertion order. `ordered` in a TypeInfo and
+ * `_ord` in a name are about the order in which destructors run: an
+ * OrderedMap is released that way only when a key or value may run one, and
+ * its type is then rt_insmap_ord_type, as for a Map. */
+extern const TypeInfo rt_insmap_type;
+
+Obj    *rt_insmap_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
+Obj    *rt_insmap_clone(Obj *o);
+void    rt_insmap_set(Obj *o, int64_t k, int64_t v);
+void    rt_insmap_set2(Obj *o, int64_t k, RtIface v);
+int64_t rt_insmap_get(Obj *o, int64_t k);
+RtIface rt_insmap_get2(Obj *o, int64_t k);
+bool    rt_insmap_has(Obj *o, int64_t k);
+void    rt_insmap_remove(Obj *o, int64_t k);
 int64_t rt_list_pop(Obj *o);
 void    rt_list_insert(Obj *o, int64_t i, int64_t v);
 int64_t rt_list_remove_at(Obj *o, int64_t i);
@@ -1467,20 +1543,6 @@ void rt_check_unique(Obj *o, const TypeInfo *ty);
  * one compare and one untaken branch per call. */
 extern _Thread_local uintptr_t rt_stack_limit;
 
-/* The real design (docs/concurrency-decision.md, Gambit's technique cited
- * there) POISONS rt_stack_limit to a value above every real address, so the
- * very same probe that catches overflow also doubles as a voluntary
- * preemption point: the next function call traps into here on purpose, not
- * because the stack is actually exhausted. RT_STACK_LIMIT_POISON is that
- * sentinel.
- *
- * Phase 1 never sets rt_stack_limit to this value -- there is no scheduler
- * yet for a "preempted" thread to yield TO, so nothing in this phase has a
- * reason to poison anything. The constant and the branch in
- * rt_stack_probe_slow exist now so Phase 2 can start poisoning without the
- * probe's own call site in emit_c.rs ever needing to change again. */
-#define RT_STACK_LIMIT_POISON (~(uintptr_t)0)
-
 /* The probe itself -- src/back/emit_c/func.rs calls this at the top of every
  * emitted function except a probe leaf.
  *
@@ -1511,11 +1573,8 @@ extern _Thread_local uintptr_t rt_stack_limit;
  * comment might not get read before. */
 __attribute__((noinline)) void rt_stack_check(void);
 
-/* Called when the probe fires: either rt_stack_limit was poisoned (see
- * above -- not reachable in Phase 1) or the thread genuinely ran off the
- * end of its stack. Phase 1 only has to handle the second case, and it does
- * what every other runtime check in this file does: rt_trap, cleanly, with
- * a clear message. Defined in rt.c. */
+/* Called when the probe fires: the thread ran off the end of its stack.
+ * Traps with a clear message. Defined in rt.c. */
 void rt_stack_probe_slow(void);
 
 /* ---- blocking FFI, Phase 3 (docs/concurrency-decision.md, "Blocking FFI")

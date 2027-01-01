@@ -695,6 +695,7 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
             Some("Array") => Rt::Array(id),
             Some("List") => Rt::List(id),
             Some("Map") => Rt::Map(id),
+            Some("OrderedMap") => Rt::OrderedMap(id),
             Some("Chan") => Rt::Chan(id),
             _ => Rt::User(id),
         })
@@ -745,6 +746,7 @@ pub fn lower_program(p: &Program, graph: Option<&mut Graph>) -> Result<ir::Modul
     // After it: remove the bounds checks the program's own
     // comparisons prove, once every access has its final shape.
     crate::middle::prove::prove(&mut m);
+    crate::middle::ordered::mark(&mut m);
     m.verify();
     Ok(m)
 }
@@ -859,7 +861,7 @@ fn value_enums(p: &Program, forced: &BTreeSet<String>) -> HashMap<String, u32> {
     // Monomorphisation planted the type arguments as the declaration's
     // `$t0`/`$t1` fields (src/middle/mono/, `builtin_decl`).
     for t in &p.types {
-        let container = ["Array$", "List$", "Map$", "Chan$"]
+        let container = ["Array$", "List$", "Map$", "OrderedMap$", "Chan$"]
             .iter()
             .any(|k| t.name.starts_with(k));
         if container {
@@ -1186,6 +1188,7 @@ impl Lowerer {
             self.type_pub.push(t.is_pub);
             self.type_const.push(t.is_const);
             self.typedefs.push(TypeDef {
+                ordered: false,
                 name: t.name.clone(),
                 fields,
                 variants,
@@ -1195,7 +1198,8 @@ impl Lowerer {
                 is_chan: t.name.starts_with("Chan$")
                     || t.name.starts_with("Array$")
                     || t.name.starts_with("List$")
-                    || t.name.starts_with("Map$"),
+                    || t.name.starts_with("Map$")
+                    || t.name.starts_with("OrderedMap$"),
                 is_distinct: t.distinct_base.is_some(),
                 is_frozen: t.is_const,
                 vtable: Vec::new(),

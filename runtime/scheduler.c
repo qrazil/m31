@@ -532,7 +532,9 @@ static bool rt_wake_sem_timedwait(rt_wake_sem_t *ws, const struct timespec *abst
  * local_push), not a general-purpose lock held across anything blocking --
  * see try_handoff's own comment for why it is released before its
  * squeue_push calls, and carrier_main's loop for why the draw and the pop
- * are each their own short critical section. `blocking_rec` is this
+ * are each their own short critical section. The monitor also takes items
+ * from behind a green thread that computes (share_held_work), through the
+ * same function and the same lock. `blocking_rec` is this
  * carrier's own blocking-FFI record (runtime/rt.h), registered into this OS
  * thread's TLS once, at carrier_main startup. */
 
@@ -1434,7 +1436,18 @@ static void *carrier_main(void *argp) {
 
         pthread_mutex_lock(&c->local_lock);
         if (c->local_len == 0) {
-            uint32_t n = squeue_draw(c->sched, &c->sched->global, c->local, c->local_cap);
+            /* One item while a carrier is idle: nothing takes work out of
+             * this buffer while the green thread in front of it computes
+             * (the monitor does, one or two polls later), and the push that
+             * queued the rest has woken another carrier for it. A batch
+             * only when every carrier is busy, where it saves queue locking
+             * and no carrier is free to run the rest sooner. The hint may be
+             * stale; that costs a short wait or one more draw, never a lost
+             * item. */
+            uint32_t max_n = atomic_load_explicit(&c->sched->maybe_idle,
+                                                  memory_order_relaxed)
+                                 ? 1 : c->local_cap;
+            uint32_t n = squeue_draw(c->sched, &c->sched->global, c->local, max_n);
             /* DIAGNOSTIC ONLY, not for master -- see diag_draw_calls' own
              * comment (scheduler.h). Counted here, not inside squeue_draw
              * itself, because rt_scheduler_t is still an incomplete type at
@@ -1744,11 +1757,15 @@ static uint64_t monitor_now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-/* Attempt to rescue carrier `c`'s local buffer, having just observed its
- * blocking record stuck at `since` for longer than the configured timeout.
- * Safe to call even if `c` has since become unstuck -- see the re-check
- * under the lock below, which is what makes that true. */
-static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c, uint64_t since) {
+/* Move up to `max_n` items, the oldest first, from carrier `c`'s local buffer
+ * to the shared queue, having just observed `*word` at `seen` for too long:
+ * its blocking record (one blocking call), or its dispatch count (one green
+ * thread that computes). Returns how many it moved. Safe to call even if `c`
+ * has since moved on -- see the re-check under the lock below, which is what
+ * makes that true. */
+static uint32_t try_handoff(rt_scheduler_t *s, rt_carrier_t *c,
+                            _Atomic uint64_t *word, uint64_t seen,
+                            uint32_t max_n) {
     rt_green_t *drained_buf[256]; /* fuel_size is realistically tiny
                                     * (default 4; design doc's own
                                     * reasoning never argues for anything
@@ -1765,7 +1782,9 @@ static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c, uint64_t since) {
     uint32_t n = 0;
 
     pthread_mutex_lock(&c->local_lock);
-    /* Re-check UNDER THE LOCK: the whole point. If this carrier's blocking
+    /* Re-check UNDER THE LOCK: the whole point. (For the dispatch count a
+     * change only means the buffer is being worked off again; the lock
+     * alone makes the move itself safe.) If this carrier's blocking
      * call returned in the time it took to get here, `blocking_since_ns`
      * is either 0 (it finished and exited_blocking) or a DIFFERENT nonzero
      * value (a brand new blocking call started since) -- either way, this
@@ -1773,14 +1792,12 @@ static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c, uint64_t since) {
      * on a stale observation is exactly the race this lock exists to
      * close (see rt_carrier_t's and scheduler.h's own comments). Abandon
      * cleanly; the next poll will re-evaluate whatever is actually true. */
-    uint64_t still = atomic_load_explicit(&c->blocking_rec.blocking_since_ns,
-                                           memory_order_acquire);
-    if (still != since) {
+    if (atomic_load_explicit(word, memory_order_acquire) != seen) {
         pthread_mutex_unlock(&c->local_lock);
-        return;
+        return 0;
     }
 
-    n = c->local_len;
+    n = c->local_len < max_n ? c->local_len : max_n;
     if (n > 0) {
         if (n > (uint32_t)(sizeof(drained_buf) / sizeof(drained_buf[0]))) {
             drained = malloc(sizeof(rt_green_t *) * n);
@@ -1790,12 +1807,12 @@ static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c, uint64_t since) {
         for (uint32_t i = 0; i < n; i++) {
             drained[i] = c->local[(c->local_head + i) % c->local_cap];
         }
-        c->local_head = 0;
-        c->local_len = 0;
+        c->local_head = (c->local_head + n) % c->local_cap;
+        c->local_len -= n;
     }
     pthread_mutex_unlock(&c->local_lock);
 
-    if (n == 0) return; /* genuinely stuck, but nothing else was queued here */
+    if (n == 0) return 0; /* genuinely stuck, but nothing else was queued here */
 
     /* Outside the lock: squeue_push can block under backpressure, and
      * local_lock must never be held across a blocking call (every other
@@ -1806,19 +1823,54 @@ static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c, uint64_t since) {
      * second thread type is needed. */
     for (uint32_t i = 0; i < n; i++) {
         squeue_push(&s->global, drained[i]);
+        notify_new_work(s); /* each: an idle carrier draws only one */
     }
-    notify_new_work(s);
 
     atomic_fetch_add_explicit(&s->total_handoffs, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&s->total_handoff_items, n, memory_order_relaxed);
 
     if (heap) free(drained);
+    return n;
+}
+
+/* Give idle carriers the work that waits behind a green thread that computes:
+ * one item for each idle carrier, and nothing while every carrier is busy,
+ * because then it would only wait in another queue. `last` holds each
+ * carrier's dispatch count at the previous poll; a busy carrier whose count
+ * has not moved since has run one green thread for at least a whole poll.
+ *
+ * The monitor does this and not the carrier that goes idle: going idle is a
+ * hot path under load, and a scan of every other carrier's buffer there would
+ * cost each time, mostly to find nothing. Here it costs a few relaxed loads a
+ * poll, and no lock is taken unless a carrier is idle. An idle carrier has
+ * work after at most two polls, whether it went idle before or after the
+ * computation began. */
+static void share_held_work(rt_scheduler_t *s, uint64_t *last) {
+    uint32_t idle = 0;
+    if (atomic_load_explicit(&s->maybe_idle, memory_order_relaxed)) {
+        for (uint32_t i = 0; i < s->n_carriers; i++) {
+            idle += rt_sched_carrier_idle(s, i);
+        }
+    }
+    for (uint32_t i = 0; i < s->n_carriers; i++) {
+        rt_carrier_t *c = &s->carriers[i];
+        uint64_t count = atomic_load_explicit(&c->dispatched,
+                                               memory_order_acquire);
+        if (count != last[i]) {
+            last[i] = count;
+        } else if (idle > 0 && !rt_sched_carrier_idle(s, i)) {
+            idle -= try_handoff(s, c, &c->dispatched, count, idle);
+        }
+    }
 }
 
 static void *monitor_main(void *argp) {
     rt_scheduler_t *s = (rt_scheduler_t *)argp;
+    uint64_t *last = calloc(s->n_carriers, sizeof *last);
+    if (last == NULL) rt_trap("out of memory: scheduler monitor");
 
     while (!atomic_load_explicit(&s->monitor_stop, memory_order_relaxed)) {
+        share_held_work(s, last);
         for (uint32_t i = 0; i < s->n_carriers; i++) {
             rt_carrier_t *c = &s->carriers[i];
             uint64_t since = atomic_load_explicit(
@@ -1830,7 +1882,8 @@ static void *monitor_main(void *argp) {
              * treat it as "not yet timed out" rather than wrapping a
              * uint64_t subtraction into a huge number. */
             if (now <= since || now - since < s->monitor_timeout_ns) continue;
-            try_handoff(s, c, since);
+            try_handoff(s, c, &c->blocking_rec.blocking_since_ns, since,
+                        UINT32_MAX);
         }
 
         /* Heap watch's tick (runtime/heapwatch.c): the program's minute
@@ -1847,6 +1900,7 @@ static void *monitor_main(void *argp) {
         ts.tv_nsec = (long)(s->monitor_poll_ns % 1000000000ull);
         nanosleep(&ts, NULL);
     }
+    free(last);
     return NULL;
 }
 

@@ -81,8 +81,9 @@ a compile error.
 `simd8x16` is a keyword as well, in preview (§3.11).
 
 Keywords are reserved: none may be used as an identifier. `Array`, `Chan`,
-`List` and `Map` are not keywords — they are predeclared type names, and are
-reserved only in the sense that nothing may shadow a type name (§4.1).
+`List`, `Map` and `OrderedMap` are not keywords — they are predeclared type
+names, and are reserved only in the sense that nothing may shadow a type name
+(§4.1).
 
 ### 1.5 Literals
 
@@ -898,12 +899,14 @@ is refused, because two spellings of one thing is one too many.
 | `[v; n]` | `n` slots, every one of them `v` |
 | `{}` | an empty `Map<K, V>` |
 | `{k: v, ...}` | a `Map<K, V>` with those entries |
+| `{}`, `{k: v, ...}` in `OrderedMap` position | an `OrderedMap<K, V>`, its entries in the order written |
 | `Chan<T>(cap)` | a bounded channel — not a literal, because a capacity is not contents |
 
 ```c
 List<int> xs = [];              Array<int> a = [10, 20, 30];
 List<int> ys = [1, 2, 3];       Array<int> z = [0; 5];
 Map<str, int> m = {};           Map<str, int> n = {"a": 1, "b": 2};
+OrderedMap<str, int> o = {"b": 2, "a": 1};
 ```
 
 `[v; n]` evaluates `v` **once** and puts the same value in every slot. For a
@@ -926,7 +929,8 @@ keys equally**: if `a.eq(b)` then `a.hash() == b.hash()`. There is no
 key. A key type missing either is refused at the line that builds the map,
 naming both if both are missing. A **module constant** map (§4.5) keyed on a
 user type is refused: its table is static data, so the compiler has to hash
-every key itself, and it cannot run the program's `hash`.
+every key itself, and it cannot run the program's `hash`. The same holds for
+an `OrderedMap`.
 
 The contract is the program's to keep — the compiler checks that both
 methods are there with the right signatures, not what they compute. A `hash`
@@ -959,6 +963,7 @@ Methods:
 | `Map` | `clear()` | remove every entry |
 | `Map` | `keys()` | a fresh `List<K>` of the keys |
 | `Map` | `values()` | a fresh `List<V>` of the values |
+| `OrderedMap` | all of `Map`'s | the same, but `keys()` and `values()` come in insertion order |
 
 **One name for each question.** `size()` answers "how big" on a `str`, an
 `Array`, a `List` and a `Map`; `contains()` answers "is it in there" on all
@@ -1071,7 +1076,29 @@ A map is enumerated through `keys()` and `values()`, which each build a new
 them needs a cursor that skips, which is not the shape `for ... in` has.
 Building a list makes the allocation visible at the call site instead of
 hiding it in the loop. **The order is the table's, not insertion order**, and
-it changes when the table rehashes — do not depend on it.
+it changes when the table rehashes — do not depend on it. Because the list is
+a copy, the map may be changed while the loop runs.
+
+**An `OrderedMap<K, V>` is a map that keeps its order.** It has the methods,
+the literal and the key types of a `Map`, and differs in one promise: `keys()`
+and `values()` come in the order the keys were first set.
+
+  - `set` on a key that is there replaces the value and keeps its place;
+  - `remove` keeps the order of the rest, and a removed key that is set again
+    comes last;
+  - `clone`, a `const` and a module constant keep the order.
+
+```c
+OrderedMap<str, int> m = {"z": 1, "a": 2};
+m.set("k", 3);
+m.set("z", 9);          // m.keys() is ["z", "a", "k"]
+```
+
+It is a type of its own: a `Map` is not accepted where an `OrderedMap` is
+wanted, nor the other way round. Use it when the order matters, or when the
+map is read from front to back more than it is searched: its entries lie next
+to each other in memory. Up to 8 entries it has no hash table and compares
+the key with each one. `Map` is the default for everything else.
 
 ### 3.10 `bytes`
 
@@ -1815,7 +1842,7 @@ expression*:
     that would trap never runs — it must still be well typed. A string
     computed with `+` may be at most 2^20 bytes;
   - a collection literal of those, written into an `Array`, a `List`, a
-    `bytes` or a `Map` (§3.9): `[a, b]`, `[v; n]`, `{k: v}`;
+    `bytes`, a `Map` or an `OrderedMap` (§3.9): `[a, b]`, `[v; n]`, `{k: v}`;
   - a construction of a user type (§3.3, §6.4) whose arguments are those:
     `Point(0, 0)`, `geo.Point(3, 4)`, `Shape(ORIGIN, [Point(1, 1)])`. A
     field left to its default takes the default, which must be a constant
@@ -1827,7 +1854,7 @@ the program. Constants may refer to each other in any order but
 not in a circle; a cycle is an error that prints the whole chain.
 
 **A constant's type** is `int`, `float`, `bool`, `str` or `bytes`, an
-`Array`, `List` or `Map` of those, or a user type (a `type`, generic or not)
+`Array`, `List`, `Map` or `OrderedMap` of those, or a user type (a `type`, generic or not)
 whose fields are, nested to any depth; a type may reach itself (`type Node {
 List<Node> next; }`). A map key is `int` or `str`, and a constant map may not
 repeat a key. A collection holds at most 2^20 elements. Not allowed: an enum,
@@ -2577,14 +2604,16 @@ When a count reaches zero the type's destructor runs, if it declares one
 (§4.4), and then the object's fields are released, each of which may reach
 zero in turn. A cycle never reaches zero, so its destructors never run.
 
-Releasing a graph does **not** recurse: the first count to reach zero owns
-the release and the rest are queued, so freeing a chain of any length costs
-one C stack frame, not one per link. What that fixes is a crash — a 100 000
-node list used to overflow the stack. What it costs is the order across
-objects: an owner is released, then everything it held, then everything
-those held — breadth-first, where the recursion was depth-first. **Within**
-an object nothing changed, and that is the part the rules name: the
-destructor runs first, then the fields in declaration order.
+Everything the object was the last to hold is freed before the statement that
+let go of it is over, and a graph of any length or depth is freed in a small,
+fixed amount of stack. **The order of destructors** is this: an owner first,
+then everything it held, then everything those held — breadth-first. Within
+one object the destructor runs first, then the fields in declaration order.
+
+Objects from which no destructor can be reached are freed directly, one after
+the other, in an order the language does not name and a program cannot see.
+The others go through a queue, which is what keeps the order above: the first
+count to reach zero owns the release and the rest are queued.
 
 The queue is the **structural walk's alone**: the fields of the objects being
 released, and nothing else. Code a destructor's body runs is not part of the

@@ -1,0 +1,33 @@
+// `hash` runs while the map looks for its place, so the map may not change
+// under it (corpus/traps/1012-1015 are the same for a Map).
+
+type Box {
+    OrderedMap<Key, int> m;
+    bool armed;
+}
+
+type Key {
+    int k;
+    Box b;
+}
+
+int Key.hash() {
+    if (b.armed) {
+        b.armed = false;
+        b.m.remove(Key(1, b));
+    }
+    return k;
+}
+
+bool Key.eq(Key o) {
+    return k == o.k;
+}
+
+Box b = Box({}, false);
+int i = 0;
+while (i < 20) {
+    b.m.set(Key(i, b), i);
+    i = i + 1;
+}
+b.armed = true;
+print(b.m.contains(Key(3, b)));

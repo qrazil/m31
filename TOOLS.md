@@ -26,6 +26,7 @@ same outputs.
 | `json-bench` | `bench/json/run.py --scratch $M31_JSON_SCRATCH` | `--check`, `--verify`, `--variant simd\|scalar`, `--m31-env K=V` |
 | `json-ab` | `bench/json/ab.py A_ROOT B_ROOT [--files F,G] [--reps N] [--pin C]` | parse and stringify speed of two built trees, interleaved on one core; prints B/A per file, which holds on a throttling host where MB/s do not; needs `M31_JSON_SCRATCH` |
 | `json-profile` | `bench/json/profile/profile.py FILE...` | sampled shares per category for stringify and parse (`--op`); FILE is a path, a document name in `$M31_JSON_SCRATCH/corpus`, or `all`; `--top N` lists the hottest functions; warns when over 5 % of the time is in functions it does not know; needs a release build; x86-64 Linux |
+| `alloc-bench` | `bench/alloc/run.sh [-n ROUNDS] [-c CORE]` | ns per object, allocated and freed, with our allocator and with glibc, builds run in turn on one core (docs/allocator.md) |
 | `simd-equiv` | `tests/simd/equiv.sh [--arch A]` | every simd lowering against the reference; `CASES=n` (default 1e6); missing qemu/clang/lld is skipped |
 | `ab` | `bench/ab/ab.sh OUT A_ROOT B_ROOT RUNS [PROGRAM...]` | program-wide A/B; each side built as its root's build.sh builds (placement flags from its runtime/arch.sh); `XCFLAGS` adds to both; outputs compared; prints B/A medians and the scan probe's ns/byte |
 | `load` | `bench/load/run.sh` | the runtime load suite (docs/load-testing.md): quick by default, `--full`, `--scenario A,B`, `--base REV`, `--ref go`, `--rounds N`, `--soak MIN`; results in `tmp/load/<date>-<time>/` |
@@ -64,7 +65,7 @@ Run the gates as `GATE_LOAD_BASE=origin/master ./dev gates-quick` (or
 
 | script | what |
 |---|---|
-| `build.sh SRC [-o OUT] [--heapwatch] [--simd=simd\|scalar]` | compile one program; `--simd=scalar` passes `-DM31_SIMD_SCALAR` to cc |
+| `build.sh SRC [-o OUT] [--heapwatch] [--simd=simd\|scalar] [--alloc=own\|glibc]` | compile one program; `--simd=scalar` passes `-DM31_SIMD_SCALAR` to cc, `--alloc=glibc` passes `-DRT_ALLOC_GLIBC=1` |
 | `gates.sh [--quick]` | every gate; `GATE_LOAD=auto\|1\|0` controls the load-suite gate; `xfail` lines print XFAIL/XPASS and are not counted |
 | `scripts/run.sh` | the differential corpus |
 | `scripts/one.sh [--sanitize] <case>... \| @FILE` | the named corpus cases (or those FILE lists) with run.sh semantics; `--sanitize` runs scripts/sanitize.sh over the same set (`TMPDIR=$PWD/tmp/<label>`) |
@@ -72,8 +73,11 @@ Run the gates as `GATE_LOAD_BASE=origin/master ./dev gates-quick` (or
 | `scripts/bench.sh` | bench/* vs C/Go/Python, best wall clock |
 | `bench/parity/selftest.sh [--time] [workload...]` | every parity workload's m31 program and C twin (each `c_variants` line) print `expected.txt`; runs `check.sh` hooks; `--time` adds one-run user CPU; heavy 2G; see `bench/parity/README.md` |
 | `bench/parity/callbench.sh [-n N] [-c core] <dir> [label=m31c ...]` | per-call microbenchmarks (`bench/parity/mathcall/`, `bench/parity/textcall/`): builds `<dir>/main.m31` with each compiler (the stdlib is embedded in m31c, so a saved binary is a saved stdlib) and `main.c` when there is one, runs them alternately pinned, prints min ns per function, ratios and whether the checksums agree; heavy 2G |
+| `runtime/tests/alloc_test.sh [STEPS]` | random allocate, free and resize against a shadow table for runtime/alloc.c, on 1 and 8 threads, plain and under UBSan, TSan and ASan; 1 000 000 steps a run by default |
 | `tests/math/test_ulp.sh` | math ulp bounds against `tests/math/bounds.txt` (never loosen); also builds with `M31C_MATH_SPEC=1` (m31 bodies instead of the float built-ins) and requires the same bits |
 | `tests/math/tables.py [--check]` | prints, or checks against lib/math.m31, the exp and log tables (mpmath); test_ulp.sh runs `--check` |
+| `tests/ordered_map/test_dict.sh [COUNT] [SEED]` | random operations on an OrderedMap against Python's dict, under ASan+UBSan; 400 000 by default, `SANITIZE=0` for a large count |
+| `tests/ordered_map/iterate.m31` | ns per entry of reading an OrderedMap in order, against a Map through its sorted keys, for 3 to 100 000 entries; build it with build.sh |
 | `tests/json/suite.sh [--simd=scalar] [--doc] [--pin]` | JSONTestSuite conformance; `--doc` runs the cases through `json.parse_doc` |
 | `tests/json/diff.py` | byte differential between two `jsondrv` builds and the CPython value oracle; `--doc` drives the new driver through json.Doc |
 | `tests/json/jsondrv.m31` | the differential driver; `--doc` reads through json.Doc and its cursor |

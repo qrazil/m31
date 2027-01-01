@@ -1,0 +1,2 @@
+// Written like a Map, and a constant may not repeat a key either.
+const OrderedMap<str, int> TWICE = {"a": 1, "b": 2, "a": 3};

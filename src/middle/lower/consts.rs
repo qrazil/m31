@@ -813,6 +813,9 @@ impl Lowerer {
                         format!("a constant collection may hold at most {MAX_SLOTS} elements"),
                     ));
                 }
+                if self.is_ordered_map(want) {
+                    return Ok(self.add_ordered_map(kt, vt, entries));
+                }
                 Ok(self.add_map(kt, vt, entries))
             }
             Expr::New(ty, args, span) => self.eval_new(*ty, want, args, *span),
@@ -1238,6 +1241,40 @@ impl Lowerer {
             val: self.irty(vt),
             len,
             table,
+        });
+        CVal::Obj((self.static_objs.len() - 1) as u32)
+    }
+
+    /// Lay an OrderedMap out the way the runtime would have left it
+    /// (runtime/rt.c, "OrderedMap"): the entries in source order with room
+    /// for a power of two of them, from 8, and above 8 an index of twice as
+    /// many words.
+    fn add_ordered_map(&mut self, kt: Ty, vt: Ty, entries: Vec<(CVal, CVal)>) -> CVal {
+        let cap = match entries.len() {
+            0 => 0,
+            n => n.next_power_of_two().max(8),
+        };
+        let mut index = vec![0u64; if cap > 8 { cap * 2 } else { 0 }];
+        if !index.is_empty() {
+            for (at, (k, _)) in entries.iter().enumerate() {
+                let h = map_hash(k) & 0xffff_ffff;
+                let mut i = h as usize & (index.len() - 1);
+                while index[i] != 0 {
+                    i = (i + 1) & (index.len() - 1);
+                }
+                index[i] = h << 32 | (at as u64 + 1);
+            }
+        }
+        let entries = entries
+            .into_iter()
+            .map(|(k, v)| (self.static_slot(k), self.static_slot(v)))
+            .collect();
+        self.static_objs.push(StaticObj::OrderedMap {
+            key_is_str: kt == Ty::Str,
+            val: self.irty(vt),
+            cap,
+            entries,
+            index,
         });
         CVal::Obj((self.static_objs.len() - 1) as u32)
     }

@@ -1,0 +1,91 @@
+-- links
+link a
+leaf a.leaf (a.leaf)
+pair a.pair
+link b
+leaf a.pair.l (a.pair.l)
+leaf a.pair.r (a.pair.r)
+leaf b.leaf (b.leaf)
+pair b.pair
+link c
+leaf b.pair.l (b.pair.l)
+leaf b.pair.r (b.pair.r)
+leaf c.leaf (c.leaf)
+pair c.pair
+leaf c.pair.l (c.pair.l)
+leaf c.pair.r (c.pair.r)
+-- silent
+pair p
+link e
+leaf t (t)
+leaf p.l (p.l)
+leaf p.r (p.r)
+leaf e.leaf (e.leaf)
+pair e.pair
+leaf e.pair.l (e.pair.l)
+leaf e.pair.r (e.pair.r)
+-- list
+link x
+link y
+leaf x.leaf (x.leaf)
+pair x.pair
+leaf y.leaf (y.leaf)
+pair y.pair
+leaf x.pair.l (x.pair.l)
+leaf x.pair.r (x.pair.r)
+leaf y.pair.l (y.pair.l)
+leaf y.pair.r (y.pair.r)
+link z
+leaf z.leaf (z.leaf)
+pair z.pair
+leaf z.pair.l (z.pair.l)
+leaf z.pair.r (z.pair.r)
+-- list of pairs
+pair p
+leaf p.l (p.l)
+leaf p.r (p.r)
+pair q
+leaf q.l (q.l)
+leaf q.r (q.r)
+-- map
+pair m
+leaf m.l (m.l)
+leaf m.r (m.r)
+-- array
+leaf other (other)
+leaf same (same)
+pair n
+leaf n.l (n.l)
+leaf n.r (n.r)
+-- interfaces
+leaf two (two)
+pair in
+link il
+leaf in.l (in.l)
+leaf in.r (in.r)
+leaf il.leaf (il.leaf)
+pair il.pair
+leaf il.pair.l (il.pair.l)
+leaf il.pair.r (il.pair.r)
+-- callbacks
+run first
+leaf first (first)
+leaf second (second)
+-- channel
+got s
+link s
+leaf s.leaf (s.leaf)
+pair s.pair
+leaf s.pair.l (s.pair.l)
+leaf s.pair.r (s.pair.r)
+link t
+leaf t.leaf (t.leaf)
+pair t.pair
+link u
+leaf t.pair.l (t.pair.l)
+leaf t.pair.r (t.pair.r)
+leaf u.leaf (u.leaf)
+pair u.pair
+leaf u.pair.l (u.pair.l)
+leaf u.pair.r (u.pair.r)
+done

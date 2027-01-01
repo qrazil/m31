@@ -12,22 +12,31 @@
 #                                              scalar lowering (cc gets
 #                                              -DM31_SIMD_SCALAR); --simd=simd
 #                                              is the default
+#   ./build.sh examples/tour.m31 --alloc=glibc [-o mybin]
+#                                           -> every allocation from glibc
+#                                              (-DRT_ALLOC_GLIBC=1);
+#                                              --alloc=own, our allocator for
+#                                              small blocks, is the default
+#                                              (docs/allocator.md)
 set -euo pipefail
 cd "$(dirname "$0")"
 . ./config.sh
 . ./runtime/arch.sh
 
-usage="usage: ./build.sh <source> [--heapwatch] [--simd=simd|scalar] [-o out]"
+usage="usage: ./build.sh <source> [--heapwatch] [--simd=simd|scalar] [--alloc=own|glibc] [-o out]"
 src=""
 out=""
 hw=""
 simd=""
+alloc=""
 while [ $# -gt 0 ]; do
     case $1 in
         -o) out=${2:?-o needs a name}; shift 2 ;;
         --heapwatch) hw=-DRT_HEAPWATCH; shift ;;
         --simd=simd) simd=""; shift ;;
         --simd=scalar) simd=-DM31_SIMD_SCALAR; shift ;;
+        --alloc=own) alloc=""; shift ;;
+        --alloc=glibc) alloc=-DRT_ALLOC_GLIBC=1; shift ;;
         -*) echo "$usage" >&2; exit 2 ;;
         *)
             [ -z "$src" ] || { echo "$usage" >&2; exit 2; }
@@ -55,6 +64,6 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # fused multiply-add, which rounds once instead of twice, so float results
 # would differ between targets with and without FMA and lib/math.m31's
 # exact-arithmetic steps would break. Same flag as scripts/run.sh.
-"$CC" -O2 -ffp-contract=off -pthread $RT_PLACE_CFLAGS $hw $simd -I runtime -o "$out" "$tmp/out.c" \
+"$CC" -O2 -ffp-contract=off -pthread $RT_PLACE_CFLAGS $hw $simd $alloc -I runtime -o "$out" "$tmp/out.c" \
     runtime/rt.c runtime/scheduler.c "$RT_REACTOR_C" "$RT_CTX_ASM"
 echo "$out"

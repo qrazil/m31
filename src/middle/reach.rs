@@ -16,7 +16,7 @@ use super::keeps::is_lambda;
 pub struct Set(Vec<u64>);
 
 impl Set {
-    fn add(&mut self, i: usize) {
+    pub fn add(&mut self, i: usize) {
         if self.0.len() <= i / 64 {
             self.0.resize(i / 64 + 1, 0);
         }
@@ -44,7 +44,7 @@ impl Set {
         Set(self.0.iter().zip(&o.0).map(|(a, b)| a & b).collect())
     }
 
-    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         let words = self.0.iter().enumerate().filter(|(_, w)| **w != 0);
         words.flat_map(|(k, w)| {
             (0..64)
@@ -163,9 +163,10 @@ impl Types {
         let mut s = Set::default();
         match t {
             IrTy::Ref(Rt::Bytes) => s.add(self.bytes),
-            IrTy::Ref(Rt::Array(i) | Rt::List(i) | Rt::Map(i) | Rt::User(i)) | IrTy::Val(i) => {
-                s.add(i as usize)
-            }
+            IrTy::Ref(
+                Rt::Array(i) | Rt::List(i) | Rt::Map(i) | Rt::OrderedMap(i) | Rt::User(i),
+            )
+            | IrTy::Val(i) => s.add(i as usize),
             IrTy::Iface(i) => return self.behind.get(&i).cloned().unwrap_or_default(),
             IrTy::Ref(Rt::Str | Rt::Chan(_)) | IrTy::I64 | IrTy::F64 | IrTy::I1 | IrTy::Simd => {}
         }
@@ -222,9 +223,10 @@ impl Types {
                 s.iter()
                     .any(|i| self.changes.get(i).copied().unwrap_or(true))
             }),
-            IrTy::Ref(Rt::Array(i) | Rt::List(i) | Rt::Map(i) | Rt::User(i)) | IrTy::Val(i) => {
-                self.changes[i as usize]
-            }
+            IrTy::Ref(
+                Rt::Array(i) | Rt::List(i) | Rt::Map(i) | Rt::OrderedMap(i) | Rt::User(i),
+            )
+            | IrTy::Val(i) => self.changes[i as usize],
             IrTy::Ref(Rt::Str | Rt::Chan(_)) | IrTy::I64 | IrTy::F64 | IrTy::I1 | IrTy::Simd => {
                 false
             }
