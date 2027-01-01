@@ -351,7 +351,8 @@ resolved once); two different sources, or a dependency cycle, are errors that
 name the chains. A directory and a
 dependency with the same name under one root are an error. `m31c -fmt [--check]
 -r <dir>` formats or checks every `.m31` file under a directory, skipping
-`.m31-deps`, `.git` and `target`.
+`.m31-deps`, `.git` and `target`. With `--fix` it also writes `const` before
+each parameter the function never changes (§4.2).
 
 Module names are therefore unique across a program: two files called
 `util.m31` in different directories are a collision rather than two modules,

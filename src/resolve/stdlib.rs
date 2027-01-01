@@ -11,6 +11,9 @@
 //! binary with no dependencies, and the standard library does not change
 //! that.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 /// Every importable module: its path as an `import` spells it -- dots, the
 /// directories of `lib/` -- and its source.
 ///
@@ -167,6 +170,30 @@ const MODULES: &[(&str, &str)] = &[
 const TEST_MODULES: &[(&str, &str)] =
     &[("ffitest", include_str!("../../runtime/tests/ffitest.m31"))];
 
+/// Source that stands in for what the binary carries, by module name: the
+/// files of `lib/` as they are on disk, for a tool that rewrites them
+/// (src/tools/fix.rs).
+static REPLACED: Mutex<BTreeMap<String, &'static str>> = Mutex::new(BTreeMap::new());
+
+/// Use `text` for the module `name` from here on. It is never freed: a
+/// module's source lives as long as the compiler.
+pub fn replace(name: &str, text: String) {
+    let mut r = REPLACED.lock().expect("no thread panics with it");
+    r.insert(name.to_string(), Box::leak(text.into_boxed_str()));
+}
+
+fn replaced(name: &str) -> Option<&'static str> {
+    let r = REPLACED.lock().expect("no thread panics with it");
+    r.get(name).copied()
+}
+
+/// Every module of `lib/`: the path of its file, in dots, and its name.
+pub fn all() -> Vec<(&'static str, &'static str)> {
+    let hidden = [(FLOATFMT, FLOATFMT), (TEXT, TEXT)];
+    let named = MODULES.iter().map(|(p, _)| (*p, name_of(p)));
+    named.chain(hidden).collect()
+}
+
 /// Every module an `import` can name in this run.
 fn table() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
     let tests: &'static [(&'static str, &'static str)] =
@@ -209,7 +236,7 @@ pub fn is_group(name: &str) -> bool {
 /// or in any directory under it, is a collision, not an override, because
 /// module names are globally unique (docs/modules-decision.md §1).
 pub fn source(name: &str) -> Option<&'static str> {
-    path_of(name).and_then(by_path)
+    replaced(name).or_else(|| path_of(name).and_then(by_path))
 }
 
 /// The module that turns floats into text and back. The compiler lowers
@@ -232,6 +259,9 @@ pub const TEXT: &str = "__text";
 /// which also brings in `FLOATFMT` and `TEXT`, and for quoting a line of it
 /// in a diagnostic.
 pub fn embedded(name: &str) -> Option<&'static str> {
+    if let Some(text) = replaced(name) {
+        return Some(text);
+    }
     if name == FLOATFMT {
         return Some(include_str!("../../lib/__floatfmt.m31"));
     }

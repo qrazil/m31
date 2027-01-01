@@ -998,6 +998,11 @@ pub struct ParamSource {
     /// As a diagnostic names it: "`xs` is a `const` parameter".
     pub name: String,
     pub span: Span,
+    /// The parameter does not say `const` and could: it is written in a
+    /// function that is not generic, its type can change and owns no
+    /// resource, and the body never assigns it. Whether the body changes
+    /// what it leads to is for src/middle/views.rs to say.
+    pub may_be_const: bool,
 }
 
 /// One `prim "c"`, as the emitter needs it.

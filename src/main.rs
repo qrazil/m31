@@ -5,7 +5,7 @@
 //!     m31c -emit-c  <source> [--out <out.c>] [--v]
 //!     m31c -emit-ir <source> [--out <out.ir>]
 //!     m31c -loops <source> [--links]
-//!     m31c -fmt [--check] [--recursive] <file|dir>...
+//!     m31c -fmt [--check] [--recursive] [--fix] <file|dir>...
 //!     m31c -lint <file|dir>... [--allow NAME...] [--strict] [--summary] [--fix]
 //!     m31c -doc <file|dir>...
 //!     m31c -init [--lib] [--name N] [--prefix P] [dir]
@@ -26,10 +26,11 @@ mod tools;
 
 use back::emit_c;
 use front::{ast, diag, lexer, parser};
+use middle::views::Missing;
 use middle::{lower, mono, type_loops};
 use resolve::{modules, stdlib};
 use tools::cli::{Command, Kind, Need, Operand, Opt, Spec};
-use tools::{cli, doc, fmt, heapwatch, init, lint};
+use tools::{cli, doc, fix, fmt, heapwatch, init, lint};
 
 #[cfg(test)]
 mod tests;
@@ -129,6 +130,13 @@ static FMT: Spec = Spec {
             kind: Kind::Flag,
             placeholder: "",
             help: "format every .m31 file under each directory",
+        },
+        Opt {
+            long: "fix",
+            short: None,
+            kind: Kind::Flag,
+            placeholder: "",
+            help: "also write `const` before each parameter the function never changes",
         },
     ],
     operands: &FMT_OPERANDS,
@@ -351,11 +359,24 @@ fn fmt_main(parsed: &cli::Parsed) -> ExitCode {
             files.push(PathBuf::from(path));
         }
     }
+    let found = if parsed.flag("fix") {
+        match fix::const_params(&files) {
+            Ok(found) => found,
+            Err(modules::Located { path, diag }) => {
+                let text = modules::read_source(&path);
+                eprintln!("{}", diag.render_with_source(&path, &text));
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        fix::Found::new()
+    };
     // Every file is attempted, so one run reports everything wrong rather
     // than the first thing.
     let mut ok = true;
     for f in &files {
-        ok &= format_file(&f.to_string_lossy(), check);
+        let missing = found.get(f).map_or(&[][..], Vec::as_slice);
+        ok &= format_file(&f.to_string_lossy(), check, missing);
     }
     if ok {
         ExitCode::SUCCESS
@@ -366,7 +387,8 @@ fn fmt_main(parsed: &cli::Parsed) -> ExitCode {
 
 /// Format one file in place, or with `check` only report whether it already is
 /// formatted. True when the file is fine (and, without `check`, was written).
-fn format_file(path: &str, check: bool) -> bool {
+/// `missing`: the parameters to write `const` before, first.
+fn format_file(path: &str, check: bool, missing: &[Missing]) -> bool {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -374,10 +396,18 @@ fn format_file(path: &str, check: bool) -> bool {
             return false;
         }
     };
-    let formatted = match reformat(&src, &modules::module_name(path)) {
+    if check && !missing.is_empty() {
+        for m in missing {
+            let (line, col) = (m.span.line, m.span.col);
+            eprintln!("{path}:{line}:{col}: {}", missing_const(&m.name));
+        }
+        return false;
+    }
+    let fixed = fix::insert(&src, missing);
+    let formatted = match reformat(&fixed, &modules::module_name(path)) {
         Ok(s) => s,
         Err(d) => {
-            eprintln!("{}", d.render_with_source(path, &src));
+            eprintln!("{}", d.render_with_source(path, &fixed));
             return false;
         }
     };
@@ -397,6 +427,13 @@ fn format_file(path: &str, check: bool) -> bool {
         }
     }
     true
+}
+
+fn missing_const(name: &str) -> String {
+    format!(
+        "the function never changes `{name}`, so write `const` before it; \
+         m31c -fmt --fix does"
+    )
 }
 
 /// Every `.m31` file under `root`, sorted, for `fmt -r`. A file given
@@ -544,12 +581,31 @@ fn lower_stage(
     prog: ast::Program,
     graph: Option<&mut type_loops::Graph>,
 ) -> Result<middle::ir::Module, diag::Diag> {
-    // Generics are erased before lowering, which is why the IR has never
-    // needed to know about them. See src/middle/mono/.
+    let prog = one_of_each(prog)?;
+    // Hidden, for tests, until the fixer has been over every program: a
+    // parameter that could say `const` has to. The library is not asked,
+    // since a program cannot change it.
+    if std::env::var_os("M31C_CONST").is_some_and(|v| v == "error") {
+        let found = middle::views::missing(&lower::lower_checked(&prog, None)?);
+        let mut own = (found.iter()).filter(|m| stdlib::embedded(&m.module).is_none());
+        if let Some(m) = own.next() {
+            return Err(diag::Diag::new(m.span, missing_const(&m.name)).in_module(&m.module));
+        }
+    }
+    lower::lower_program(&prog, graph)
+}
+
+/// The IR as src/middle/views.rs leaves it, before any pass over loops.
+fn checked_stage(prog: ast::Program) -> Result<middle::ir::Module, diag::Diag> {
+    lower::lower_checked(&one_of_each(prog)?, None)
+}
+
+/// Generics are erased before lowering, which is why the IR has never
+/// needed to know about them. See src/middle/mono/.
+fn one_of_each(prog: ast::Program) -> Result<ast::Program, diag::Diag> {
     lower::check_destructor_decls(&prog)?;
     lower::check_reserved_decls(&prog)?;
-    let prog = mono::Mono::run(prog)?;
-    lower::lower_program(&prog, graph)
+    mono::Mono::run(prog)
 }
 
 /// One line for each lock that src/middle/views.rs put around a call in a

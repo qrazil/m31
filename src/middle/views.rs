@@ -1023,3 +1023,41 @@ fn drop_checks(m: &mut Module, types: &Types, keeps: Option<&Keeps>) {
         }
     }
 }
+
+/// A parameter that could say `const` and does not.
+#[derive(Debug, Clone)]
+pub struct Missing {
+    pub module: String,
+    /// Where `const` belongs: the start of the parameter's type.
+    pub span: Span,
+    pub name: String,
+}
+
+/// Every parameter of the program that could say `const`, in the order of
+/// the source. What the marks that are there say makes no difference.
+pub fn missing(m: &Module) -> Vec<Missing> {
+    let types = Types::of(m, true);
+    // An interface method promises what it says and nothing else, whatever
+    // the types of this program happen to do.
+    let mut unknown: Vec<(usize, usize)> = Vec::new();
+    for (s, said) in m.slot_const.iter().enumerate() {
+        let quiet = said.iter().enumerate().filter(|(_, said)| !**said);
+        unknown.extend(quiet.map(|(i, _)| (s, i)));
+    }
+    let keeps = Keeps::views(m, &types, &unknown);
+    let mut out = Vec::new();
+    for (fi, f) in m.funcs.iter().enumerate() {
+        let src = &m.sources[fi];
+        for (v, p) in f.params.iter().zip(&src.params) {
+            if p.may_be_const && types.can_change(f.ty_of(*v)) && !breaks(keeps.at(fi, *v)) {
+                out.push(Missing {
+                    module: src.module.clone(),
+                    span: p.span,
+                    name: p.name.split('`').nth(1).unwrap_or_default().to_string(),
+                });
+            }
+        }
+    }
+    out.sort_by_key(|x| (x.module.clone(), x.span.line, x.span.col));
+    out
+}
