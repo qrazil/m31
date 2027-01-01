@@ -16,12 +16,10 @@ pub(super) fn type_info(types: &[TypeDef], t: IrTy) -> String {
             "val"
         }
     };
-    let order = |def: u32| {
-        if types[def as usize].ordered {
-            "ord"
-        } else {
-            refs(def)
-        }
+    // Elements that are no references are released by nobody, in any order.
+    let order = |def: u32| match refs(def) {
+        "ref" if types[def as usize].ordered => "ord",
+        kind => kind,
     };
     match t {
         IrTy::Ref(Rt::Str) => "&rt_str_type".to_string(),
@@ -31,6 +29,8 @@ pub(super) fn type_info(types: &[TypeDef], t: IrTy) -> String {
         IrTy::Ref(Rt::Map(d)) if types[d as usize].ordered => "&rt_map_ord_type".to_string(),
         IrTy::Ref(Rt::Map(_)) => "&rt_map_type".to_string(),
         IrTy::Ref(Rt::Chan(_)) => "&rt_chan_type".to_string(),
+        IrTy::Ref(Rt::Arena(d)) if types[d as usize].ordered => "&rt_arena_ord_type".to_string(),
+        IrTy::Ref(Rt::Arena(_)) => "&rt_arena_type".to_string(),
         IrTy::Ref(Rt::User(i)) => format!("&ti_T{i}"),
         IrTy::Iface(_) => "&rt_iface_type".to_string(),
         _ => "NULL".to_string(),
@@ -45,6 +45,17 @@ pub(super) fn method_table(types: &[TypeDef], t: IrTy) -> String {
         IrTy::Ref(Rt::User(i)) => format!("&vt_T{i}.h"),
         _ => type_info(types, t).replace("_type", "_vt"),
     }
+}
+
+/// The statement after a counted reference to `val` has gone into a slot of
+/// the object `obj` of type `tid`, when that may be in an arena (rt.h,
+/// rt_arena_hold).
+pub(super) fn arena_hold(types: &[TypeDef], obj: &str, obj_ty: IrTy, val: &str, t: IrTy) -> String {
+    let c = match t {
+        IrTy::Iface(_) => format!("{val}.o, {val}.o == NULL ? NULL : {val}.vt->ty"),
+        _ => typed(types, val, t),
+    };
+    format!("rt_arena_hold({obj}, {}, {c})", type_info(types, obj_ty))
 }
 
 /// The TypeInfo of a collection's or a channel's elements: what the
@@ -190,8 +201,26 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
         if t.has_no_object() || !t.has_drop_fn() {
             continue;
         }
-        writeln!(o, "static void drop_T{i}(Obj *o) {{").unwrap();
         if let Some(d) = &t.destructor {
+            // The destructor alone, for an object in an arena
+            // (runtime/arena.c, arena_end), and for drop_T below.
+            //
+            // rt_drop_enter/rt_drop_leave bracket the call and nothing else.
+            // This is the ONE place the runtime's iterative release reaches
+            // the program, and inside it the program must behave exactly as
+            // it does at the top level: what the body drops is released
+            // there and then, not queued behind the walk that is releasing
+            // this object. See runtime/rt.c, "a destructor's body is
+            // top-level code", and docs/destructors-decision.md.
+            writeln!(o, "static void destroy_T{i}(Obj *o) {{").unwrap();
+            writeln!(o, "    RcDrain rcd;").unwrap();
+            writeln!(o, "    rt_drop_enter(&rcd);").unwrap();
+            writeln!(o, "    {}(o);", c_name(d)).unwrap();
+            writeln!(o, "    rt_drop_leave(&rcd);").unwrap();
+            writeln!(o, "}}").unwrap();
+        }
+        writeln!(o, "static void drop_T{i}(Obj *o) {{").unwrap();
+        if t.destructor.is_some() {
             // The destructor runs FIRST, on a whole object: every field is
             // still alive, so it can use them -- close a descriptor, flush a
             // buffer -- and a field's own destructor runs only afterwards,
@@ -214,19 +243,8 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
             // rt_snapshot traps on what it cannot see -- and a `const` block
             // that froze one keeps it reachable until it thaws it, so no
             // frozen object reaches here.
-            //
-            // rt_drop_enter/rt_drop_leave bracket the call and nothing else.
-            // This is the ONE place the runtime's iterative release reaches
-            // the program, and inside it the program must behave exactly as
-            // it does at the top level: what the body drops is released
-            // there and then, not queued behind the walk that is releasing
-            // this object. See runtime/rt.c, "a destructor's body is
-            // top-level code", and docs/destructors-decision.md.
-            writeln!(o, "    RcDrain rcd;").unwrap();
             writeln!(o, "    rt_rc_set_count(o, 1);").unwrap();
-            writeln!(o, "    rt_drop_enter(&rcd);").unwrap();
-            writeln!(o, "    {}(o);", c_name(d)).unwrap();
-            writeln!(o, "    rt_drop_leave(&rcd);").unwrap();
+            writeln!(o, "    destroy_T{i}(o);").unwrap();
             writeln!(
                 o,
                 "    if (rt_rc_count(o) != 1) rt_trap(\"object resurrected in its destructor: \
@@ -309,35 +327,40 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
     }
 
     // A copy function per concrete type, for a `const` binding that has to
-    // snapshot a shared value (runtime/rt.c, rt_snapshot). Every type gets
-    // one, reference fields or not: the runtime does not know a user type's
-    // size, so even a struct of ints is copied here. The body is a struct
-    // assignment -- the scalars -- then a fresh count, registration with the
-    // runtime BEFORE any child is copied (so a cycle closes onto this copy),
-    // and each reference replaced by its child's copy.
+    // snapshot a shared value and for `clone` in a program with arenas
+    // (runtime/rt.c, "copying"). Every type gets one, reference fields or
+    // not: the runtime does not know a user type's size, so even a struct of
+    // ints is copied here. It has two steps (runtime/rt.h, CopyFn): a struct
+    // assignment -- the scalars -- and, when it is given the copy, each
+    // reference replaced by its child's copy.
     for (i, t) in m.types.iter().enumerate() {
         if t.has_no_object() {
             continue;
         }
-        writeln!(o, "static Obj *copy_T{i}(Obj *o, void *ctx) {{").unwrap();
+        writeln!(o, "static Obj *copy_T{i}(Obj *o, void *ctx, Obj *to) {{").unwrap();
         writeln!(o, "    T{i} *p = (T{i} *)o;").unwrap();
+        writeln!(o, "    T{i} *n = (T{i} *)to;").unwrap();
+        writeln!(o, "    if (n == NULL) {{").unwrap();
         writeln!(
             o,
-            "    T{i} *n = (T{i} *)rt_alloc(sizeof(T{i}), RT_HW_COPY_TI(o, ti_T{i}));"
+            "        n = (T{i} *)rt_copy_alloc(ctx, o, sizeof(T{i}), RT_HW_COPY_TI(o, ti_T{i}));"
         )
         .unwrap();
-        writeln!(o, "    Obj hdr = n->hdr;").unwrap();
-        writeln!(o, "    hdr.tag = p->hdr.tag;").unwrap();
-        writeln!(o, "    *n = *p;").unwrap();
-        writeln!(o, "    n->hdr = hdr;").unwrap();
-        writeln!(o, "    rt_copy_register(ctx, o, (Obj *)n);").unwrap();
+        writeln!(o, "        Obj hdr = n->hdr;").unwrap();
+        writeln!(o, "        hdr.tag = p->hdr.tag;").unwrap();
+        writeln!(o, "        *n = *p;").unwrap();
+        writeln!(o, "        n->hdr = hdr;").unwrap();
+        writeln!(o, "        return &n->hdr;").unwrap();
+        writeln!(o, "    }}").unwrap();
         if t.is_enum {
             emit_enum_slot_switch(o, t, |p, n, ty| {
+                let me = IrTy::Ref(Rt::User(i as u32));
                 format!(
-                    "if ({} != NULL) {} = rt_copy_child(ctx, {});",
+                    "if ({} != NULL) {{ {} = rt_copy_child(ctx, {}); {}; }}",
                     object(p, ty),
                     object(n, ty),
-                    typed(types, p, ty)
+                    typed(types, p, ty),
+                    arena_hold(types, "to", me, n, ty)
                 )
             });
         }
@@ -352,6 +375,9 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
                     typed(types, &format!("p->f_{f}"), *fty)
                 )
                 .unwrap();
+                let me = IrTy::Ref(Rt::User(i as u32));
+                let hold = arena_hold(types, "to", me, &format!("n->f_{f}"), *fty);
+                writeln!(o, "    {hold};").unwrap();
             }
         }
         // Heap watch: the copy holds references no store put there.
@@ -413,10 +439,15 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
         } else {
             format!("hwf_T{i}")
         };
+        let destroy = match &t.destructor {
+            Some(_) => format!("destroy_T{i}"),
+            None => "NULL".to_string(),
+        };
         let tail = format!(
-            "{}, {fields}, {nfields}, {}",
+            "{}, {fields}, {nfields}, {}, {}, {destroy}",
             heapwatch::name_literal(t),
-            t.ordered
+            t.ordered,
+            t.group
         );
         let body = format!("{drop}, {walk}, copy_T{i}, {resource}, {reserved}");
         writeln!(

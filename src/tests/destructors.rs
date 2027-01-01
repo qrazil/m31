@@ -13,12 +13,12 @@ fn a_destructor_alone_earns_a_drop_function_but_no_walk() {
         "c",
     )
     .expect("compiles");
-    // Which T<i> is G: the drop function that calls G's destructor.
+    // Which T<i> is G: the function that calls G's destructor.
     let i = c
-        .split("static void drop_T")
+        .split("static void destroy_T")
         .find(|b| b.contains("G___drop(o)"))
         .and_then(|b| b.split('(').next())
-        .unwrap_or_else(|| panic!("no drop function calls G.drop:\n{c}"));
+        .unwrap_or_else(|| panic!("nothing calls G.drop:\n{c}"));
     let ti = c
         .lines()
         .find(|l| l.contains(&format!("TypeInfo ti_T{i} ")) && l.contains("= {"))
@@ -26,12 +26,13 @@ fn a_destructor_alone_earns_a_drop_function_but_no_walk() {
     assert!(
         ti.ends_with(&format!(
             "{{ drop_T{i}, NULL, copy_T{i}, \"G\", NULL, NULL, NULL, \
-             &ti_T{i}, 0, 0, \"G\", NULL, 0, true }};"
+             &ti_T{i}, 0, 0, \"G\", NULL, 0, true, 0, destroy_T{i} }};"
         )),
         "drop set, walk NULL, copy for a const snapshot, the name the runtime \
          reports when a const meets a value owning a resource, no `cmp`, \
          `hash` or `eq`, then heap watch's part: itself as canon, no site, \
-         the name and no reference fields: {ti}"
+         the name and no reference fields; ordered, in no loop, and the \
+         destructor alone for an arena: {ti}"
     );
     assert!(
         c.contains("rt_rc_set_count(o, 1);"),
@@ -48,9 +49,9 @@ fn a_destructor_runs_before_the_fields_are_released() {
     .expect("compiles");
     let body = c
         .split("static void drop_T")
-        .find(|b| b.contains("N___drop(o)"))
+        .find(|b| b.contains("    destroy_T"))
         .unwrap_or_else(|| panic!("no drop function calls N.drop:\n{c}"));
-    let call = body.find("N___drop(o)").unwrap();
+    let call = body.find("    destroy_T").unwrap();
     let release = body
         .find("rc_dec(p->f_s, &rt_str_type)")
         .expect("the field is released");

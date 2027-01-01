@@ -1,11 +1,11 @@
 //! Instructions: one IR instruction to C, and the jumps between blocks.
 
 use super::types::{
-    boxed_tag, elem_info, emit_enum_slot_switch_on, from_slot, method_table, object, release,
-    retain, to_slot, type_info, typed, value_tag,
+    arena_hold, boxed_tag, elem_info, emit_enum_slot_switch_on, from_slot, method_table, object,
+    release, retain, to_slot, type_info, typed, value_tag,
 };
 use super::*;
-use crate::middle::ir::{BitCount, Rt};
+use crate::middle::ir::{arena_call, BitCount, Rt};
 
 pub(super) fn emit_inst(
     o: &mut String,
@@ -143,6 +143,32 @@ pub(super) fn emit_inst(
                     writeln!(o, "    rt_hw_store_elem({seq}, {index}, {val});").unwrap();
                 }
             }
+            match func.as_str() {
+                // Told what both objects are, like the functions below.
+                "rt_arena_hold" => {
+                    let (h, c) = (args[0], args[1]);
+                    let hold = arena_hold(
+                        types,
+                        &h.to_string(),
+                        f.ty_of(h),
+                        &c.to_string(),
+                        f.ty_of(c),
+                    );
+                    writeln!(o, "    {hold};").unwrap();
+                    return;
+                }
+                "rt_arena_unhold" => {
+                    let old = object(&args[1].to_string(), f.ty_of(args[1]));
+                    writeln!(o, "    rt_arena_unhold({}, {old});", args[0]).unwrap();
+                    return;
+                }
+                _ => {}
+            }
+            let in_arena = arena_call(func).map(|base| (base.to_string(), args[0]));
+            let (func, args) = match &in_arena {
+                Some((base, _)) => (base, &args[1..]),
+                None => (func, &args[..]),
+            };
             if is_ffi {
                 writeln!(o, "    rt_enter_blocking();").unwrap();
             }
@@ -153,6 +179,11 @@ pub(super) fn emit_inst(
             } else {
                 c_name(func)
             };
+            let callee = match (&in_arena, callee.strip_suffix('2')) {
+                (Some(_), Some(one)) => format!("{one}_in2"),
+                (Some(_), None) => format!("{callee}_in"),
+                (None, _) => callee,
+            };
             // The channel runtime is typed in terms of Chan *, and a slot is
             // 64 bits: the compiler knows the element type statically, so a
             // reference rides as its pointer with no tagging.
@@ -162,7 +193,7 @@ pub(super) fn emit_inst(
                 .map(|(i, v)| match (func.as_str(), i) {
                     // These are told what the object is: its header does
                     // not say (runtime/rt.h, struct Obj).
-                    ("rt_check_unique" | "rt_freeze_enter" | "rt_snapshot", 0) => {
+                    ("rt_check_unique" | "rt_freeze_enter" | "rt_snapshot" | "rt_clone", 0) => {
                         typed(types, &v.to_string(), f.ty_of(*v))
                     }
                     (
@@ -212,7 +243,15 @@ pub(super) fn emit_inst(
                         a.push(type_info(types, kv[0].1));
                         a.push(type_info(types, kv[1].1));
                     }
+                    ("rt_arena_new", t) => {
+                        a.push(group(types, t).to_string());
+                        a.push(type_info(types, t));
+                    }
                     _ => {}
+                }
+                if let Some((_, arena)) = &in_arena {
+                    let group = group(types, f.ty_of(*d));
+                    a.insert(0, format!("(RtPlace){{ {arena}, {group} }}"));
                 }
             }
             match dst {
@@ -257,7 +296,7 @@ pub(super) fn emit_inst(
                 writeln!(o, "    rt_exit_blocking();").unwrap();
             }
         }
-        Inst::Alloc { dst, tid } => {
+        Inst::Alloc { dst, tid, arena } => {
             // A field-less type is built once, statically, and every
             // construction hands back that one immortal object -- no malloc,
             // no refcount traffic, nothing to free. The lowering does not
@@ -268,7 +307,8 @@ pub(super) fn emit_inst(
                 writeln!(o, "    {dst} = &imm_T{tid}.hdr;").unwrap();
             } else {
                 let ti = hw.sites.ti(*tid, hw.loc);
-                writeln!(o, "    {dst} = rt_alloc(sizeof(T{tid}), {ti});").unwrap();
+                let alloc = alloc(types, *tid, &ti, arena);
+                writeln!(o, "    {dst} = {alloc};").unwrap();
             }
         }
         Inst::EnumPack {
@@ -276,6 +316,7 @@ pub(super) fn emit_inst(
             tid,
             tag,
             args,
+            arena,
         } => {
             // A value enum is built in place: no allocation, no refcount, no
             // slot packing -- each payload goes into its own typed member of
@@ -317,7 +358,8 @@ pub(super) fn emit_inst(
                 return;
             }
             let ti = hw.sites.ti(*tid, hw.loc);
-            writeln!(o, "    {dst} = rt_alloc(sizeof(T{tid}), {ti});").unwrap();
+            let alloc = alloc(types, *tid, &ti, arena);
+            writeln!(o, "    {dst} = {alloc};").unwrap();
             let t = &types[*tid as usize];
             writeln!(
                 o,
@@ -520,6 +562,22 @@ pub(super) fn emit_inst(
         Inst::Site { .. } => {}
     }
     let _ = f;
+}
+
+/// A new object of user type `tid`, in `arena` or on the heap.
+fn alloc(types: &[TypeDef], tid: u32, ti: &str, arena: &Option<Value>) -> String {
+    match arena {
+        Some(a) => {
+            let group = types[tid as usize].group;
+            format!("rt_arena_alloc({a}, sizeof(T{tid}), {ti}, {group})")
+        }
+        None => format!("rt_alloc(sizeof(T{tid}), {ti})"),
+    }
+}
+
+/// The loop group of what a value of type `t` refers to.
+fn group(types: &[TypeDef], t: IrTy) -> u32 {
+    t.type_id().map_or(0, |i| types[i as usize].group)
 }
 
 /// The runtime function behind the IR's name for an operation. The IR says

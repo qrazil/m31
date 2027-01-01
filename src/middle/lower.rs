@@ -685,6 +685,7 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
             Some("List") => Rt::List(id),
             Some("Map") => Rt::Map(id),
             Some("Chan") => Rt::Chan(id),
+            None if t.name == ir::ARENA => Rt::Arena(id),
             _ => Rt::User(id),
         })
     };
@@ -1161,6 +1162,7 @@ impl Lowerer {
             self.type_pub.push(t.is_pub);
             self.type_const.push(t.is_const);
             self.typedefs.push(TypeDef {
+                group: 0,
                 ordered: false,
                 name: t.name.clone(),
                 fields,
@@ -1554,6 +1556,7 @@ impl Lowerer {
         }
 
         Ok(ir::Module {
+            arena_types: Vec::new(),
             funcs,
             strings: self.strings,
             statics: self.static_objs,

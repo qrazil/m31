@@ -908,7 +908,11 @@ impl Lowerer {
             // retained once more.
             let n = self.typedefs[tid as usize].fields.len();
             let d = self.new_val(IrTy::Ref(Rt::User(tid)));
-            self.push(Inst::Alloc { dst: d, tid });
+            self.push(Inst::Alloc {
+                dst: d,
+                tid,
+                arena: None,
+            });
             for i in 0..n {
                 let (_, fty) = self.typedefs[tid as usize].fields[i].clone();
                 let cur = self.new_val(fty);

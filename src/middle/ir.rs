@@ -46,11 +46,26 @@ pub enum Rt {
     List(u32),
     Map(u32),
     Chan(u32),
+    /// The handle of an arena (runtime/arena.c).
+    Arena(u32),
     /// A struct, a boxed enum, or a synthesised callback type.
     User(u32),
 }
 
 impl IrTy {
+    /// The index in `Module::types` of what a value of this type is or
+    /// refers to.
+    pub fn type_id(self) -> Option<u32> {
+        match self {
+            IrTy::Ref(
+                Rt::Array(i) | Rt::List(i) | Rt::Map(i) | Rt::Chan(i) | Rt::Arena(i) | Rt::User(i),
+            )
+            | IrTy::Iface(i)
+            | IrTy::Val(i) => Some(i),
+            _ => None,
+        }
+    }
+
     pub fn c_name(self) -> String {
         match self {
             IrTy::I64 => "int64_t".to_string(),
@@ -329,9 +344,21 @@ pub struct TypeDef {
     /// Whether releasing a value of this type may run a destructor, its own
     /// or that of anything it holds (src/middle/ordered.rs).
     pub ordered: bool,
+    /// The loop group: types with the same number lead back to each other
+    /// (src/middle/type_loops.rs). 0 for a type that is in none, and for
+    /// every type of a program without arenas.
+    pub group: u32,
 }
 
+/// The name of the built-in arena type.
+pub const ARENA: &str = "Arena";
+
 impl TypeDef {
+    /// Whether this is the built-in `Arena`.
+    pub fn is_arena(&self) -> bool {
+        self.is_chan && self.name == ARENA
+    }
+
     /// Whether the emitter produces no object for this type at all: no C
     /// struct with a header, no TypeInfo, no drop, walk or copy function.
     ///
@@ -580,8 +607,13 @@ pub enum Inst {
         ret: Option<IrTy>,
     },
     /// `v = alloc <type>`; refcount 1, fields uninitialised. The lowering
-    /// always follows this with a store to every field.
-    Alloc { dst: Value, tid: u32 },
+    /// always follows this with a store to every field. In `arena`, a
+    /// handle, or on the heap.
+    Alloc {
+        dst: Value,
+        tid: u32,
+        arena: Option<Value>,
+    },
     /// `v = enum <type>.<tag>(args)` -- allocate, write the tag, write the
     /// payload. One instruction rather than three because a half-built enum
     /// has a tag that does not describe its slots, and nothing should be able
@@ -591,6 +623,7 @@ pub enum Inst {
         tid: u32,
         tag: u32,
         args: Vec<Value>,
+        arena: Option<Value>,
     },
     /// `ok, v = parse f(src)` -- a runtime call that reports success
     /// separately from the value it produces, writing the value through an
@@ -688,6 +721,8 @@ pub enum Inst {
 /// older line.
 pub fn rt_call_allocates(func: &str) -> bool {
     const NEVER: &[&str] = &[
+        "rt_arena_hold",
+        "rt_arena_unhold",
         "rt_print",
         "rt_print_bool",
         "rt_print_str",
@@ -932,6 +967,10 @@ pub struct Module {
     pub statics: Vec<StaticObj>,
     /// User-defined types; `Alloc.tid` and the field instructions index this.
     pub types: Vec<TypeDef>,
+    /// The type of everything that is built in an arena somewhere. Once the
+    /// loop groups are known, with one type of a group come all others: a
+    /// clone takes them along.
+    pub arena_types: Vec<IrTy>,
     /// Interface method names, one per dispatch slot. Assigned once for the
     /// whole program, so a vtable index is a constant at every call site.
     /// One dispatch slot per distinct interface method NAME AND SHAPE.
@@ -1247,6 +1286,38 @@ impl Module {
     }
 }
 
+/// The runtime functions that build in an arena: `rt_list_new_in` is
+/// `rt_list_new` with the arena's handle as an argument in front of the
+/// others. The name without the `_in`, if `func` is one of them.
+pub fn arena_call(func: &str) -> Option<&str> {
+    let base = func.strip_suffix("_in")?;
+    matches!(
+        base,
+        "rt_array_blank"
+            | "rt_array_new"
+            | "rt_bytes_fill"
+            | "rt_bytes_new"
+            | "rt_clone"
+            | "rt_list_new"
+            | "rt_list_repeat"
+            | "rt_map_new"
+            | "rt_snapshot"
+            | "rt_str_split"
+            | "rt_str_substr"
+            | "rt_str_trim"
+    )
+    .then_some(base)
+}
+
+/// The runtime function and the arguments of a call, without the arena it
+/// may build in.
+pub fn without_arena<'a>(func: &'a str, args: &'a [Value]) -> (&'a str, &'a [Value]) {
+    match arena_call(func) {
+        Some(base) => (base, &args[1..]),
+        None => (func, args),
+    }
+}
+
 // ---- textual form, for -emit-ir and for debugging -----------------------
 
 impl fmt::Display for Module {
@@ -1350,6 +1421,13 @@ fn args(vs: &[Value]) -> String {
         .join(", ")
 }
 
+fn in_arena(arena: &Option<Value>) -> String {
+    match arena {
+        Some(a) => format!(" in {a}"),
+        None => String::new(),
+    }
+}
+
 fn show_inst(i: &Inst) -> String {
     match i {
         Inst::IConst { dst, val } => format!("{dst} = iconst {val}"),
@@ -1384,9 +1462,11 @@ fn show_inst(i: &Inst) -> String {
             tid,
             tag,
             args,
+            arena,
         } => {
             let a: Vec<String> = args.iter().map(|v| v.to_string()).collect();
-            format!("{dst} = enum T{tid}.{tag}({})", a.join(", "))
+            let at = in_arena(arena);
+            format!("{dst} = enum T{tid}.{tag}({}){at}", a.join(", "))
         }
         Inst::ParseInto { ok, dst, func, src } => {
             format!("{ok}, {dst} = parse {func}({src})")
@@ -1408,7 +1488,9 @@ fn show_inst(i: &Inst) -> String {
             Some(d) => format!("{d} = call {func}({})", args(a)),
             None => format!("call {func}({})", args(a)),
         },
-        Inst::Alloc { dst, tid } => format!("{dst} = alloc type{tid}"),
+        Inst::Alloc { dst, tid, arena } => {
+            format!("{dst} = alloc type{tid}{}", in_arena(arena))
+        }
         Inst::LoadField { dst, obj, tid, idx } => {
             format!("{dst} = load {obj}.type{tid}[{idx}]")
         }

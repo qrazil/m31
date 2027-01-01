@@ -154,7 +154,7 @@ pub(super) fn finish(log: &LoopLog, m: &Module) -> Graph {
     let mut held = vec![false; g.nodes.len()];
     for (fi, f) in m.funcs.iter().enumerate() {
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            if let Inst::Alloc { dst, tid } = inst {
+            if let Inst::Alloc { dst, tid, .. } = inst {
                 let tid = *tid as usize;
                 if g.nodes[tid].kind == Kind::Lambda {
                     held[tid] |= keeps.stored_anywhere(fi, *dst);

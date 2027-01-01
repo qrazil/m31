@@ -457,7 +457,11 @@ impl Lowerer {
         }
 
         let obj = self.new_val(IrTy::Ref(Rt::User(tid)));
-        self.push(Inst::Alloc { dst: obj, tid });
+        self.push(Inst::Alloc {
+            dst: obj,
+            tid,
+            arena: None,
+        });
         self.loop_built(tid, span);
         for (i, g) in given.into_iter().enumerate() {
             let v = g.unwrap();

@@ -48,7 +48,10 @@
  *   bits  0..31  count   references; bit 31 is the overflow bit
  *   bits 32..39  flags   RC_F_*, below
  *   bits 40..47  tag     an enum's variant; 0 for everything else
- *   bits 48..63  spare   0 today; an arena object's distance to its chunk
+ *   bits 48..63  spare   an arena object's distance to its chunk (RtArena,
+ *                        below), in units of 8 bytes, which is never 0; on
+ *                        the heap 1 for an object that an arena may hold,
+ *                        directly or through others, and 0 otherwise
  *
  * The parts are separate fields rather than shifts of one 64-bit word. Each
  * is read and written at its own width, so no load is ever wider than the
@@ -69,8 +72,14 @@
  * release. A channel's count is a separate atomic field (rt.c, rt_chan_new).
  * Always set together with RC_F_FROZEN: a module constant may not change. */
 #define RC_F_IMMORTAL 0x01u
-/* Reserved: the object is in an arena, which holds the count. */
+/* The object is in an arena, which holds one count for everything in it
+ * (RtArena, below). Its own `rc` field is no count: bit 31 is always set, so
+ * that it never reads as 1, bit 30 is RC_ARENA_NOTED and the rest is the
+ * object's loop group. */
 #define RC_F_ARENA 0x02u
+#define RC_ARENA_MARK (UINT32_C(1) << 31)
+#define RC_ARENA_NOTED (UINT32_C(1) << 30)
+#define RC_ARENA_GROUP (RC_ARENA_NOTED - 1)
 /* Reserved: the object is in a stack frame or a flat list: not counted. */
 #define RC_F_STACK 0x04u
 #define RC_F_UNCOUNTED (RC_F_IMMORTAL | RC_F_ARENA | RC_F_STACK)
@@ -222,13 +231,14 @@ typedef struct {
 } RtTyped;
 
 /* Per-type metadata, emitted once per concrete type. */
-/* Deep-copy one object for a `const` snapshot (rt_snapshot): allocate the
- * copy, register it with rt_copy_register BEFORE copying any child -- which
- * is what lets a cycle close back onto the copy instead of recursing
- * forever -- then fill each reference field with rt_copy_child. Emitted
- * code generates one per user type; the runtime copies its own collections
- * itself, so theirs is NULL. `ctx` is the runtime's, opaque here. */
-typedef Obj *(*CopyFn)(Obj *o, void *ctx);
+/* Copy one object for a `const` snapshot or a `clone` (rt.c, "copying"), in
+ * two steps. With `n` NULL: allocate the copy with rt_copy_alloc, give it
+ * the scalars, and return it. With `n` that copy: fill each reference field
+ * with rt_copy_child. The runtime does the second step for every object of a
+ * graph from one loop, so neither a loop in the graph nor its depth matters.
+ * Emitted code generates one per user type; the runtime copies its own
+ * collections itself, so theirs is NULL. `ctx` is the runtime's. */
+typedef Obj *(*CopyFn)(Obj *o, void *ctx, Obj *n);
 
 /* The three methods the RUNTIME itself calls on a user type, found by
  * reserved name the way `drop` above already is.
@@ -303,6 +313,13 @@ struct TypeInfo {
      * something it holds: it goes through the queue, which keeps the order
      * (rt.c, "releasing a graph"; src/middle/ordered.rs). */
     bool         ordered;
+    /* The loop group of a user type (src/middle/type_loops.rs): types with
+     * the same number lead back to each other. 0 for a type that does not
+     * lead back to itself, and for all of the runtime's own types. */
+    uint32_t     group;
+    /* The destructor alone, without releasing what the object holds: an
+     * arena runs all of its destructors before it releases anything. */
+    DropFn       destroy;
 };
 
 /* Every heap object starts with this: the header word described at
@@ -449,16 +466,180 @@ void rt_count_rc(bool dec);
 /* A count reached the overflow bit. */
 __attribute__((cold)) _Noreturn void rt_count_overflow(void);
 
+/* --- arenas -------------------------------------------------------------
+ *
+ * runtime/arena.c, docs/reference.md §7.6. An arena is a list of chunks. An
+ * object in it has the ordinary header with RC_F_ARENA set, and `spare` says
+ * how far back its chunk begins, so the arena of an object is two loads away
+ * and needs no alignment.
+ *
+ * The arena has ONE count: the references from outside to anything in it. A
+ * reference a local, a heap object or another arena holds is counted like
+ * any other, through rc_inc and rc_dec, which find the arena. A link between
+ * two objects of the same arena is not counted: whoever stores a reference
+ * into an object calls rt_arena_hold after it, which takes the count back,
+ * and rt_arena_unhold before such a reference leaves the slot again.
+ *
+ * The program's `Arena` is an object of its own arena, the first one, so a
+ * handle is counted like a reference to any other object in it. */
+typedef struct RtChunk RtChunk;
+typedef struct RtArena RtArena;
+
+struct RtChunk {
+    RtArena *arena;
+    RtChunk *next;
+    size_t   size;     /* of the whole chunk */
+};
+
+struct RtArena {
+    uint64_t count;    /* references from outside */
+    char    *at;       /* the free part of `chunks`, the newest chunk */
+    char    *end;
+    RtChunk *chunks;
+    Obj     *handle;
+    const TypeInfo *ty; /* of the handle: rt_arena_type or rt_arena_ord_type */
+    /* The release list: every object that has a destructor or has ever held
+     * a reference that points out of the arena, once, oldest first. */
+    RtTyped *notes;
+    size_t   nnotes, notes_cap;
+    /* The strings that pieces in this arena point into, each held once: a
+     * table with open addressing, and the last one that was asked for. */
+    Obj    **texts;
+    size_t   ntexts, texts_cap;
+    Obj     *last_text;
+    size_t   bytes;    /* of all chunks */
+    size_t   outgrown; /* of buffers that a larger one has replaced */
+    bool     ending;
+    /* An arena leads only to arenas of a lower rank (arena.c, "pointing out"). */
+    int64_t  rank;
+#if RT_HEAPWATCH
+    /* What the ledger was last told (heapwatch.c, "arenas"). */
+    int64_t  seen_bytes, seen_outgrown, seen_reachable;
+    int64_t  measure_at;
+#endif
+};
+
+/* Where a new object goes. `arena` is the handle, or NULL for the heap, and
+ * `group` the object's loop group (TypeInfo.group; the compiler knows it for
+ * a collection too). */
+typedef struct {
+    Obj     *arena;
+    uint32_t group;
+} RtPlace;
+#define RT_HEAP ((RtPlace){ NULL, 0 })
+
+extern const TypeInfo rt_arena_type, rt_arena_ord_type;
+extern const RtVt rt_arena_vt, rt_arena_ord_vt;
+
+/* Through a number: where `o` turns out to be one static object, which the
+ * caller's test of the flag has ruled out, a C compiler warns about a pointer
+ * to before it. */
+static inline RtArena *rt_arena_of(const Obj *o) {
+    return ((const RtChunk *)((uintptr_t)o - (uintptr_t)o->spare * 8))->arena;
+}
+
+Obj *rt_arena_new(uint32_t group, const TypeInfo *ty);
+Obj *rt_arena_alloc_slow(RtArena *a, size_t size, const TypeInfo *ty, uint32_t group);
+/* The count has reached zero. */
+void rt_arena_last(RtArena *a);
+/* `h`, in an arena or held by one, now holds `c`, which is not in the same
+ * arena. */
+void rt_arena_points_out(Obj *h, const TypeInfo *hty, Obj *c, const TypeInfo *cty);
+/* Note an object with a destructor (`notes`, above). */
+void rt_arena_note(RtArena *a, Obj *o, const TypeInfo *ty);
+
+/* `size` bytes of object in the arena of `arena`, its handle; the caller has
+ * a reference to it, and fills in the rest. */
+static inline Obj *rt_arena_alloc(Obj *arena, size_t size, const TypeInfo *ty, uint32_t group) {
+    RtArena *a = rt_arena_of(arena);
+    size = (size + 7) & ~(size_t)7;
+    if (RT_HEAPWATCH || __builtin_expect((size_t)(a->end - a->at) < size, 0)) {
+        return rt_arena_alloc_slow(a, size, ty, group);
+    }
+    Obj *o = (Obj *)(void *)a->at;
+    a->at += size;
+    *o = (Obj){ .rc = RC_ARENA_MARK | group, .flags = RC_F_ARENA,
+                .spare = (uint16_t)((size_t)((char *)o - (char *)a->chunks) / 8) };
+    a->count++;
+    if (ty->destroy != NULL) rt_arena_note(a, o, ty);
+    return o;
+}
+
+/* A program without an arena says so before it includes this header
+ * (src/back/emit_c/mod.rs), and has none of it in its own code. */
+#ifdef RT_NO_ARENA
+#define RT_ARENA_RETAIN(o) ((void)0)
+#define RT_ARENA_RELEASE(o) ((void)0)
+#define rt_arena_hold(h, hty, c, cty) ((void)(h), (void)(hty), (void)(c), (void)(cty))
+#define rt_arena_unhold(h, c) ((void)(h), (void)(c))
+#else
+/* A heap watch build also counts the references from outside to each object,
+ * in the word in front of it (arena.c, RtArenaWord). */
+#if RT_HEAPWATCH
+#define RT_ARENA_OUTSIDE(o, n) ((void)(((uint32_t *)(void *)(o))[-2] += (uint32_t)(n)))
+#else
+#define RT_ARENA_OUTSIDE(o, n) ((void)0)
+#endif
+#define RT_ARENA_RETAIN(o)                                             \
+    do {                                                               \
+        if (((o)->flags & RC_F_ARENA) != 0) {                          \
+            rt_arena_of(o)->count++;                                   \
+            RT_ARENA_OUTSIDE(o, 1);                                    \
+        }                                                              \
+    } while (0)
+#define RT_ARENA_RELEASE(o)                                            \
+    do {                                                               \
+        if (((o)->flags & RC_F_ARENA) != 0) {                          \
+            RtArena *arena_ = rt_arena_of(o);                          \
+            RT_ARENA_OUTSIDE(o, -1);                                   \
+            if (--arena_->count == 0) rt_arena_last(arena_);           \
+        }                                                              \
+    } while (0)
+
+/* A counted reference to `c` has just gone into a slot of `h`. Inside one
+ * arena the count is taken back. Nothing to do for an `h` on the heap that
+ * no arena holds. */
+static inline void rt_arena_hold(Obj *h, const TypeInfo *hty, Obj *c, const TypeInfo *cty) {
+    if (h->spare == 0 || c == NULL) return;
+    if ((h->flags & c->flags & RC_F_ARENA) != 0) {
+        RtArena *a = rt_arena_of(h);
+        if (a == rt_arena_of(c)) {
+            a->count--;
+            RT_ARENA_OUTSIDE(c, -1);
+            return;
+        }
+    }
+    rt_arena_points_out(h, hty, c, cty);
+}
+
+/* A reference to `c` is about to leave a slot of `h`, and whoever gets it
+ * will release it: inside one arena it has to be counted for that. */
+static inline void rt_arena_unhold(Obj *h, Obj *c) {
+    if ((h->flags & RC_F_ARENA) == 0 || c == NULL || (c->flags & RC_F_ARENA) == 0) return;
+    RtArena *a = rt_arena_of(h);
+    if (a == rt_arena_of(c)) {
+        a->count++;
+        RT_ARENA_OUTSIDE(c, 1);
+    }
+}
+#endif
+
 static inline void rc_inc(Obj *o) {
     RT_COUNT_RC(false);
-    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) return;
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
+        RT_ARENA_RETAIN(o);
+        return;
+    }
     if (__builtin_expect((++o->rc & RC_OVERFLOW) != 0, 0)) rt_count_overflow();
 }
 
 static inline void rc_dec(Obj *o, const TypeInfo *ty) {
     RT_COUNT_RC(true);
     RT_CHECK_TY(o, ty);
-    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) return;
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
+        RT_ARENA_RELEASE(o);
+        return;
+    }
 #ifdef RC_DEBUG
     if (o->rc > 1) {
         o->rc--;
@@ -505,7 +686,10 @@ static inline void rc_dec_to(Obj *o, const TypeInfo *ty, void (*release)(Obj *))
     RT_COUNT_RC(true);
     RT_CHECK_TY(o, ty);
     (void)ty;
-    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) return;
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
+        RT_ARENA_RELEASE(o);
+        return;
+    }
 #ifdef RC_DEBUG
     if (o->rc == 0) rc_dec_last(o, ty); /* says what is wrong */
 #endif
@@ -563,10 +747,21 @@ void rt_drop_leave(RcDrain *save);
  * cannot change. A part a `const` block froze (RC_F_HELD) is copied like a
  * mutable one, because it thaws when the block ends. */
 Obj *rt_snapshot(Obj *o, const TypeInfo *ty);
+/* The same for a new object of a `const type` made in an arena: the frozen
+ * copy of everything in it that can change is in that arena too. */
+Obj *rt_snapshot_in(RtPlace at, Obj *o, const TypeInfo *ty);
+
+/* `clone(x)` of a struct or an enum in a program with arenas: a second
+ * object that holds the same references, except that what leads back to its
+ * type (TypeInfo.group) is copied with it. Such a copy is in an arena of its
+ * own, or in the given one; any other is on the heap, or in the given one.
+ * rt_clone_in also takes every other type that has a `clone`. */
+Obj *rt_clone(Obj *o, const TypeInfo *ty);
+Obj *rt_clone_in(RtPlace at, Obj *o, const TypeInfo *ty);
 
 /* For emitted CopyFns only -- see CopyFn above. rt_copy_child returns a +1
  * on the child's copy (or on the child itself, where it is shared). */
-void rt_copy_register(void *ctx, Obj *old, Obj *copy);
+Obj *rt_copy_alloc(void *ctx, Obj *o, size_t size, const TypeInfo *ty);
 Obj *rt_copy_child(void *ctx, Obj *child, const TypeInfo *ty);
 
 /* Cold as well as _Noreturn: without it gcc counted the call against the
@@ -1038,6 +1233,19 @@ extern const RtVt rt_arr_ord_vt, rt_lst_ord_vt, rt_map_ord_vt;
  * element. */
 Obj *rt_array_new(int64_t len, int64_t fill, const TypeInfo *elem);
 Obj *rt_list_new(const TypeInfo *elem);
+/* What `a.make(..)` calls: the same, in an arena. */
+Obj *rt_array_new_in(RtPlace at, int64_t len, int64_t fill, const TypeInfo *elem);
+Obj *rt_array_new_in2(RtPlace at, int64_t len, RtIface fill, const TypeInfo *elem);
+Obj *rt_array_blank_in(RtPlace at, int64_t len, const TypeInfo *elem);
+Obj *rt_list_new_in(RtPlace at, const TypeInfo *elem);
+Obj *rt_list_repeat_in(RtPlace at, int64_t n, int64_t fill, const TypeInfo *elem);
+Obj *rt_list_repeat_in2(RtPlace at, int64_t n, RtIface fill, const TypeInfo *elem);
+Obj *rt_map_new_in(RtPlace at, int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
+Obj *rt_bytes_new_in(RtPlace at, int64_t cap);
+Obj *rt_bytes_fill_in(RtPlace at, int64_t n, int64_t v);
+Obj *rt_str_substr_in(RtPlace at, Obj *o, int64_t from, int64_t to);
+Obj *rt_str_trim_in(RtPlace at, Obj *o);
+Obj *rt_str_split_in(RtPlace at, Obj *o, Obj *sep);
 Obj *rt_list_repeat(int64_t n, int64_t fill, const TypeInfo *elem);
 Obj *rt_array_blank(int64_t len, const TypeInfo *elem);
 void rt_array_put(Obj *o, int64_t i, int64_t v);

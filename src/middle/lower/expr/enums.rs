@@ -113,6 +113,7 @@ impl Lowerer {
         }
         let d = self.enum_val(tid);
         self.push(Inst::EnumPack {
+            arena: None,
             dst: d,
             tid,
             tag: tag as u32,
