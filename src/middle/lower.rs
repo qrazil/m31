@@ -98,6 +98,16 @@ struct Sig {
     native: Option<Box<crate::front::ast::NativeDecl>>,
 }
 
+/// An object that an active `const` block froze.
+#[derive(Clone, Copy)]
+struct Frozen {
+    obj: Value,
+    /// What `rt_freeze_enter` gave back.
+    took: Value,
+    /// The number of the block's own scope, in `owned`.
+    scope: usize,
+}
+
 /// One entry per enclosing `while`, so `break` and `continue` know where to
 /// jump and which values to carry.
 struct LoopCtx {
@@ -109,10 +119,6 @@ struct LoopCtx {
     /// Scope depth at the top of the loop body. `break`/`continue` must
     /// release every scope inside this one before jumping.
     depth: usize,
-    /// `freezes.len()` at the top of the loop body. `break`/`continue` must
-    /// restore any `const` block frozen since -- but not one that encloses
-    /// the whole loop -- for the same reason `depth` exists, one space over.
-    freeze_depth: usize,
     /// Whether any `break` leaves this loop. A `while (true)` that nothing
     /// breaks out of never finishes, so what follows it is unreachable.
     broke: bool,
@@ -254,8 +260,8 @@ pub struct Lowerer {
     /// pushed it -- the same discipline `scopes` and `owned` already keep.
     /// `return`, `break`, `continue` and `?` leave one or more `const`
     /// blocks without unwinding this call stack, so each of those emits the
-    /// restoring calls itself (`restore_freezes_to`) before jumping.
-    freezes: Vec<(Value, Value)>,
+    /// restoring calls itself (`release_to_depth`) before jumping.
+    freezes: Vec<Frozen>,
     /// The values `rt_snapshot` returned for the `const` locals bound so far
     /// in this function: the object each such name holds is frozen for as
     /// long as the name is in scope, which is what lets a direct field or

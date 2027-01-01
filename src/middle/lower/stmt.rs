@@ -2,7 +2,7 @@
 //! snapshot/restore their branches share.
 
 use super::Val;
-use super::{stmt_span, Binding, LoopCtx, Lowerer, PayloadBind};
+use super::{stmt_span, Binding, Frozen, LoopCtx, Lowerer, PayloadBind};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
 use crate::middle::ir::{ArithOp, BlockId, Cmp, Inst, IrTy, Term, Value};
@@ -227,7 +227,6 @@ impl Lowerer {
                 match (value, self.ret_ty) {
                     (None, Ty::Void) => {
                         self.release_all();
-                        self.restore_freezes_to(0);
                         self.terminate(Term::Ret { val: None });
                     }
                     (None, t) => {
@@ -280,7 +279,6 @@ impl Lowerer {
                         }
                         self.flush_temps();
                         self.release_all();
-                        self.restore_freezes_to(0);
                         self.terminate(Term::Ret {
                             val: Some(val.val()),
                         });
@@ -551,11 +549,9 @@ impl Lowerer {
                 let Some(l) = self.loops.last() else {
                     return Err(Diag::new(*span, "`break` outside a loop"));
                 };
-                let (exit, carried, depth, freeze_depth) =
-                    (l.exit, l.carried.clone(), l.depth, l.freeze_depth);
+                let (exit, carried, depth) = (l.exit, l.carried.clone(), l.depth);
                 self.loops.last_mut().expect("checked above").broke = true;
                 self.release_to_depth(depth);
-                self.restore_freezes_to(freeze_depth);
                 let args: Vec<Value> = carried
                     .iter()
                     .map(|n| self.lookup(n).map(|x| x.1).unwrap())
@@ -570,10 +566,8 @@ impl Lowerer {
                 let Some(l) = self.loops.last() else {
                     return Err(Diag::new(*span, "`continue` outside a loop"));
                 };
-                let (header, carried, depth, freeze_depth) =
-                    (l.header, l.carried.clone(), l.depth, l.freeze_depth);
+                let (header, carried, depth) = (l.header, l.carried.clone(), l.depth);
                 self.release_to_depth(depth);
-                self.restore_freezes_to(freeze_depth);
                 let args: Vec<Value> = carried
                     .iter()
                     .map(|n| self.lookup(n).map(|x| x.1).unwrap())
@@ -777,7 +771,6 @@ impl Lowerer {
             exit: exit_bb,
             carried: carried.iter().map(|(x, _, _)| x.clone()).collect(),
             depth: self.owned.len() - 1,
-            freeze_depth: self.freezes.len(),
             broke: false,
         });
         let lowered = self.lower_block(body);
@@ -997,7 +990,6 @@ impl Lowerer {
             exit: exit_bb,
             carried: carried.iter().map(|(x, _, _)| x.clone()).collect(),
             depth: self.owned.len() - 1,
-            freeze_depth: self.freezes.len(),
             broke: false,
         });
         let lowered = self.lower_block(body);
@@ -1120,7 +1112,6 @@ impl Lowerer {
             // The body scope we just pushed is the boundary: break and
             // continue release everything inside it, and nothing outside.
             depth: self.owned.len() - 1,
-            freeze_depth: self.freezes.len(),
             broke: false,
         });
         let lowered = self.lower_block(body);
@@ -1171,7 +1162,7 @@ impl Lowerer {
     /// Freezes the object each name currently refers to for the region, and
     /// restores whatever it was before on every path out -- normal
     /// fall-through here, and `return`/`break`/`continue`/`?` wherever those
-    /// are lowered (`restore_freezes_to`). A `trap` needs nothing: nothing
+    /// are lowered (`release_to_depth`). A `trap` needs nothing: nothing
     /// runs after it.
     ///
     /// The compile-time half reuses `refuse_const_write` and `Stmt::Assign`'s
@@ -1242,7 +1233,11 @@ impl Lowerer {
                     func: "rt_freeze_enter".to_string(),
                     args: vec![*val],
                 });
-                self.freezes.push((*val, took));
+                self.freezes.push(Frozen {
+                    obj: *val,
+                    took,
+                    scope: self.owned.len(),
+                });
             }
         }
 
@@ -1257,13 +1252,13 @@ impl Lowerer {
         self.owned.pop();
 
         // The normal-exit restore: every other way out already restored
-        // everything from `freeze_start` on, through `restore_freezes_to`,
+        // everything from `freeze_start` on, through `release_to_depth`,
         // before it jumped -- doing it again here would double-clear an
         // unrelated freeze that started at the same depth after the jump,
         // which cannot happen, since nothing lowers after an unreachable
         // block. Skipped when the block itself did not fall through.
         if body_live {
-            self.restore_freezes_to(freeze_start);
+            self.thaw(freeze_start);
         }
         self.freezes.truncate(freeze_start);
 

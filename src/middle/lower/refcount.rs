@@ -418,27 +418,25 @@ impl Lowerer {
         }
     }
 
-    /// Emit rc_dec for every owned local in every enclosing scope, innermost
-    /// first. Used on `return` and on falling off the end of a function.
+    /// Release every owned local in every enclosing scope, innermost first.
+    /// Used on `return` and on falling off the end of a function.
     pub(super) fn release_all(&mut self) {
-        let all: Vec<Vec<String>> = self.owned.clone();
-        for names in all.iter().rev() {
-            for name in names.iter().rev() {
-                if let Some((ty, v)) = self.lookup(name) {
-                    if self.is_ref(ty) {
-                        self.rc_dec(v);
-                    }
-                }
-            }
-        }
+        self.release_to_depth(0);
     }
 
-    /// Release owned locals from the innermost scope down to (but not
-    /// including) `depth`. Used by `break` and `continue`, which leave every
-    /// scope inside the loop body.
+    /// Release owned locals from the innermost scope down to `depth`
+    /// included. Used by `break` and `continue`, which leave every scope
+    /// inside the loop body.
+    ///
+    /// This leaves `const` blocks too, without ever returning from the Rust
+    /// call that is lowering them, so each freeze is undone here: when the
+    /// scope of its block is released and before the next one is, as where
+    /// the block runs to its end. The next one may hold the last reference
+    /// to the frozen object. A `trap` needs none of it: nothing runs after.
     pub(super) fn release_to_depth(&mut self, depth: usize) {
         let all: Vec<Vec<String>> = self.owned.clone();
-        for names in all.iter().skip(depth).rev() {
+        let mut left = None;
+        for (i, names) in all.iter().enumerate().skip(depth).rev() {
             for name in names.iter().rev() {
                 if let Some((ty, v)) = self.lookup(name) {
                     if self.is_ref(ty) {
@@ -446,28 +444,27 @@ impl Lowerer {
                     }
                 }
             }
+            let keep = self.freezes.iter().filter(|z| z.scope < i).count();
+            if self.freezes.len() > keep {
+                let active = self.freezes.clone();
+                self.thaw(keep);
+                self.freezes.truncate(keep);
+                left.get_or_insert(active);
+            }
+        }
+        if let Some(active) = left {
+            self.freezes = active;
         }
     }
 
-    /// Emit `rt_freeze_leave` for every `const` block frozen since `depth`
-    /// (a `freezes.len()` captured at some enclosing point -- 0 for "every
-    /// active `const` block"), innermost first.
-    ///
-    /// Called everywhere `release_all`/`release_to_depth` already is: a
-    /// `const` block's own normal exit restores what IT froze inline, but
-    /// `return`, `break`, `continue` and `?` propagation all leave one or
-    /// more `const` blocks without ever returning from the Rust call that is
-    /// lowering them, so each of those has to restore the flag itself before
-    /// jumping -- the same reason `release_to_depth` exists one space over
-    /// (docs/const-decision.md, "`const` is also a block"). A trap needs no
-    /// call here: nothing runs after it, so nothing depends on the flag.
-    pub(super) fn restore_freezes_to(&mut self, depth: usize) {
-        let all: Vec<(Value, Value)> = self.freezes.clone();
-        for &(obj, took) in all.iter().skip(depth).rev() {
+    /// Undo every freeze but the first `n`, the last one first
+    /// (docs/const-decision.md, "`const` is also a block").
+    pub(super) fn thaw(&mut self, n: usize) {
+        for z in self.freezes.clone().into_iter().skip(n).rev() {
             self.push(Inst::Call {
                 dst: None,
                 func: "rt_freeze_leave".to_string(),
-                args: vec![obj, took],
+                args: vec![z.obj, z.took],
             });
         }
     }

@@ -668,7 +668,6 @@ impl Lowerer {
                 ));
             }
             self.release_all();
-            self.restore_freezes_to(0);
             self.terminate(Term::Ret { val: None });
         }
         self.scopes.pop();
