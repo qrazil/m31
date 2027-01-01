@@ -177,13 +177,14 @@ static const RtHwLoc         *hw_locs;
 static uint32_t               hw_nlocs;
 /* The slots of the runtime's own types, made at run time: one per (line,
  * kind), the kind being the column a runtime type's record names in its
- * `loc` (rt.c: str 1, Array 2 and 3, List 4 and 5, bytes 6, Map 7). 0 until
+ * `loc` (rt.c: str 1, Array 2 and 3, List 4 and 5, bytes 6, Map 7, OrderedMap 8). 0 until
  * made; HW_NO_SLOT once the slots ran out. */
-#define HW_KINDS 8
+#define HW_KINDS 9
 #define HW_NO_SLOT UINT32_MAX
 static uint32_t *hw_loc_slots;
 static const char *const hw_kind_names[HW_KINDS] = {
     "?", "str", "Array", "Array", "List", "List", "bytes", "Map",
+    "OrderedMap",
 };
 
 /* What is on: the ledger (hw_on), and epoch close with it (hw_epochs_on) --
@@ -649,7 +650,7 @@ static _Thread_local uint64_t hw_rng;
  * its site, for a user type; its kind's slot, for one of the runtime's. */
 static inline uint32_t hw_site_of_ty(const TypeInfo *ty) {
     uint32_t s = ty->site;
-    return s != 0 ? s : hw_kind_slot[ty->loc & (HW_KINDS - 1)];
+    return s != 0 ? s : hw_kind_slot[ty->loc < HW_KINDS ? ty->loc : 0];
 }
 
 /* The same for an object: 0 for an immortal, which is never counted. */
@@ -1742,7 +1743,7 @@ static void hw_fresh_collection(Obj *o) {
             Obj *v = (Obj *)(intptr_t)d[i * w];
             if (v != NULL) hw_trace_store(o, v, HW_WHERE_ELEM);
         }
-    } else if (c == &rt_map_type) {
+    } else if (c == &rt_map_type || c == &rt_insmap_type) {
         Map *m = (Map *)o;
         for (int64_t i = 0; i < m->cap; i++) {
             if (m->slots[i].state != SLOT_FULL) continue;

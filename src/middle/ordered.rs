@@ -7,6 +7,8 @@
 //! any depth, is **ordered**: it goes through the queue in runtime/rt.c,
 //! which keeps the order of destructors the same everywhere
 //! (docs/reference.md §4.4, corpus/core/980).
+//! It has nothing to do with OrderedMap, which keeps the insertion order of
+//! its keys and is ordered in this sense only if a key or value type is.
 //!
 //! An interface value may hold every type the program converts to that
 //! interface. A module constant is never released, so the tables the
@@ -48,7 +50,9 @@ pub fn mark(m: &mut Module) {
 /// The index in `Module::types` of what a value of type `t` is or refers to.
 fn type_of(t: IrTy) -> Option<usize> {
     match t {
-        IrTy::Ref(Rt::Array(i) | Rt::List(i) | Rt::Map(i) | Rt::Chan(i) | Rt::User(i))
+        IrTy::Ref(
+            Rt::Array(i) | Rt::List(i) | Rt::Map(i) | Rt::OrderedMap(i) | Rt::Chan(i) | Rt::User(i),
+        )
         | IrTy::Iface(i)
         | IrTy::Val(i) => Some(i as usize),
         _ => None,

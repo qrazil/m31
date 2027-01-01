@@ -30,6 +30,10 @@ pub(super) fn type_info(types: &[TypeDef], t: IrTy) -> String {
         IrTy::Ref(Rt::List(d)) => format!("&rt_lst_{}_type", order(d)),
         IrTy::Ref(Rt::Map(d)) if types[d as usize].ordered => "&rt_map_ord_type".to_string(),
         IrTy::Ref(Rt::Map(_)) => "&rt_map_type".to_string(),
+        IrTy::Ref(Rt::OrderedMap(d)) if types[d as usize].ordered => {
+            "&rt_insmap_ord_type".to_string()
+        }
+        IrTy::Ref(Rt::OrderedMap(_)) => "&rt_insmap_type".to_string(),
         IrTy::Ref(Rt::Chan(_)) => "&rt_chan_type".to_string(),
         IrTy::Ref(Rt::User(i)) => format!("&ti_T{i}"),
         IrTy::Iface(_) => "&rt_iface_type".to_string(),

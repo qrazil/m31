@@ -147,11 +147,16 @@ impl Parser {
         // representation, so there is no `type Chan<T>` in the source to
         // find, but they must parse as type names like any other.
         let builtin: Vec<String> = [
-            "Chan", "Array", "List", "Map",
+            "Chan",
+            "Array",
+            "List",
+            "Map",
+            "OrderedMap",
             // Declared by the compiler rather than by the program -- see
             // `prelude_types`. Named here so a source file can write
             // `Option<int>` without having declared it.
-            "Option", "Result",
+            "Option",
+            "Result",
         ]
         .iter()
         .map(|s| s.to_string())

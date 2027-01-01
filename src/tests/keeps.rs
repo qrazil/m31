@@ -73,6 +73,21 @@ fn reading_and_changing_keeps_nothing() {
 }
 
 #[test]
+fn an_ordered_map_answers_like_a_map() {
+    for body in [
+        "bool f(MAP m) { m.remove(\"a\"); return m.contains(\"b\"); }",
+        "void f(MAP m, Shelf s) { s.items.push(m.get(\"a\").or(Item(1))); }",
+        "void f(MAP m, Shelf s) { s.items = m.values(); }",
+        "void f(Item i, MAP m) { m.set(\"a\", i); }",
+        "MAP f(Item i) { return {\"a\": i}; }",
+        "MAP f(MAP m) { return clone(m); }",
+    ] {
+        let of = |map: &str| format!("{:?}", fate(&body.replace("MAP", map), "f", 0));
+        assert_eq!(of("OrderedMap<str, Item>"), of("Map<str, Item>"), "{body}");
+    }
+}
+
+#[test]
 fn stored_in_something_older() {
     is("void f(Item i, Shelf s) { s.items.push(i); }", KEPT);
     is("void f(Item i, Shelf s) { s.items = [i]; }", KEPT);

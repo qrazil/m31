@@ -1,0 +1,4 @@
+corpus/errors/1908-ordered-map-literal-shape.m31:2:53: this key is already in the map; a constant map may not repeat one
+  |
+2 | const OrderedMap<str, int> TWICE = {"a": 1, "b": 2, "a": 3};
+  |                                                     ^

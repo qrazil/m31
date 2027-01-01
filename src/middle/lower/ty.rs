@@ -231,7 +231,8 @@ impl Lowerer {
         self.builtin_elem(t, "List$").is_some()
     }
 
-    /// The key and value types of a `Map<K, V>`, if it is one.
+    /// The key and value types of a `Map<K, V>` or an `OrderedMap<K, V>`, if
+    /// it is one. The two differ in nothing the lowering decides.
     ///
     /// Both this and `builtin_elem` look through a distinct type, because
     /// `distinct List<int> Bag` IS a list: indexing it, iterating it and its
@@ -240,11 +241,16 @@ impl Lowerer {
     /// `List<int>` -- and that check never asks this question.
     pub(super) fn map_kv(&self, t: Ty) -> Option<(Ty, Ty)> {
         let tid = self.tdef_of(self.underlying(t))?;
-        if !self.typedefs[tid as usize].name.starts_with("Map$") {
+        let name = &self.typedefs[tid as usize].name;
+        if !name.starts_with("Map$") && !name.starts_with("OrderedMap$") {
             return None;
         }
         let f = &self.field_surface[tid as usize];
         Some((f[0], f[1]))
+    }
+
+    pub(super) fn is_ordered_map(&self, t: Ty) -> bool {
+        self.builtin_elem(t, "OrderedMap$").is_some()
     }
 
     /// A builtin generic stores its element type as its only "field", which

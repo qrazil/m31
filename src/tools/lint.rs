@@ -94,7 +94,15 @@ const SHORT_WORDS: &[&str] = &["at", "by", "eq", "of", "ok", "up"];
 
 /// Predeclared generic containers: `array` for an `Array<int>` says nothing
 /// the type does not, so it is never offered as a rename.
-const CONTAINERS: &[&str] = &["Array", "List", "Map", "Set", "Option", "Result"];
+const CONTAINERS: &[&str] = &[
+    "Array",
+    "List",
+    "Map",
+    "OrderedMap",
+    "Set",
+    "Option",
+    "Result",
+];
 
 /// Abbreviations that clear the length rule and still say less than the
 /// word. Closed and small on purpose -- the length rule does the real work.

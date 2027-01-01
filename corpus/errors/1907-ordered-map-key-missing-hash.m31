@@ -1,0 +1,10 @@
+// A key needs what a Map's key needs (corpus/errors/914).
+type Point {
+    int x;
+}
+
+bool Point.eq(Point other) {
+    return x == other.x;
+}
+
+OrderedMap<Point, str> m = {};
