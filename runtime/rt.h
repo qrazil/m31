@@ -778,7 +778,8 @@ Obj *rt_copy_child(void *ctx, Obj *child, const TypeInfo *ty);
  * size of every function that stores a field, and stopped inlining small
  * methods -- a 70% slowdown on a store-heavy loop, measured, that was the
  * lost inlining and not the check. Takes the flags and picks the
- * message from it: frozen, being sorted, being probed. */
+ * message from it: read through a `const` view, frozen, being sorted, being
+ * probed. */
 __attribute__((cold)) _Noreturn void rt_frozen_trap(unsigned flags);
 
 /* Every path that changes an object checks this first: the runtime's own

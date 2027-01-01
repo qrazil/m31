@@ -1,0 +1,21 @@
+// The second name is for an object two levels below the view.
+type Leaf {
+    int n;
+}
+
+type Tree {
+    List<Leaf> leaves;
+}
+
+int sum(const Tree t, Leaf l) {
+    int s = 0;
+    for (Leaf x in t.leaves) {
+        s = s + x.n;
+        l.n = 0;
+    }
+    return s;
+}
+
+Tree t = Tree([Leaf(1), Leaf(2)]);
+print(sum(t, Leaf(9)));
+print(sum(t, t.leaves[1]));

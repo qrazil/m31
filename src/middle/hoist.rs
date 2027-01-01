@@ -219,12 +219,13 @@ pub fn is_opaque(i: &Inst, transparent: &HashSet<String>) -> bool {
 /// The objects that are frozen for the whole of the loop `set` headed by
 /// `header`, so that no call it makes can change them (perf-board item 2,
 /// docs/const-decision.md): a module constant (`KConst`, immortal), a
-/// `const` local (`rt_snapshot`'s result, frozen for good), a `const`
-/// parameter (frozen for at least the call), and an object a `const` block
+/// `const` local (`rt_snapshot`'s result, frozen for good, or `rt_view`'s,
+/// which nothing changes from there on), a `const`
+/// parameter (nothing changes it during the call), and an object a `const` block
 /// froze, when the loop lies inside the block's region (`freeze_region`). A
 /// loop that itself enters or leaves a `const` block gets no block roots at
-/// all: that is the barrier const-decision.md "Interaction with check
-/// hoisting" asks for.
+/// all: nothing computed on "this cannot change" survives the block's end
+/// (const-decision.md, "What a block does not promise").
 ///
 /// Every freeze is deep, so whatever a `Ref` field or a `List` element of a
 /// frozen object holds is frozen as long as the object is; those join the
@@ -257,7 +258,7 @@ pub fn frozen_across(
                 }
                 Inst::Call {
                     dst: Some(d), func, ..
-                } if func == "rt_snapshot" => {
+                } if func == "rt_snapshot" || func == "rt_view" => {
                     frozen.insert(*d);
                 }
                 Inst::Call {
@@ -291,7 +292,7 @@ pub fn frozen_across(
 /// Add to `frozen` every `Ref` loaded (a field, or a `List` element) from an
 /// object in it, until nothing changes. With a region, only loads that run
 /// inside it count.
-fn close_over_loads(f: &Func, frozen: &mut HashSet<Value>, region: Option<&Region>) {
+pub fn close_over_loads(f: &Func, frozen: &mut HashSet<Value>, region: Option<&Region>) {
     loop {
         let before = frozen.len();
         for b in &f.blocks {
@@ -335,14 +336,14 @@ fn close_over_loads(f: &Func, frozen: &mut HashSet<Value>, region: Option<&Regio
 /// The instructions that run while a `const` block holds its freeze: for
 /// each block, the half-open range `[lo, hi)` of instruction indexes (`hi`
 /// is `usize::MAX` when the block stays inside up to its terminator).
-type Region = HashMap<BlockId, (usize, usize)>;
+pub type Region = HashMap<BlockId, (usize, usize)>;
 
 /// The region of the `rt_freeze_enter` at instruction `k` of block `from`
 /// whose result is `took`: every point reached from just after the enter
 /// without passing the `rt_freeze_leave(took)` that closes it, in a block
 /// the enter dominates, and not reachable from that leave again without
 /// first passing the enter.
-fn freeze_region(f: &Func, from: BlockId, k: usize, took: Value, doms: &Doms) -> Region {
+pub fn freeze_region(f: &Func, from: BlockId, k: usize, took: Value, doms: &Doms) -> Region {
     let leave_at = |b: BlockId, skip: usize| {
         f.blocks[b.0 as usize]
             .insts

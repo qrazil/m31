@@ -1,0 +1,24 @@
+// The view is the receiver of a `const` method, and the argument is one of
+// its parts.
+type Cell {
+    int n;
+}
+
+type Grid {
+    List<Cell> cells;
+}
+
+const int Grid.pour(Cell into) {
+    int t = 0;
+    for (Cell c in cells) {
+        into.n = into.n + c.n;
+        t = t + c.n;
+    }
+    return t;
+}
+
+Grid g = Grid([Cell(1), Cell(2)]);
+Cell c = Cell(0);
+print(g.pour(c));
+print(c.n);
+print(g.pour(g.cells[0]));

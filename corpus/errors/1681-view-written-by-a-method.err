@@ -1,0 +1,4 @@
+corpus/errors/1681-view-written-by-a-method.m31:17:10: `s` is a `const` parameter, a deep read-only view, and `Item.clear` may change what it is given here
+   |
+17 |         i.clear();
+   |          ^

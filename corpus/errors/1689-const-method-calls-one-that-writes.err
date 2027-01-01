@@ -1,0 +1,4 @@
+corpus/errors/1689-const-method-calls-one-that-writes.m31:16:12: `Shelf.peek` is a `const` method, a deep read-only view, and `Shelf.take` may change what it is given here
+   |
+16 |     return take();
+   |            ^

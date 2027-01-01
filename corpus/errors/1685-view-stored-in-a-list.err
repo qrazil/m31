@@ -1,0 +1,4 @@
+corpus/errors/1685-view-stored-in-a-list.m31:16:5: `from` is a `const` parameter, a deep read-only view, and this stores it where it could be changed later
+   |
+16 |     to.items = picked;
+   |     ^

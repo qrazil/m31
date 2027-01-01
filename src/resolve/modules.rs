@@ -216,6 +216,11 @@ pub struct Loaded {
 
 /// Load the entry file and everything it imports, in dependency order.
 pub fn load(entry: &str) -> Result<Loaded, Located> {
+    load_text(entry, None)
+}
+
+/// `load`, with the entry file's text given instead of read.
+pub fn load_text(entry: &str, text: Option<&str>) -> Result<Loaded, Located> {
     let entry_path = Path::new(entry);
     let entry_dir = entry_path.parent().unwrap_or(Path::new("."));
     let root = find_root(entry_dir).unwrap_or_else(|| entry_dir.to_path_buf());
@@ -268,7 +273,13 @@ pub fn load(entry: &str) -> Result<Loaded, Located> {
         shown: name.clone(),
         looked_for: String::new(),
     };
-    let mut order = l.visit(&name, entry_site, None)?;
+    let mut order = match text {
+        Some(text) => {
+            let root = l.root.clone();
+            l.parse(&name, entry, text, None, false, root)?
+        }
+        None => l.visit(&name, entry_site, None)?,
+    };
     let entry_module = name.clone();
 
     // Float text is written in the language (lib/__floatfmt.m31), and the

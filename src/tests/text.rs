@@ -182,7 +182,8 @@ fn byte_at_in_a_plain_loop_is_hoisted() {
 fn byte_at_in_a_loop_storing_a_field_is_hoisted() {
     let out = ir("type P { int at; }\nint skip(P p, str s, int n) { \
                   while (p.at < n) { if (s.byte_at(p.at) != 32) { break; } p.at = p.at + 1; } \
-                  return p.at; }\nprint(skip(P(0), \"  x\", 3));");
+                  return p.at; }\nvoid hold(P p) { const p { print(p.at); } }\n\
+                  print(skip(P(0), \"  x\", 3));");
     let f = out.split("func $main").next().unwrap();
     assert!(f.contains("call rt_check_mutable("), "{f}");
     assert!(f.contains("call rt_str_byte_at_ptr("), "{f}");

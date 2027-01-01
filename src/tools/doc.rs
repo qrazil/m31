@@ -117,7 +117,8 @@ fn type_section(t: &TypeDecl) -> String {
     }
     for m in &t.methods {
         let head = format!(
-            "{} {}({})",
+            "{}{} {}({})",
+            if m.is_const { "const " } else { "" },
             fmt::type_text(m.ret),
             m.name,
             params(&m.params)
@@ -182,6 +183,8 @@ fn func_sig(f: &Func) -> String {
         "pub prim "
     } else if f.is_static {
         "pub static "
+    } else if f.is_const {
+        "pub const "
     } else {
         "pub "
     };

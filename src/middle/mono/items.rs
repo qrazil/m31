@@ -167,6 +167,7 @@ impl Mono {
             is_pub: f.is_pub,
             ret,
             is_static: f.is_static,
+            is_const: f.is_const,
             is_prim: f.is_prim,
             native: f.native.clone(),
             recv: f.recv.clone(),

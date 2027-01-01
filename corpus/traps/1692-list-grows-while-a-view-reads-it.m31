@@ -1,0 +1,15 @@
+// The list a view loops over grows through a second name.
+void spread(const List<int> from, List<int> to) {
+    for (int x in from) {
+        to.push(x * 2);
+    }
+}
+
+void go(List<int> xs) {
+    List<int> out = [];
+    spread(xs, out);
+    print(out.size());
+    spread(xs, xs);
+}
+
+go([1, 2, 3]);

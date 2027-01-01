@@ -1,0 +1,4 @@
+corpus/errors/1686-view-stored-by-a-callee.m31:16:7: `from` is a `const` parameter, a deep read-only view, and `Shelf.add` may keep what it is given here
+   |
+16 |     to.add(from.first);
+   |       ^

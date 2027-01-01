@@ -1,0 +1,62 @@
+// `const` before a method makes its receiver a view: the body reads it, and
+// calls other methods on it that change nothing.
+type Point {
+    int x;
+    int y;
+}
+
+const int Point.sum() {
+    return x + y;
+}
+
+void Point.move(int by) {
+    x = x + by;
+}
+
+type Path {
+    List<Point> points;
+    str name;
+}
+
+const int Path.length() {
+    int n = 0;
+    for (Point p in points) {
+        n = n + p.sum();
+    }
+    return n;
+}
+
+int Path.size() {
+    return points.size();
+}
+
+const str Path.show() {
+    return name + ": " + str(size()) + " points, " + str(length());
+}
+
+const int Path.beside(const Path other) {
+    return length() - other.length();
+}
+
+const void Path.copy_into(List<int> out) {
+    for (Point p in points) {
+        out.push(p.x);
+    }
+}
+
+interface Shown {
+    const str show();
+}
+
+Path a = Path([Point(1, 2), Point(3, 4)], "a");
+Path b = Path([Point(5, 5)], "b");
+print(a.show());
+a.points[0].move(10);
+print(a.show());
+print(a.beside(b));
+print(a.beside(a));
+List<int> out = [];
+a.copy_into(out);
+print(out.size());
+Shown s = b;
+print(s.show());

@@ -248,26 +248,38 @@ built-in operator cannot. The rule and its reasoning live in
 `src/middle/lower/hold.rs`.
 
 A hold is also skipped when the place cannot be written while the operation
-runs, because the object it is read from is frozen (docs/const-decision.md)
-and a store into a frozen object traps before anything is released:
+runs (docs/const-decision.md): the object it is read from is frozen, and a
+store into a frozen object traps before anything is released, or it is a view
+that nothing writes to:
 
   - any chain of elements read out of a module constant (`T[i]`, `G[i][j]`,
     `lib.T[i]`): a constant's whole graph is static and immortal;
   - any chain of fields and List or Array elements (`c.p`, `h.q.p`,
     `h.ps[i].x`, a promoted field) out of a local or parameter that is
     named by a `const` block active at that point, that was bound by a
-    `const` declaration, or that is a `const` parameter (its argument was
-    checked frozen at the call site, reference §4.2); or out of a local or
+    `const` declaration, or that is a `const` parameter, and out of `this`
+    and its bare fields in a `const` method (views, reference §4.2:
+    src/middle/views.rs); or out of a local or
     parameter whose type is a `const type`, or `this` and its bare fields
     in a method of one (every instance is frozen for good, reference
     §3.3a).
 
-The whole chain for the second, because every freeze is deep: a `const`
+The whole chain for the second, because every freeze and every view is deep: a `const`
 block freezes everything the named object reaches, and a snapshot shares
 only parts frozen for good, copying any part a block froze
 (docs/const-decision.md, "The deep freeze, as implemented"). A field read
-through `this` or a bare field name inside a method of a type that is not
-`const` is still held: whether the receiver is frozen is not visible there.
+through `this` or a bare field name inside a method that is not `const`, of a
+type that is not, is still held: whether the receiver is frozen is not
+visible there.
+
+A call that lends an argument to a view stands between `rt_freeze_enter` and
+`rt_freeze_leave` of that argument when another argument could be a second
+name for a part of it (src/middle/views.rs, `lock`). A method that says
+`const` where the interface does not is reached through a function named
+`T.m$view<slot>`, which has that lock around its one call.
+
+`rt_view` stands for `rt_snapshot` where a `const` local needs no copy
+(`view_locals`): it takes the +1 and gives back the same object, unfrozen.
 
 ### 5.2 Returns are **owned (+1)**
 

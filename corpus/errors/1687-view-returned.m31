@@ -1,0 +1,21 @@
+// A returned view would be an ordinary, mutable name for the caller's object.
+type Item {
+    int n;
+}
+
+type Shelf {
+    List<Item> items;
+    Item first;
+}
+
+Item f(const Shelf s) {
+    Item best = s.first;
+    for (Item i in s.items) {
+        if (i.n > best.n) {
+            best = i;
+        }
+    }
+    return best;
+}
+
+print(f(Shelf([], Item(1))).n);

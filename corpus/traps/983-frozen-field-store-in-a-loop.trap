@@ -1,1 +1,1 @@
-trap: cannot modify a constant; clone() it for a copy that can be changed
+trap: cannot change an object while it is read through a `const` view; clone() it for a copy that can be changed

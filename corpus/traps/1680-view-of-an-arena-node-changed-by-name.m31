@@ -1,0 +1,28 @@
+// The view is an object in an arena, and what is changed is a node it leads
+// to, in the same arena. Nobody counts the links between the two.
+type Node {
+    int value;
+    List<Node> next;
+}
+
+int sum(const Node n) {
+    int s = n.value;
+    for (Node k in n.next) {
+        s = s + k.value;
+    }
+    return s;
+}
+
+int drain(const Node from, Node to) {
+    to.value = sum(from);
+    return sum(from);
+}
+
+Arena a = Arena();
+Node leaf = a.make(Node(1, []));
+Node root = a.make(Node(2, [leaf]));
+Arena other = Arena();
+print(drain(root, other.make(Node(0, []))));
+leaf.value = 5;
+print(sum(root));
+print(drain(root, leaf));
