@@ -1,0 +1,4 @@
+corpus/errors/2283-stack-call-returns-its-own-stack-object.m31:13:23: `make` cannot build its result on the stack of the caller: it builds it on its own stack (line 8); leave out `stack`, or build a copy with `stack(clone(..))`
+   |
+13 |     Point got = stack(make());
+   |                       ^

@@ -1,0 +1,16 @@
+// The `Option` is new, and the object it carries is not.
+type Point {
+    int x;
+    int y;
+}
+
+Option<Point> find(List<Point> points) {
+    return Option<Point>.Some(points[0]);
+}
+
+void work(List<Point> points) {
+    Option<Point> got = stack(find(points));
+    print(got.is_some());
+}
+
+work([Point(1, 2)]);

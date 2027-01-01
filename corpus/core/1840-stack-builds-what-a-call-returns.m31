@@ -1,0 +1,199 @@
+/* `stack(f(x))` builds what the function returns in the frame of the caller:
+ * functions, methods, operators, generic functions and both methods behind an
+ * interface; structs, collections, a constant, and what an `Option` carries. */
+type Point {
+    int x;
+    int y;
+}
+
+Point Point.add(Point other) {
+    return add_points(this, other);
+}
+
+type Line {
+    Point first;
+    Point second;
+}
+
+type File {
+    str name;
+}
+
+void File.drop() {
+    print("end " + name);
+}
+
+interface Shape {
+    Point center();
+    int area();
+}
+
+type Box {
+    int side;
+}
+
+Point Box.center() {
+    return Point(side, side);
+}
+
+int Box.area() {
+    return side;
+}
+
+type Disk {
+    int radius;
+}
+
+Point Disk.center() {
+    Point mid = Point(0, 0);
+    mid.x = radius;
+    return mid;
+}
+
+int Disk.area() {
+    return radius;
+}
+
+const type Rate {
+    int number;
+    str name;
+}
+
+Rate rate(int number) {
+    return Rate(number, "rate");
+}
+
+Point add_points(Point one, Point two) {
+    return Point(one.x + two.x, one.y + two.y);
+}
+
+Point pick(int number) {
+    if (number > 2) {
+        return Point(number, 1);
+    }
+    return pick(number + 1);
+}
+
+Option<Point> find(int number) {
+    if (number > 2) {
+        return Option<Point>.Some(Point(number, 1));
+    }
+    return Option<Point>.None;
+}
+
+Option<Point> again(int number) {
+    return find(number);
+}
+
+List<int> numbers(int count) {
+    List<int> list = [];
+    for (int i in 0 .. count) {
+        list.push(i);
+    }
+    return list;
+}
+
+Map<str, int> table() {
+    Map<str, int> made = {"a": 1};
+    made.set("b", 2);
+    return made;
+}
+
+File open_file(str name) {
+    return File(name);
+}
+
+Option<File> maybe_file(bool is_wanted) {
+    if (is_wanted) {
+        return Option<File>.Some(File("maybe"));
+    }
+    return Option<File>.None;
+}
+
+Line wrap(Point one) {
+    return Line(one, Point(7, 7));
+}
+
+T same<T>(T value) {
+    T copied = clone(value);
+    return copied;
+}
+
+Result<Point, str> parse(str text) {
+    if (text == "") {
+        return Result<Point, str>.Err("empty " + text);
+    }
+    return Result<Point, str>.Ok(Point(text.size(), 0));
+}
+
+int use_shape(Shape shape) {
+    Point mid = stack(shape.center());
+    return mid.x + shape.area();
+}
+
+int work(int number) {
+    Point one = stack(pick(number));
+    Point two = stack(one + Point(1, 1));
+    Point three = stack(one.add(two));
+    List<int> list = stack(numbers(5));
+    list.push(9);
+    Map<str, int> map = stack(table());
+    map.set("c", 3);
+    Line line = stack(wrap(Point(4, 4)));
+    line.second = one;
+    Point copied = stack(same(one));
+    copied.x = 100;
+    Rate cost = stack(rate(5));
+    const Point fixed = stack(pick(8));
+    return one.x + two.x + three.x + list.size() + map.size() + line.first.x + copied.x + cost.number + fixed.x;
+}
+
+void files() {
+    File first = stack(open_file("first"));
+    Option<File> none = stack(maybe_file(false));
+    Option<File> some = stack(maybe_file(true));
+    print(none.is_some());
+    print(some.is_some());
+    print(first.name);
+}
+
+Result<int, str> parsed(str text) {
+    Result<Point, str> got = stack(parse(text));
+    Point one = got?;
+    return Result<int, str>.Ok(one.x);
+}
+
+print(work(1));
+print(use_shape(Box(3)) + use_shape(Disk(4)));
+files();
+match (stack(again(3))) {
+    case Some(Point got): {
+        print(got.x);
+    }
+    case None: {
+    }
+}
+match (again(1)) {
+    case Some(Point got): {
+        print(got.x);
+    }
+    case None: {
+        print("none");
+    }
+}
+match (parsed("abc")) {
+    case Ok(int number): {
+        print(number);
+    }
+    case Err(str why): {
+        print(why);
+    }
+}
+match (parsed("")) {
+    case Ok(int number): {
+        print(number);
+    }
+    case Err(str why): {
+        print(why);
+    }
+}

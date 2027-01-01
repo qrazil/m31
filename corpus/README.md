@@ -28,6 +28,7 @@ in use or left open before phase 2; do not fill their gaps in phase 2.
 | F2 flat `Array` | 1880-1899 | | T1 fixes from the joint test | 2200-2239 |
 | M1 `OrderedMap` | 1900-1909 | | | |
 | M2 `SortedMap` | 1910-1919 | | R1 arena | 2240-2279 |
+| S2 more errors | 2280-2299 | | | |
 
-A milestone that runs out takes the next free twenty from 2280 and adds a row
+A milestone that runs out takes the next free twenty from 2300 and adds a row
 here in the same commit.

@@ -1,0 +1,4 @@
+corpus/errors/1858-stack-call-returns-what-a-built-in-makes.m31:7:27: `parts` cannot build its result on the stack of the caller: a built-in function makes it (line 3); leave out `stack`, or build a copy with `stack(clone(..))`
+  |
+7 |     List<str> got = stack(parts(text));
+  |                           ^

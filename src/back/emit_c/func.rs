@@ -248,9 +248,9 @@ pub(super) fn emit_func(
                 }
                 Inst::EnumPack { args, place, .. } => {
                     read.extend(args.iter().copied());
-                    read.extend(place.arena());
+                    read.extend(place.handle());
                 }
-                Inst::Alloc { place, .. } => read.extend(place.arena()),
+                Inst::Alloc { place, .. } => read.extend(place.handle()),
                 Inst::EnumTag { obj, .. }
                 | Inst::EnumPayload { obj, .. }
                 | Inst::EnumTake { obj, .. } => {

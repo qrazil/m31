@@ -1,0 +1,4 @@
+corpus/errors/1851-stack-option-payload-stored.m31:14:19: cannot store the `Point` built on the stack at line 12 in an object that may live longer: it ends with its block; store `clone(..)` of it, or build it without `stack`
+   |
+14 |             points.push(got);
+   |                   ^

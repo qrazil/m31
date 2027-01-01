@@ -1,0 +1,4 @@
+corpus/errors/2282-stack-of-an-arena.m31:2:21: an arena lives as long as any object in it and cannot be built on the stack; make it in a statement before this one and name it here
+  |
+2 | Arena arena = stack(Arena());
+  |                     ^

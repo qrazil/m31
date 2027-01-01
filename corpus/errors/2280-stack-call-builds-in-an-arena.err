@@ -1,0 +1,4 @@
+corpus/errors/2280-stack-call-builds-in-an-arena.m31:12:22: `make` cannot build its result on the stack of the caller: it builds it in an arena (line 8); leave out `stack`, or build a copy with `stack(clone(..))`
+   |
+12 |     Node got = stack(make(arena));
+   |                      ^

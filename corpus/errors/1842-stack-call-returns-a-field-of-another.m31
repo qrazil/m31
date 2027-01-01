@@ -1,0 +1,25 @@
+// The field is read two calls down.
+type Point {
+    int x;
+    int y;
+}
+
+type Board {
+    List<Point> all = [];
+    Point last = Point(0, 0);
+}
+
+Point field(Board board) {
+    return board.last;
+}
+
+Point through(Board board) {
+    return field(board);
+}
+
+void work(Board board) {
+    Point got = stack(through(board));
+    print(got.x);
+}
+
+work(Board());

@@ -1,0 +1,4 @@
+corpus/errors/2286-stack-captured-by-a-returned-lambda.m31:17:5: cannot return this: it leads to the `Point` built on the stack at line 16, which ends with its block; put `clone(..)` of that object in it, or build the object without `stack`
+   |
+17 |     return give(got);
+   |     ^

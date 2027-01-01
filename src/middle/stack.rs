@@ -18,21 +18,35 @@
 //! **When unsure, the program is refused.** A wrong yes is a reference into
 //! a frame that is gone.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::ir::{
-    without_arena, Assigned, Func, Inst, IrTy, Module, Source, StackSite, Term, Value,
+    without_arena, Assigned, Func, Inst, IrTy, Module, Rt, Source, StackSite, Term, Value, IN_ROOM,
 };
-use super::keeps::{gives_parts, made_here, made_in_arena, unknown, Fate, Keeps, Made};
+use super::keeps::{
+    gives_parts, made_here, made_in_arena, made_in_room, unknown, Fate, Keeps, Made,
+};
 use super::loops::{inst_uses_mut, successors, term_uses_mut};
 use super::reach::{Set, Types};
 use super::views::called;
 use crate::front::diag::{Diag, Span};
 
-pub fn check(m: &Module) -> Result<(), Diag> {
+pub fn check(m: &mut Module) -> Result<(), Diag> {
     if m.sources.iter().all(|s| s.stack.is_empty()) {
         return Ok(());
     }
+    // From the back, so that a place still says where the one before it is.
+    for (f, b, i) in settled(m)?.into_iter().rev() {
+        m.funcs[f].blocks[b].insts.remove(i);
+        m.sources[f].insts[b].remove(i);
+    }
+    Ok(())
+}
+
+/// Every object checked, and the instructions that release something nobody
+/// counts: the function, the block, and the place in it.
+fn settled(m: &Module) -> Result<BTreeSet<(usize, usize, usize)>, Diag> {
+    let mut idle = BTreeSet::new();
     let types = Types::of(m, false);
     let mut built = Set::default();
     for (f, s) in m.funcs.iter().zip(&m.sources) {
@@ -47,36 +61,15 @@ pub fn check(m: &Module) -> Result<(), Diag> {
         if source.stack.is_empty() {
             continue;
         }
-        let mut made = made_here(m, f);
-        for v in f
-            .blocks
-            .iter()
-            .flat_map(|b| &b.insts)
-            .filter_map(made_in_arena)
-        {
-            made[v.0 as usize] = Made::Elsewhere;
-        }
+        let made = made_by(m, f);
+        let around = Around {
+            m,
+            types: &types,
+            keeps: &keeps,
+            index: &index,
+        };
         for site in &source.stack {
-            let mut life = Life {
-                m,
-                f,
-                source,
-                site,
-                types: &types,
-                keeps: &keeps,
-                index: &index,
-                made: &made,
-                is: types.held(f.ty_of(site.val)),
-                part: HashMap::from([(
-                    site.val,
-                    Part {
-                        is: true,
-                        leads: false,
-                    },
-                )]),
-                looped: false,
-            };
-            life.spread();
+            let life = Life::of_site(&around, fi, site, &made);
             let fate = keeps.at(fi, site.val);
             if fate.kept() || fate.returned() {
                 return Err(life.outlives_function().in_module(&source.module));
@@ -84,9 +77,29 @@ pub fn check(m: &Module) -> Result<(), Diag> {
             if let Some(d) = life.outlives_block() {
                 return Err(d.in_module(&source.module));
             }
+            idle.extend(life.idle().into_iter().map(|(b, i)| (fi, b, i)));
         }
     }
-    Ok(())
+    Ok(idle)
+}
+
+/// What is known of the whole program.
+#[derive(Clone, Copy)]
+struct Around<'a> {
+    m: &'a Module,
+    types: &'a Types,
+    keeps: &'a Keeps,
+    index: &'a HashMap<&'a str, usize>,
+}
+
+/// What `f` makes and can answer for: an arena may outlive it.
+fn made_by(m: &Module, f: &Func) -> Vec<Made> {
+    let mut made = made_here(m, f);
+    let insts = f.blocks.iter().flat_map(|b| &b.insts);
+    for v in insts.filter_map(made_in_arena) {
+        made[v.0 as usize] = Made::Elsewhere;
+    }
+    made
 }
 
 /// What a value may be to the object in question.
@@ -116,7 +129,9 @@ struct State {
 /// One object, in the function that builds it.
 struct Life<'a> {
     m: &'a Module,
+    /// The function and its number.
     f: &'a Func,
+    fi: usize,
     source: &'a Source,
     site: &'a StackSite,
     types: &'a Types,
@@ -137,6 +152,49 @@ fn uses(i: &Inst) -> Vec<Value> {
 }
 
 impl<'a> Life<'a> {
+    fn of_site(all: &Around<'a>, fi: usize, site: &'a StackSite, made: &'a [Made]) -> Life<'a> {
+        let f = &all.m.funcs[fi];
+        let itself = Part {
+            is: true,
+            leads: false,
+        };
+        let mut life = Life {
+            m: all.m,
+            f,
+            fi,
+            source: &all.m.sources[fi],
+            site,
+            types: all.types,
+            keeps: all.keeps,
+            index: all.index,
+            made,
+            is: all.types.held(f.ty_of(site.val)),
+            part: HashMap::from([(site.val, itself)]),
+            looped: false,
+        };
+        // The function that builds it may have put it in something it leads to.
+        let calls = f.blocks.iter().flat_map(|b| &b.insts);
+        life.looped = calls.filter(|i| life.builds(i)).any(|i| {
+            let k = uses(i).len() - 1;
+            life.fate(i, k).is_none_or(|fate| fate.stored())
+        });
+        life.spread();
+        life
+    }
+
+    /// Whether `i` calls the function that builds the object here.
+    fn builds(&self, i: &Inst) -> bool {
+        match i {
+            Inst::Call {
+                func: name, args, ..
+            }
+            | Inst::CallIface { name, args, .. } => {
+                name.ends_with(IN_ROOM) && args.last() == Some(&self.site.val)
+            }
+            _ => false,
+        }
+    }
+
     fn of(&self, v: Value) -> Part {
         let mut p = self.part.get(&v).copied().unwrap_or_default();
         p.leads |= p.is && self.looped;
@@ -216,6 +274,12 @@ impl<'a> Life<'a> {
             is: true,
             leads: true,
         };
+        if let Some((dst, room)) = made_in_room(i) {
+            let p = self.of(room);
+            if p.any() && self.mark(dst, p) {
+                return true;
+            }
+        }
         match i {
             Inst::ToIface { dst, src } => {
                 let p = self.of(*src);
@@ -234,8 +298,16 @@ impl<'a> Life<'a> {
             }
             Inst::CallIface { dst, args, .. } | Inst::Call { dst, args, .. } => {
                 let mut grew = false;
+                let built = self.builds(i);
                 for (k, a) in args.iter().enumerate() {
                     let p = self.of(*a);
+                    if built && k + 1 == args.len() {
+                        // The object, or an `Option` with it.
+                        let d = dst.expect("it gives back what it built");
+                        let leads = matches!(self.f.ty_of(d), IrTy::Val(_));
+                        grew |= self.mark(d, Part { is: true, leads });
+                        continue;
+                    }
                     if !p.any() {
                         continue;
                     }
@@ -287,12 +359,8 @@ impl<'a> Life<'a> {
 
     /// The line that lets the object out of the function.
     fn outlives_function(&self) -> Diag {
-        for (b, spans) in self.f.blocks.iter().zip(&self.source.insts) {
-            for (i, span) in b.insts.iter().zip(spans) {
-                if let Some(msg) = self.lets_out(i) {
-                    return Diag::new(*span, msg);
-                }
-            }
+        if let Some((span, msg)) = self.line_out() {
+            return Diag::new(span, msg);
         }
         for (b, span) in self.f.blocks.iter().zip(&self.source.terms) {
             if let Term::Ret { val: Some(v) } = &b.term {
@@ -301,14 +369,27 @@ impl<'a> Life<'a> {
                 }
             }
         }
-        Diag::new(
-            self.site.span,
-            format!(
-                "this `{}` cannot be built on the stack: a method or a destructor that is \
-                 called for it may keep it after its block has ended",
-                self.site.shown
-            ),
+        Diag::new(self.site.span, self.too_unclear())
+    }
+
+    fn too_unclear(&self) -> String {
+        format!(
+            "this `{}` cannot be built on the stack: a method or a destructor that is called for \
+             it may keep it after its block has ended",
+            self.site.shown
         )
+    }
+
+    /// The first instruction that lets it out, other than a `return`.
+    fn line_out(&self) -> Option<(Span, String)> {
+        for (b, spans) in self.f.blocks.iter().zip(&self.source.insts) {
+            for (i, span) in b.insts.iter().zip(spans) {
+                if let Some(msg) = self.lets_out(i) {
+                    return Some((*span, msg));
+                }
+            }
+        }
+        None
     }
 
     fn lets_out(&self, i: &Inst) -> Option<String> {
@@ -343,6 +424,9 @@ impl<'a> Life<'a> {
                         _ => unreachable!("matched above"),
                     };
                     if let Some(fate) = self.fate(i, k) {
+                        if fate.kept() && self.builds(i) && k + 1 == args.len() {
+                            return Some(self.maker_keeps(i));
+                        }
                         if (p.is && fate.kept()) || (p.leads && fate.kept_inside()) {
                             return Some(may_keep(who, *a));
                         }
@@ -371,6 +455,54 @@ impl<'a> Life<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The function that builds the object here keeps it as well: where.
+    fn maker_keeps(&self, i: &Inst) -> String {
+        let all = Around {
+            m: self.m,
+            types: self.types,
+            keeps: self.keeps,
+            index: self.index,
+        };
+        let makers: Vec<&str> = match i {
+            Inst::CallIface { slot, .. } => {
+                let tables = self.m.types.iter().map(|t| &t.vtable);
+                tables
+                    .filter_map(|t| t.get(*slot as usize)?.as_deref())
+                    .collect()
+            }
+            Inst::Call { func, .. } => vec![func.as_str()],
+            _ => unreachable!("not a call"),
+        };
+        for name in makers {
+            let fi = self.index[name];
+            let f = &self.m.funcs[fi];
+            let room = *f.params.last().expect("the place it builds in");
+            if !self.keeps.at(fi, room).kept() {
+                continue;
+            }
+            let site = StackSite {
+                val: room,
+                ..self.site.clone()
+            };
+            let made = made_by(self.m, f);
+            let life = Life::of_site(&all, fi, &site, &made);
+            let line = life.line_out().map_or(0, |(span, _)| span.line);
+            let module = &self.m.sources[fi].module;
+            let of = if *module == self.source.module || module.is_empty() {
+                String::new()
+            } else {
+                format!(" of module `{module}`")
+            };
+            return format!(
+                "`{}` may keep the `{}` it returns (line {line}{of}), so it cannot be built on \
+                 the stack here; leave out `stack`, or build a copy with `stack(clone(..))`",
+                called(name),
+                self.site.shown
+            );
+        }
+        self.too_unclear()
     }
 
     /// Follow every way through the function for a use after the end.
@@ -454,14 +586,30 @@ impl<'a> Life<'a> {
             // Its memory is there until the whole block is released.
             Inst::LoadField { .. } | Inst::EnumPayload { .. } => None,
             Inst::RcDec { .. } => self.may_look(v).then_some(v),
-            Inst::Call { func, .. } if func == "rt_stack_drop" => self.may_look(v).then_some(v),
+            // Its own destructor is meant to see it, one of a part is not.
+            Inst::Call { func, .. } if func == "rt_stack_drop" => {
+                let t = self.f.ty_of(v);
+                let parts = match t {
+                    IrTy::Ref(Rt::User(t)) => {
+                        let t = &self.m.types[t as usize];
+                        let payload = t.variants.iter().flat_map(|v| v.payload.iter().copied());
+                        t.fields.iter().map(|(_, t)| *t).chain(payload).collect()
+                    }
+                    t => vec![t],
+                };
+                parts.into_iter().any(|t| self.sees(t)).then_some(v)
+            }
             _ => Some(v),
         }
     }
 
     /// Whether releasing `v` may run a destructor that can see the object.
     fn may_look(&self, v: Value) -> bool {
-        self.types.released(self.f.ty_of(v)).iter().any(|t| {
+        self.sees(self.f.ty_of(v))
+    }
+
+    fn sees(&self, t: IrTy) -> bool {
+        self.types.released(t).iter().any(|t| {
             self.m.types.get(t).is_some_and(|d| {
                 d.destructor.is_some()
                     && self
@@ -469,6 +617,60 @@ impl<'a> Life<'a> {
                         .meet(&self.types.below(IrTy::Val(t as u32)), &self.is)
             })
         })
+    }
+
+    /// The releases at the end of this object that do nothing: what the field
+    /// holds is in the frame as well, or a constant, and nobody can have put
+    /// something else there.
+    fn idle(&self) -> Vec<(usize, usize)> {
+        let insts = || self.f.blocks.iter().flat_map(|b| &b.insts);
+        let site = self.site.val;
+        let fate = self.keeps.at(self.fi, site);
+        if fate.changed() || fate.changed_by_call() || insts().any(|i| self.builds(i)) {
+            return Vec::new();
+        }
+        let mut free: HashSet<Value> = self.source.stack.iter().map(|s| s.val).collect();
+        for i in insts() {
+            match i {
+                Inst::SConst { dst, .. } | Inst::KConst { dst, .. } => {
+                    free.insert(*dst);
+                }
+                Inst::ToIface { dst, src } if free.contains(src) => {
+                    free.insert(*dst);
+                }
+                _ => {}
+            }
+        }
+        // Every value that may be in a field, or in a place of the payload.
+        let counted = |at: u32| {
+            insts().any(|i| match i {
+                Inst::StoreField { obj, val, idx, .. } => {
+                    *idx == at && self.of(*obj).is && !free.contains(val)
+                }
+                Inst::EnumPack { dst, args, .. } => {
+                    *dst == site && !free.contains(&args[at as usize])
+                }
+                Inst::EnumClone { dst, .. } => *dst == site,
+                _ => false,
+            })
+        };
+        let mut out = Vec::new();
+        for (b, block) in self.f.blocks.iter().enumerate() {
+            let mut dying = false;
+            for (i, pair) in block.insts.windows(2).enumerate() {
+                match pair {
+                    [Inst::StackEnd { vals, dead: false }, _] => dying = vals[..] == [site],
+                    [Inst::LoadField { dst, obj, idx, .. }
+                    | Inst::EnumPayload { dst, obj, idx, .. }, Inst::RcDec { val }]
+                        if dying && *obj == site && val == dst && !counted(*idx) =>
+                    {
+                        out.extend([(b, i), (b, i + 1)]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
     }
 
     fn too_late(&self, s: State, span: Span) -> Diag {
@@ -529,7 +731,7 @@ fn puts(func: &str) -> bool {
     )
 }
 
-fn edges(t: &Term) -> Vec<(super::ir::BlockId, &Vec<Value>)> {
+pub(super) fn edges(t: &Term) -> Vec<(super::ir::BlockId, &Vec<Value>)> {
     match t {
         Term::Jump { to, args } => vec![(*to, args)],
         Term::Brif {

@@ -1,0 +1,16 @@
+// What a function built for this frame ends with the block like the rest.
+type Point {
+    int x;
+    int y;
+}
+
+Point make() {
+    return Point(1, 2);
+}
+
+Point work() {
+    Point got = stack(make());
+    return got;
+}
+
+print(work().x);

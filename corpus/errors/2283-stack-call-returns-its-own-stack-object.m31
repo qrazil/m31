@@ -1,0 +1,17 @@
+// `make` itself is at fault here.
+type Point {
+    int x;
+    int y;
+}
+
+Point make() {
+    Point made = stack(Point(1, 2));
+    return made;
+}
+
+void work() {
+    Point got = stack(make());
+    print(got.x);
+}
+
+work();

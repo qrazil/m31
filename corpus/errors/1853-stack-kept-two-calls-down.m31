@@ -1,0 +1,25 @@
+// The list is reached through two calls.
+type Point {
+    int x;
+    int y;
+}
+
+type Board {
+    List<Point> all = [];
+    Point last = Point(0, 0);
+}
+
+void third(Board board, Point point) {
+    board.all.push(point);
+}
+
+void second(Board board, Point point) {
+    third(board, point);
+}
+
+void work(Board board) {
+    Point point = stack(Point(1, 2));
+    second(board, point);
+}
+
+work(Board());

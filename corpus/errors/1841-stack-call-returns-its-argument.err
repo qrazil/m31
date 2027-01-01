@@ -1,0 +1,4 @@
+corpus/errors/1841-stack-call-returns-its-argument.m31:15:23: `larger` cannot build its result on the stack of the caller: it may return an object that exists already (line 9); leave out `stack`, or build a copy with `stack(clone(..))`
+   |
+15 |     Point got = stack(larger(one, one));
+   |                       ^

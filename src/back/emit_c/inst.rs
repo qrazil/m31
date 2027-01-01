@@ -5,7 +5,7 @@ use super::types::{
     release, retain, to_slot, type_info, typed, value_tag,
 };
 use super::*;
-use crate::middle::ir::{arena_call, plain_call, stack_call, BitCount, Place, Rt};
+use crate::middle::ir::{arena_call, plain_call, room_call, stack_call, BitCount, Place, Rt};
 
 pub(super) fn emit_inst(
     o: &mut String,
@@ -162,11 +162,21 @@ pub(super) fn emit_inst(
                     writeln!(o, "    rt_arena_unhold({}, {old});", args[0]).unwrap();
                     return;
                 }
+                // Nothing is there until the function called next has built
+                // it, and it may have nothing to build.
+                "rt_stack_room" => {
+                    let r = dst.expect("a place has a name");
+                    writeln!(o, "    {r}_at.hdr = (Obj){{0}};").unwrap();
+                    writeln!(o, "    {r} = &{r}_at.hdr;").unwrap();
+                    return;
+                }
                 _ => {}
             }
             // Where the object goes that this makes, if not on the heap.
             let place = if arena_call(func).is_some() {
                 Place::Arena(args[0])
+            } else if room_call(func).is_some() {
+                Place::Room(args[0])
             } else if stack_call(func).is_some() {
                 Place::Stack
             } else {
@@ -174,7 +184,7 @@ pub(super) fn emit_inst(
             };
             let func = &plain_call(func).to_string();
             let args = match place {
-                Place::Arena(_) => &args[1..],
+                Place::Arena(_) | Place::Room(_) => &args[1..],
                 _ => &args[..],
             };
             if is_ffi {
@@ -271,6 +281,11 @@ pub(super) fn emit_inst(
                         let ti = type_info(types, f.ty_of(*d));
                         writeln!(o, "    {d}_at.hdr = RT_STACK_HDR({ti});").unwrap();
                         a.insert(0, format!("(RtPlace){{ &{d}_at.hdr, 0 }}"));
+                    }
+                    Place::Room(r) => {
+                        let ti = type_info(types, f.ty_of(*d));
+                        writeln!(o, "    *{r} = RT_STACK_HDR({ti});").unwrap();
+                        a.insert(0, format!("(RtPlace){{ {r}, 0 }}"));
                     }
                 }
             }
@@ -604,6 +619,10 @@ fn alloc(o: &mut String, types: &[TypeDef], dst: Value, tid: u32, ti: &str, plac
         Place::Stack => {
             writeln!(o, "    {dst}_at.hdr = RT_STACK_HDR({ti});").unwrap();
             writeln!(o, "    {dst} = &{dst}_at.hdr;")
+        }
+        Place::Room(r) => {
+            writeln!(o, "    *{r} = RT_STACK_HDR({ti});").unwrap();
+            writeln!(o, "    {dst} = {r};")
         }
     }
     .unwrap();

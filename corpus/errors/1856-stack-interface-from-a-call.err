@@ -1,0 +1,4 @@
+corpus/errors/1856-stack-interface-from-a-call.m31:19:23: this call gives back an interface, and the size of the object behind it is not known at compile time, so it cannot be built on the stack
+   |
+19 |     Shape got = stack(shape());
+   |                       ^

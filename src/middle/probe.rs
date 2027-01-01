@@ -219,6 +219,9 @@ pub fn frame_objects(f: &Func, types: &[TypeDef]) -> BTreeMap<Value, FrameObject
                 };
                 (*d, words)
             }
+            Inst::Call {
+                dst: Some(d), func, ..
+            } if func == "rt_stack_room" => (*d, 0),
             _ => continue,
         };
         // The header is 16 bytes with heap watch, a collection's own part at

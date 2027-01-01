@@ -1,0 +1,1 @@
+Built with heap watch (-DRT_HEAPWATCH) in every build: that it has no books of objects in a frame is what this tests (scripts/run.sh, hw_flag).

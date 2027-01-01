@@ -1,0 +1,4 @@
+corpus/errors/2285-stack-result-sent.m31:13:15: cannot send the `Point` built on the stack at line 12 to another thread: it ends with its block; send `clone(..)` of it, or build it without `stack`
+   |
+13 | send(channel, got);
+   |               ^

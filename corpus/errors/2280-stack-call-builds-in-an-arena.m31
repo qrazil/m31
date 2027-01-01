@@ -1,0 +1,16 @@
+// An object is in the arena or in the frame.
+type Node {
+    int number;
+    Option<Node> next = Option<Node>.None;
+}
+
+Node make(Arena arena) {
+    return arena.make(Node(1));
+}
+
+void work(Arena arena) {
+    Node got = stack(make(arena));
+    print(got.number);
+}
+
+work(Arena());

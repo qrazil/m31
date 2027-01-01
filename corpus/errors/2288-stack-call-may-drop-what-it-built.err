@@ -1,0 +1,4 @@
+corpus/errors/2288-stack-call-may-drop-what-it-built.m31:19:29: `open_log` cannot build its result on the stack of the caller: once it has built one it may build or return another (line 13); leave out `stack`, or build a copy with `stack(clone(..))`
+   |
+19 |     Option<Log> got = stack(open_log(""));
+   |                             ^

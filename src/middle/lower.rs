@@ -826,7 +826,8 @@ pub fn lower_checked(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
             }
         }
         // First, while every instruction still has its line.
-        crate::middle::stack::check(&m)?;
+        crate::middle::stack_calls::settle(&mut m)?;
+        crate::middle::stack::check(&mut m)?;
         if let Err(names) = crate::middle::views::settle(&mut m)? {
             boxed.extend(names);
             continue;
@@ -1707,7 +1708,8 @@ impl Lowerer {
             "instruction after terminator"
         );
         match self.place {
-            ir::Place::Heap => {}
+            // Nobody has a caller's place while lowering (stack_calls.rs).
+            ir::Place::Heap | ir::Place::Room(_) => {}
             ir::Place::Arena(arena) => self.build_in(arena, &mut i),
             ir::Place::Stack => self.build_here(&mut i),
         }

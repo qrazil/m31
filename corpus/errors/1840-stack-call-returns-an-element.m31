@@ -1,0 +1,16 @@
+// A function that gives back what a list holds has nothing to build.
+type Point {
+    int x;
+    int y;
+}
+
+Point first(List<Point> points) {
+    return points[0];
+}
+
+void work(List<Point> points) {
+    Point got = stack(first(points));
+    print(got.x);
+}
+
+work([Point(1, 2)]);

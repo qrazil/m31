@@ -1,0 +1,33 @@
+// One implementation that gives back what exists is enough.
+type Point {
+    int x;
+    int y;
+}
+
+interface Source {
+    Point next();
+}
+
+type Fresh {
+    int number;
+}
+
+Point Fresh.next() {
+    return Point(number, number);
+}
+
+type Same {
+    Point held;
+}
+
+Point Same.next() {
+    return held;
+}
+
+void work(Source source) {
+    Point got = stack(source.next());
+    print(got.x);
+}
+
+work(Fresh(1));
+work(Same(Point(1, 1)));

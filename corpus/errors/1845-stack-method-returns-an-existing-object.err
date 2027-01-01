@@ -1,0 +1,4 @@
+corpus/errors/1845-stack-method-returns-an-existing-object.m31:28:29: `next` gives back what `Same.next` returns, and `Same.next` cannot build its result on the stack of the caller: it may return an object that exists already (line 24); leave out `stack`, or build a copy with `stack(clone(..))`
+   |
+28 |     Point got = stack(source.next());
+   |                             ^

@@ -1,0 +1,25 @@
+// Only the last call of many keeps it.
+type Point {
+    int x;
+    int y;
+}
+
+type Board {
+    List<Point> all = [];
+    Point last = Point(0, 0);
+}
+
+void down(Board board, Point point, int depth) {
+    if (depth == 0) {
+        board.last = point;
+        return;
+    }
+    down(board, point, depth - 1);
+}
+
+void work(Board board) {
+    Point point = stack(Point(1, 2));
+    down(board, point, 3);
+}
+
+work(Board());

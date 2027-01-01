@@ -1,0 +1,7 @@
+// `split` is not written in the language, so there is no second version of it.
+void work(str text) {
+    List<str> got = stack(text.split(","));
+    print(got.size());
+}
+
+work("a,b");

@@ -1,0 +1,4 @@
+corpus/errors/1849-stack-result-returned.m31:13:5: cannot return the `Point` built on the stack at line 12: it ends with its block; return `clone(..)` of it, or build it without `stack`
+   |
+13 |     return got;
+   |     ^
