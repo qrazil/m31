@@ -67,16 +67,16 @@ void lists(Log log) {
 }
 
 void arrays(Log log) {
-    Array<Shape> a = [sq(log, 2), line(3), Dot()];
+    List<Shape> a = [sq(log, 2), line(3), Dot()];
     a[0] = a[1];
     flush(log, "array slot");
     a[2] = sq(log, 4);
-    Array<Shape> b = clone(a);
+    List<Shape> b = clone(a);
     a[2] = line(1);
     flush(log, "still in the clone");
     b.reverse();
     print(b[0].area());
-    Array<Shape> r = [sq(log, 5); 2];
+    List<Shape> r = [sq(log, 5); 2];
     print(r[1].area());
 }
 

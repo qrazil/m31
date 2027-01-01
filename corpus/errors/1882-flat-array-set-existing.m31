@@ -1,0 +1,10 @@
+// So does a place in the array.
+type Point {
+    int x;
+    int y;
+}
+
+Point first = Point(1, 2);
+Array<Point> points = [Point(0, 0); 2];
+points[1] = first;
+print(points[1].x);

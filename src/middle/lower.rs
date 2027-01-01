@@ -369,7 +369,7 @@ pub struct Lowerer {
     place: ir::Place,
     /// What `stack(..)` built in this function so far.
     frame: stack::Frame,
-    /// The items of FlatLists this function refers to (flat.rs).
+    /// The items of FlatLists and arrays this function refers to (flat.rs).
     items: flat::Items,
     /// Set while an expression is lowered that may run never, or again in
     /// the same block: where it is written.
@@ -677,6 +677,18 @@ fn ty_shown(p: &Program, t: Ty) -> String {
     }
 }
 
+/// Whether the declaration of this name is an instance of a collection or a
+/// channel.
+fn is_builtin(name: &str) -> bool {
+    matches!(
+        name.split_once('$'),
+        Some((
+            "Array" | "List" | "FlatList" | "Map" | "OrderedMap" | "Chan",
+            _
+        ))
+    )
+}
+
 /// The representation of a type that is not a declared one.
 fn builtin_ir(t: Ty) -> IrTy {
     match t {
@@ -700,19 +712,37 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
         .enumerate()
         .map(|(i, t)| (t.name.as_str(), i))
         .collect();
-    let of = |i: usize| -> IrTy {
+    let base = |mut i: usize| -> Result<usize, Ty> {
         // A distinct type is represented as its base. A chain of them ends:
         // one that led back to itself was refused before this.
-        let mut i = i;
         while let Some(base) = p.types[i].distinct_base {
             let Ty::User(x) = base else {
-                return builtin_ir(base);
+                return Err(base);
             };
             match ids.get(p.ty_exprs[x as usize].name.as_str()) {
                 Some(j) => i = *j,
                 None => break,
             }
         }
+        Ok(i)
+    };
+    // Whether an array of this type holds the objects themselves. Nobody can
+    // tell in a type whose objects never change, and one without fields is a
+    // single object.
+    let flat = |elem: Ty| {
+        let Ty::User(x) = elem else { return false };
+        let i = ids.get(p.ty_exprs[x as usize].name.as_str());
+        i.and_then(|i| base(*i).ok()).is_some_and(|i| {
+            let t = &p.types[i];
+            let other = t.is_enum || t.is_interface || t.is_const || t.name == ir::ARENA;
+            !other && !t.fields.is_empty() && !is_builtin(&t.name)
+        })
+    };
+    let of = |i: usize| -> IrTy {
+        let i = match base(i) {
+            Ok(i) => i,
+            Err(t) => return builtin_ir(t),
+        };
         let t = &p.types[i];
         let id = i as u32;
         if value_enum.contains_key(&t.name) {
@@ -722,6 +752,7 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
             return IrTy::Iface(id);
         }
         IrTy::Ref(match t.name.split_once('$').map(|(head, _)| head) {
+            Some("Array") if flat(t.fields[0].ty) => Rt::FlatArray(id),
             Some("Array") => Rt::Array(id),
             Some("List") => Rt::List(id),
             Some("FlatList") => Rt::FlatList(id),
@@ -914,17 +945,7 @@ fn value_enums(p: &Program, forced: &BTreeSet<String>) -> HashMap<String, u32> {
     // Monomorphisation planted the type arguments as the declaration's
     // `$t0`/`$t1` fields (src/middle/mono/, `builtin_decl`).
     for t in &p.types {
-        let container = [
-            "Array$",
-            "List$",
-            "FlatList$",
-            "Map$",
-            "OrderedMap$",
-            "Chan$",
-        ]
-        .iter()
-        .any(|k| t.name.starts_with(k));
-        if container {
+        if is_builtin(&t.name) {
             for f in &t.fields {
                 if let Some(j) = decl_of(f.ty) {
                     forced.insert(p.types[j].name.clone());
@@ -1265,13 +1286,7 @@ impl Lowerer {
                 is_enum: t.is_enum,
                 is_value: self.value_enum.contains_key(&t.name),
                 is_interface: t.is_interface,
-                is_chan: t.name.starts_with("Chan$")
-                    || t.name.starts_with("Array$")
-                    || t.name.starts_with("List$")
-                    || t.name.starts_with("FlatList$")
-                    || t.name.starts_with("Map$")
-                    || t.name.starts_with("OrderedMap$")
-                    || t.name == ir::ARENA,
+                is_chan: is_builtin(&t.name) || t.name == ir::ARENA,
                 is_distinct: t.distinct_base.is_some(),
                 is_frozen: t.is_const,
                 vtable: Vec::new(),

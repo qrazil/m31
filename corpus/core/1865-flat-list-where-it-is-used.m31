@@ -82,6 +82,18 @@ int frozen() {
     return sum + fixed[1].side;
 }
 
+Square triple(int side) {
+    return Square(side * 3);
+}
+
+/* What a call builds goes into a list that a constant is made of later. */
+int filled() {
+    FlatList<Square> squares = [triple(1)];
+    squares.push(triple(2));
+    const FlatList<Square> fixed = squares;
+    return fixed[1].side;
+}
+
 int first_side(const FlatList<Square> squares) {
     return squares[0].side;
 }
@@ -106,6 +118,7 @@ print(biggest(seven).side);
 each(row(2), (Square square) => print(square.side));
 print(find(row(5), 4).or(Square(0)).side);
 print(frozen());
+print(filled());
 print(first_side(board.squares));
 List<FlatList<Square>> rows = [row(1), row(2), []];
 rows[2].push(clone(rows[1].pop()));

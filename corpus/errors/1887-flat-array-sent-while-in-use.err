@@ -1,0 +1,4 @@
+corpus/errors/1887-flat-array-sent-while-in-use.m31:10:5: this sends away the array that `first` (line 9) is an item of, and it is used after this; use a copy, `clone(..)`, or do this when it is not used any more
+   |
+10 |     send(out, points);
+   |     ^

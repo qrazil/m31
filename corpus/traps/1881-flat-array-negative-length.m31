@@ -1,0 +1,14 @@
+// The length is checked before an item is built.
+type Point {
+    int x;
+    int y;
+}
+
+Point noisy() {
+    print("built");
+    return Point(1, 2);
+}
+
+int count = 0 - 1;
+Array<Point> points = [noisy(); count];
+print(points.size());

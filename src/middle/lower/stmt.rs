@@ -215,13 +215,14 @@ impl Lowerer {
                 if !self.accept(&mut val, ty) {
                     return Err(Diag::new(value.span(), self.mismatch(ty, val.ty)));
                 }
-                if val.v.is_some_and(|v| self.is_item(v)) {
+                if let Some(v) = val.v.filter(|v| self.is_item(*v)) {
                     return Err(Diag::new(
                         value.span(),
                         format!(
-                            "this is an item inside a FlatList, and `{name}` is a variable that \
+                            "this is an item inside {}, and `{name}` is a variable that \
                              is given more than one object; remember the index of the item, or \
-                             assign a copy with `clone(..)`"
+                             assign a copy with `clone(..)`",
+                            self.holder_of(v)
                         ),
                     ));
                 }

@@ -1,0 +1,9 @@
+// The same bound as for any array.
+type Point {
+    int x;
+    int y;
+}
+
+Array<Point> points = [Point(1, 2); 3];
+int place = points.size();
+print(points[place].x);

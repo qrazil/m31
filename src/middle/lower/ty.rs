@@ -221,17 +221,29 @@ impl Lowerer {
         self.builtin_elem(t, "Chan$")
     }
 
-    /// The element type of an `Array<T>` or `List<T>`, if it is one.
+    /// The element type of a `List<T>` or of an `Array<T>` that is not flat,
+    /// if it is one.
     pub(super) fn seq_elem(&self, t: Ty) -> Option<Ty> {
+        if self.is_flat_array(t) {
+            return None;
+        }
         self.builtin_elem(t, "Array$")
             .or_else(|| self.builtin_elem(t, "List$"))
     }
 
-    /// The item type of a `FlatList<T>`, if it is one: a struct. Apart from
-    /// `seq_elem`, because nothing that moves an element as one machine word
-    /// serves it.
+    /// The item type of a `FlatList<T>` or of an `Array<T>` of structs, if it
+    /// is one. Apart from `seq_elem`, because nothing that moves an element as
+    /// one machine word serves it.
     pub(super) fn flat_elem(&self, t: Ty) -> Option<Ty> {
+        if self.is_flat_array(t) {
+            return self.builtin_elem(t, "Array$");
+        }
         self.builtin_elem(t, "FlatList$")
+    }
+
+    /// Whether `t` is an `Array<T>` that holds the structs themselves.
+    pub(super) fn is_flat_array(&self, t: Ty) -> bool {
+        matches!(self.irty(t), IrTy::Ref(Rt::FlatArray(_)))
     }
 
     pub(super) fn is_list(&self, t: Ty) -> bool {

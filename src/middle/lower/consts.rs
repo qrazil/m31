@@ -446,7 +446,7 @@ impl Lowerer {
             return matches!(m, "reverse" | "sort");
         }
         if self.flat_elem(t).is_some() {
-            return m != "size";
+            return !matches!(m, "size" | "slice");
         }
         if self.map_kv(t).is_some() {
             return matches!(m, "set" | "remove" | "clear");
@@ -654,7 +654,7 @@ impl Lowerer {
         match t {
             Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Bytes => return Ok(()),
             Ty::User(_) if self.base_of(t).is_none() => {
-                if let Some(e) = self.seq_elem(t) {
+                if let Some(e) = self.const_elem(t) {
                     return self.check_const_ty_in(e, span, seen);
                 }
                 if let Some((k, v)) = self.map_kv(t) {
@@ -711,7 +711,7 @@ impl Lowerer {
     /// fields and an object, not a collection, enum, interface, channel or
     /// distinct type.
     fn const_struct(&self, t: Ty) -> Option<u32> {
-        if self.base_of(t).is_some() || self.seq_elem(t).is_some() || self.map_kv(t).is_some() {
+        if self.base_of(t).is_some() || self.const_elem(t).is_some() || self.map_kv(t).is_some() {
             return None;
         }
         let tid = self.tdef_of(t)?;
@@ -897,6 +897,12 @@ impl Lowerer {
         Ok(CVal::Obj((self.static_objs.len() - 1) as u32))
     }
 
+    /// The element type of a List or an Array of any kind.
+    fn const_elem(&self, t: Ty) -> Option<Ty> {
+        let flat = self.flat_elem(t).filter(|_| self.is_flat_array(t));
+        self.seq_elem(t).or(flat)
+    }
+
     /// The element type a sequence literal is written in: an Array's or a
     /// List's element, or for `bytes` an int, since a byte is an int from 0
     /// to 255 (§3.10).
@@ -904,7 +910,7 @@ impl Lowerer {
         if want == Ty::Bytes {
             return Ok(Ty::Int);
         }
-        self.seq_elem(want).ok_or_else(|| {
+        self.const_elem(want).ok_or_else(|| {
             Diag::new(
                 span,
                 format!("a sequence literal cannot be {}", self.tyname(want)),
@@ -1212,6 +1218,15 @@ impl Lowerer {
             StaticObj::List {
                 elem: self.irty(elem),
                 slots,
+            }
+        } else if self.is_flat_array(want) {
+            let items = slots.iter().map(|s| match s {
+                StaticSlot::Obj(i) => *i,
+                _ => unreachable!("a struct is an object"),
+            });
+            StaticObj::FlatArray {
+                elem: self.irty(elem),
+                items: items.collect(),
             }
         } else {
             StaticObj::Array {

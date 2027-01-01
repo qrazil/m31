@@ -1,0 +1,101 @@
+/* What the structs of an array hold is counted and released like anywhere
+ * else, on the heap, in an arena and on the stack. */
+type Trace {
+    str name;
+}
+
+void Trace.drop() {
+    print("drop " + name);
+}
+
+type Item {
+    str name;
+    Option<Trace> trace;
+    List<int> numbers;
+}
+
+int Item.cmp(Item other) {
+    return name.size() - other.name.size();
+}
+
+Item build(str name) {
+    return Item(name + "!", Option<Trace>.Some(Trace(name)), [name.size()]);
+}
+
+type Counter {
+    int next;
+}
+
+int Counter.take() {
+    next = next + 1;
+    return next;
+}
+
+void on_heap() {
+    Counter counter = Counter(0);
+    Array<Item> items = [build("n" + counter.take().to_str()); 3];
+    items[0].numbers.push(8);
+    print(items[0].numbers.size() * 10 + items[1].numbers.size());
+    print("set");
+    items[1] = build("new");
+    print("reverse");
+    items.reverse();
+    print(items[0].name + items[1].name + items[2].name);
+    items.sort();
+    print(items[0].name + items[1].name + items[2].name);
+    print("end");
+}
+
+void on_stack() {
+    Array<Item> items = stack([build("one"), build("two")]);
+    items[0] = build("three");
+    print(items[0].name);
+}
+
+Option<int> stops(int place) {
+    Array<Item> items = [build("before"), Item("x", Option<Trace>.None, [pick(place)?]), build("after")];
+    return Option<int>.Some(items.size());
+}
+
+Option<int> pick(int place) {
+    if (place == 0) {
+        return Option<int>.None;
+    }
+    return Option<int>.Some(place);
+}
+
+type Name {
+    str text;
+}
+
+type Entry {
+    Name name;
+    int number;
+}
+
+int in_arena(int count) {
+    Arena arena = Arena();
+    Array<Entry> entries = arena.make([Entry(Name("a"), 1); count]);
+    entries[1].name = Name("heap");
+    entries[2] = Entry(arena.make(Name("arena")), 3);
+    Array<Entry> out = clone(entries);
+    Array<Entry> part = entries.slice(1, 3);
+    return part[0].name.text.size() * 100 + part[1].name.text.size() * 10 + out.size() + entries[0].number;
+}
+
+Array<Entry> outside() {
+    Arena arena = Arena();
+    Name name = arena.make(Name("kept"));
+    return [Entry(name, 1); 2];
+}
+
+on_heap();
+on_stack();
+print(stops(0).or(5));
+print(stops(4).or(5));
+print(in_arena(5));
+Array<Entry> kept = outside();
+print(kept[1].name.text);
+Array<Array<Entry>> rows = [outside(), outside()];
+rows[1][0].number = 6;
+print(rows[1][0].number + rows[0][0].number);

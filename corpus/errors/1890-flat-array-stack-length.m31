@@ -1,0 +1,12 @@
+// The length has to be known to build it in the frame.
+type Point {
+    int x;
+    int y;
+}
+
+void work(int count) {
+    Array<Point> points = stack([Point(1, 2); count]);
+    print(points.size());
+}
+
+work(3);

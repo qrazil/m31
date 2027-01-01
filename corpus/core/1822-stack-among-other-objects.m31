@@ -127,7 +127,7 @@ match (table.get("b")) {
     case None: {
     }
 }
-Array<Get> getters = stack([() => 1, () => 2]);
+List<Get> getters = stack([() => 1, () => 2]);
 print(getters[1].get());
 bytes big = stack([0; 3000]);
 print(big.size());

@@ -1,0 +1,4 @@
+corpus/errors/1885-flat-array-item-stored.m31:9:5: `points[..]` is an item inside an Array and is put in a collection here; it ends with the array, so keep a copy: `clone(..)`
+  |
+9 | kept.push(points[0]);
+  |     ^

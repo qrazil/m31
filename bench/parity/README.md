@@ -121,10 +121,10 @@ nine places. Both sides use the same loop order and expression shapes, with
 same bits.
 *Fairness: same algorithm, with two differences that belong to m31's cost.
 (1) m31's `math.sqrt` is a software routine in `lib/math.m31` and C's
-`sqrt` is one instruction (S1 makes it a built-in). (2) Representation: m31
-holds the bodies as an `Array<Body>` of references and each field access is
-a pointer chase and a mutability check on store, where C has an array of
-structs.*
+`sqrt` is one instruction (S1 makes it a built-in). (2) Representation: the
+bodies are side by side in an `Array<Body>` (docs/reference.md §3.9) as in C's
+array of structs, each behind the 8-byte header of an object, and a store into
+one checks whether it may be changed.*
 
 **spectral** measures floats over arrays. The Benchmarks Game spectral-norm
 with N = 3000 and ten power-method rounds. `A(i, j)` is recomputed in the

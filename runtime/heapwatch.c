@@ -2540,7 +2540,7 @@ static int64_t hw_buffer_bytes(const Obj *o, const TypeInfo *ty) {
     }
     if (ty->canon == &rt_flat_type) {
         const Flat *l = (const Flat *)o;
-        return l->cap == 0 ? 0 : l->cap * (int64_t)l->step + (int64_t)RT_FLAT_HEAD;
+        return l->cap == 0 || l->fixed ? 0 : l->cap * (int64_t)l->step + (int64_t)RT_FLAT_HEAD;
     }
     if (ty == &rt_bytes_type) return ((const Bytes *)o)->cap;
     if (ty == &rt_map_type || ty == &rt_insmap_type) {

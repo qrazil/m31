@@ -1,0 +1,15 @@
+// Objects behind an interface have no one size.
+interface Shape {
+    int area();
+}
+
+type Square {
+    int side;
+}
+
+int Square.area() {
+    return side * side;
+}
+
+Array<Shape> shapes = [Square(1), Square(2)];
+print(shapes[1].area());

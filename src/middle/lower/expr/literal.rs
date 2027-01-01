@@ -352,8 +352,13 @@ impl Lowerer {
             return Err(Diag::new(
                 span,
                 format!(
-                    "write {} as a literal: `[a, b]` or `[]`",
-                    a_or_an(&self.tyname(ty))
+                    "write {} as a literal: `[a, b]`{} or `[]`",
+                    a_or_an(&self.tyname(ty)),
+                    if self.is_flat_array(ty) {
+                        ", `[x; n]`,"
+                    } else {
+                        ""
+                    }
                 ),
             ));
         }

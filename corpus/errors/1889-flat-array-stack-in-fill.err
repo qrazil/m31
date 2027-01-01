@@ -1,0 +1,4 @@
+corpus/errors/1889-flat-array-stack-in-fill.m31:13:31: `stack` cannot be used in the item that `[x; n]` repeats: the object would live until the block ends, and this may run never or many times before that. Build it in a statement of its own
+   |
+13 |     Array<Line> lines = [Line(stack(Point(1, 2)), Point(3, 4)); count];
+   |                               ^

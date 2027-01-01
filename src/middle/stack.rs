@@ -72,7 +72,7 @@ fn settled(m: &Module) -> Result<BTreeSet<(usize, usize, usize)>, Diag> {
             let life = Life::of_site(&around, fi, site, &made);
             let fate = keeps.at(fi, site.val);
             // What leads to itself cannot move.
-            if fate.kept() || fate.returned() || (site.moved && life.looped) {
+            if fate.kept() || fate.returned() || (site.moved.is_some() && life.looped) {
                 return Err(life.outlives_function().in_module(&source.module));
             }
             if let Some(d) = life.outlives_block() {
@@ -366,9 +366,9 @@ impl<'a> Life<'a> {
     }
 
     fn too_unclear(&self) -> String {
-        if self.site.moved {
+        if let Some(into) = self.site.moved {
             return format!(
-                "this `{}` cannot be built in a FlatList: the function that returns it may keep it",
+                "this `{}` cannot be built in {into}: the function that returns it may keep it",
                 self.site.shown
             );
         }
@@ -423,7 +423,7 @@ impl<'a> Life<'a> {
                         _ => unreachable!("matched above"),
                     };
                     if let Some(fate) = self.fate(i, k) {
-                        let kept = fate.kept() || (self.site.moved && fate.stored());
+                        let kept = fate.kept() || (self.site.moved.is_some() && fate.stored());
                         if kept && self.builds(i) && k + 1 == args.len() {
                             return Some(self.maker_keeps(i));
                         }
@@ -481,7 +481,7 @@ impl<'a> Life<'a> {
             let f = &self.m.funcs[fi];
             let room = *f.params.last().expect("the place it builds in");
             let fate = self.keeps.at(fi, room);
-            if !(fate.kept() || (self.site.moved && fate.stored())) {
+            if !(fate.kept() || (self.site.moved.is_some() && fate.stored())) {
                 continue;
             }
             let site = StackSite {
@@ -491,10 +491,10 @@ impl<'a> Life<'a> {
             let made = made_by(self.m, f);
             let life = Life::of_site(&all, fi, &site, &made);
             let out = life.line_out();
-            if self.site.moved && out.is_none() {
+            if let Some(into) = self.site.moved.filter(|_| out.is_none()) {
                 return format!(
                     "the `{}` that `{}` returns may be put in something it leads to itself, so \
-                     it cannot be moved into a FlatList; put a copy in it with `clone(..)`",
+                     it cannot be moved into {into}; put a copy in it with `clone(..)`",
                     self.site.shown,
                     called(name)
                 );
@@ -507,10 +507,10 @@ impl<'a> Life<'a> {
                 format!(" of module `{module}`")
             };
             let (name, shown) = (called(name), &self.site.shown);
-            if self.site.moved {
+            if let Some(into) = self.site.moved {
                 return format!(
                     "`{name}` may keep the `{shown}` it returns (line {line}{of}), so it cannot \
-                     be built in a FlatList; put a copy in it with `clone(..)`"
+                     be built in {into}; put a copy in it with `clone(..)`"
                 );
             }
             return format!(
@@ -755,9 +755,9 @@ pub(super) fn builds(i: &Inst, room: Value) -> bool {
     }
 }
 
-/// The content of the last argument goes into a FlatList, the object does not.
+/// The content of the last argument goes into the first, the object does not.
 fn moves(func: &str) -> bool {
-    matches!(func, "rt_flat_push" | "rt_flat_set")
+    matches!(func, "rt_flat_push" | "rt_flat_put" | "rt_flat_set")
 }
 
 fn puts(func: &str) -> bool {

@@ -1,0 +1,4 @@
+corpus/errors/1888-flat-array-push.m31:8:7: Array<Point> has no method `push`; it has `size`, `sort`, `reverse` and `slice`, and a fixed length: a FlatList or a List can change it
+  |
+8 | points.push(Point(3, 4));
+  |       ^
