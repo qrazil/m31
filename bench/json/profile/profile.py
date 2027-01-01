@@ -192,7 +192,7 @@ def parse_category(f):
         return "numbers"
     if "did_index" in f.inlined:
         return "structural index"
-    if f.name in ("rt_list_push", "rt_list_take"):
+    if f.name in ("rt_list_push", "rt_list_push_ref", "rt_list_take", "rt_list_pop", "rt_list_room"):
         return "list push"
     if f.name == "rt_stack_check":
         return "stack probe"

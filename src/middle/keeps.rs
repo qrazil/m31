@@ -279,7 +279,8 @@ fn runtime(func: &str) -> Runtime {
         }
         // Text and bytes, one by one: a raw address (`rt_str_data_addr`)
         // says nothing about the object it came from, and is not here.
-        "rt_map_slots"
+        "rt_list_room"
+        | "rt_map_slots"
         | "rt_has_slot"
         | "rt_put_word"
         | "rt_put_text"
@@ -332,7 +333,8 @@ fn runtime(func: &str) -> Runtime {
 pub fn is_own(func: &str) -> bool {
     matches!(
         func,
-        "rt_list_take"
+        "rt_list_room"
+            | "rt_list_take"
             | "rt_map_take"
             | "rt_map_slots"
             | "rt_has_slot"
@@ -385,6 +387,7 @@ pub fn changes_first(func: &str) -> bool {
             | "rt_bytes_truncate"
             | "rt_bytes_room"
             | "rt_bytes_to_text"
+            | "rt_list_room"
             | "rt_put_word"
             | "rt_put_text"
     )

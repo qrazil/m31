@@ -1586,7 +1586,16 @@ static inline void lst_grow(Lst *l, int64_t per) {
     l->cap = cap;
 }
 
-void rt_list_push(Obj *o, int64_t v) {
+void rt_list_room(Obj *o, int64_t n) {
+    rt_check_mutable(o);
+    Lst *l = (Lst *)o;
+    if (n <= l->cap) return;
+    if (n > INT64_MAX / 16) rt_trap("out of memory");
+    l->data = buf_grow(&l->hdr, l->data, slot_bytes(0, l->cap, 1), slot_bytes(0, n, 1));
+    l->cap = n;
+}
+
+void rt_list_push_ref(Obj *o, int64_t v) {
     rt_check_mutable(o);
     Lst *l = (Lst *)o;
     lst_grow(l, 1);

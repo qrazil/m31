@@ -842,6 +842,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_str_ends_with",
         "rt_str_parse_int",
         "rt_list_push",
+        "rt_list_room",
         "rt_list_pop",
         "rt_list_insert",
         "rt_list_remove_at",

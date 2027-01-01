@@ -1425,7 +1425,16 @@ RT_ACCESSOR void rt_index_set_at2(Obj *o, int64_t ptr, int64_t len, int64_t i, R
 }
 
 void    rt_list_push2(Obj *o, RtIface v);
-void    rt_list_push(Obj *o, int64_t v);
+void    rt_list_push_ref(Obj *o, int64_t v); /* any push; rt_list_push is the usual one */
+/* Inline for a list of values that are no references and have room. */
+RT_ACCESSOR void rt_list_push(Obj *o, int64_t v) {
+    Lst *l = (Lst *)o;
+    if (l->elem == NULL && l->len < l->cap && (o->flags & RC_F_LOCKED) == 0) {
+        l->data[l->len++] = v;
+    } else {
+        rt_list_push_ref(o, v);
+    }
+}
 Obj    *rt_seq_clone(Obj *o);         /* shallow copy of an array or list */
 Obj    *rt_seq_slice(Obj *o, int64_t from, int64_t to);  /* the same, of a range */
 Obj    *rt_str_clone(Obj *o);         /* a str copy with its own refcount */
@@ -1655,6 +1664,7 @@ extern const TypeInfo rt_insmap_type;
 
 Obj    *rt_insmap_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
 /* lib/encoding/json.m31 (rt.c). */
+void    rt_list_room(Obj *l, int64_t n); /* capacity for `n` elements of one slot */
 void    rt_list_take(Obj *l, Obj *from, int64_t start);
 void    rt_map_take(Obj *m, Obj *names, int64_t start, Obj *values);
 

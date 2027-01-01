@@ -505,6 +505,9 @@ void check_copy_depth(int level) {
  * False if a string holds a control character or is never closed. */
 bool did_index_structure(str text, List<int> positions, List<int> backslashes) {
     int size = text.size();
+    /* More than a usual text has, so the list does not grow. It is not touched
+     * before it is used, and then it takes no memory. */
+    __list_room(positions, size / 4 + 16);
     /* Carried from block to block: is the first byte escaped (1), inside a
      * string (-1), and a continuation of a run (1). */
     int escaped_carry = 0;
@@ -736,6 +739,8 @@ Result<Value, Error> value(Parser parser, Arena arena) {
     }
 }
 
+// Make `list` ready to take `count` elements without growing.
+prim void __list_room(List<int> list, int count);
 /* Move the elements of `from` at `start` and after to `items`, which is empty,
  * with room for exactly those. */
 prim void __list_take(List<Value> items, List<Value> from, int start);
