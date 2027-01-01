@@ -1311,7 +1311,7 @@ impl Lowerer {
     }
 
     /// Lay an OrderedMap out the way the runtime would have left it
-    /// (runtime/rt.c, "ordered map"): the entries in source order with room
+    /// (runtime/rt.c, "OrderedMap"): the entries in source order with room
     /// for a power of two of them, from 8, and above 8 an index of twice as
     /// many words.
     fn add_ordered_map(&mut self, kt: Ty, vt: Ty, entries: Vec<(CVal, CVal)>) -> CVal {

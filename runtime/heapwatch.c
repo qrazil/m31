@@ -1743,7 +1743,7 @@ static void hw_fresh_collection(Obj *o) {
             Obj *v = (Obj *)(intptr_t)d[i * w];
             if (v != NULL) hw_trace_store(o, v, HW_WHERE_ELEM);
         }
-    } else if (c == &rt_map_type || c == &rt_omap_type) {
+    } else if (c == &rt_map_type || c == &rt_insmap_type) {
         Map *m = (Map *)o;
         for (int64_t i = 0; i < m->cap; i++) {
             if (m->slots[i].state != SLOT_FULL) continue;

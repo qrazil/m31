@@ -299,6 +299,10 @@ struct TypeInfo {
     const char  *name;
     const RtField *fields;
     uint32_t     nfields;
+    /* Releasing such an object may run a destructor, its own or one of
+     * something it holds: it goes through the queue, which keeps the order
+     * (rt.c, "releasing a graph"; src/middle/ordered.rs). */
+    bool         ordered;
 };
 
 /* Every heap object starts with this: the header word described at
@@ -466,6 +470,48 @@ static inline void rc_dec(Obj *o, const TypeInfo *ty) {
 #endif
 }
 
+/* How deep objects free each other directly before the rest goes to the
+ * queue. Data decides how long a chain is, and everything here has to fit in
+ * the guard below a green thread's stack (runtime/greenthread.h,
+ * RT_STACK_GUARD): a release checks no stack. One level is at most a
+ * collection's drop function and two helpers. */
+#define RT_FREE_DEPTH 16
+extern _Thread_local int rt_free_depth;
+
+/* Give back the memory of `o`, which holds nothing any more (rt.c). */
+void rc_free(Obj *o);
+/* Release `o`, whose count is zero, in its turn (rt.c). */
+void rc_release_queued(Obj *o, const TypeInfo *ty);
+
+/* Around the drop function of an object that is freed directly. When the
+ * first says false, the queue has taken the object. */
+static inline bool rt_free_enter(Obj *o, const TypeInfo *ty) {
+    if (__builtin_expect(rt_free_depth >= RT_FREE_DEPTH, 0)) {
+        rc_release_queued(o, ty);
+        return false;
+    }
+    rt_free_depth++;
+    return true;
+}
+
+static inline void rt_free_leave(Obj *o) {
+    rt_free_depth--;
+    rc_free(o);
+}
+
+/* rc_dec for a type of the program that is not `ordered`: `release` is the
+ * type's own function, called directly instead of through the TypeInfo. */
+static inline void rc_dec_to(Obj *o, const TypeInfo *ty, void (*release)(Obj *)) {
+    RT_COUNT_RC(true);
+    RT_CHECK_TY(o, ty);
+    (void)ty;
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) return;
+#ifdef RC_DEBUG
+    if (o->rc == 0) rc_dec_last(o, ty); /* says what is wrong */
+#endif
+    if (__builtin_expect(--o->rc == 0, 0)) release(o);
+}
+
 /* The same for an interface value, which may hold a channel: every type
  * satisfies an interface without methods. A channel is never counted in its
  * header, so the test for one is behind that flag and off the usual path. */
@@ -495,6 +541,7 @@ typedef struct {
     size_t head;
     size_t tail;
     bool   releasing;
+    int    depth;
 } RcDrain;
 
 /* Around the call to a user `drop` body, and nothing else. Between them the
@@ -976,9 +1023,14 @@ extern const TypeInfo rt_arr_val_type;
 extern const TypeInfo rt_arr_ref_type;
 extern const TypeInfo rt_lst_val_type;
 extern const TypeInfo rt_lst_ref_type;
+/* The same for a collection of an `ordered` type. A collection is made as
+ * one of the two above and these differ in nothing else, so what has to
+ * recognise a collection compares `canon`. */
+extern const TypeInfo rt_arr_ord_type, rt_lst_ord_type, rt_map_ord_type, rt_insmap_ord_type;
 /* Never an object's type: the `elem` of a collection of interface values. */
 extern const TypeInfo rt_iface_type;
-extern const RtVt rt_arr_val_vt, rt_arr_ref_vt, rt_lst_val_vt, rt_lst_ref_vt, rt_map_vt, rt_omap_vt, rt_chan_vt;
+extern const RtVt rt_arr_val_vt, rt_arr_ref_vt, rt_lst_val_vt, rt_lst_ref_vt, rt_map_vt, rt_insmap_vt, rt_chan_vt;
+extern const RtVt rt_arr_ord_vt, rt_lst_ord_vt, rt_map_ord_vt, rt_insmap_ord_vt;
 
 /* `fill` is the initial value of every element. There is no null in the
  * language, so an array cannot start with empty slots: the caller must say
@@ -1319,19 +1371,24 @@ void    rt_map_clear(Obj *o);
 /* An OrderedMap is a Map whose slots are used from the front, in the order
  * the keys were first set: `used` of them, of which a removed one stays
  * SLOT_DEAD until the next growth packs the rest. Above 8 slots a hash index
- * of `2 * cap` words follows them in the same block (rt.c, "ordered map").
+ * of `2 * cap` words follows them in the same block (rt.c, "OrderedMap").
  * So everything that only walks the slots -- len, keys, values, clear, drop
- * -- is the Map's own function, and the ones here are those that search. */
-extern const TypeInfo rt_omap_type;
+ * -- is the Map's own function, and the ones here are those that search.
+ *
+ * In C it is an insmap, for insertion order. `ordered` in a TypeInfo and
+ * `_ord` in a name are about the order in which destructors run: an
+ * OrderedMap is released that way only when a key or value may run one, and
+ * its type is then rt_insmap_ord_type, as for a Map. */
+extern const TypeInfo rt_insmap_type;
 
-Obj    *rt_omap_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
-Obj    *rt_omap_clone(Obj *o);
-void    rt_omap_set(Obj *o, int64_t k, int64_t v);
-void    rt_omap_set2(Obj *o, int64_t k, RtIface v);
-int64_t rt_omap_get(Obj *o, int64_t k);
-RtIface rt_omap_get2(Obj *o, int64_t k);
-bool    rt_omap_has(Obj *o, int64_t k);
-void    rt_omap_remove(Obj *o, int64_t k);
+Obj    *rt_insmap_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
+Obj    *rt_insmap_clone(Obj *o);
+void    rt_insmap_set(Obj *o, int64_t k, int64_t v);
+void    rt_insmap_set2(Obj *o, int64_t k, RtIface v);
+int64_t rt_insmap_get(Obj *o, int64_t k);
+RtIface rt_insmap_get2(Obj *o, int64_t k);
+bool    rt_insmap_has(Obj *o, int64_t k);
+void    rt_insmap_remove(Obj *o, int64_t k);
 int64_t rt_list_pop(Obj *o);
 void    rt_list_insert(Obj *o, int64_t i, int64_t v);
 int64_t rt_list_remove_at(Obj *o, int64_t i);

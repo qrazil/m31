@@ -1,0 +1,77 @@
+// Destructors run in the same order through an OrderedMap as through a Map
+// or a list (corpus/core/1620): an owner first, then all it held, then all
+// they held, and the values of one map in the order of their keys. With few
+// entries, with an index, in other collections and behind an interface.
+
+interface Any { }
+
+type Leaf { str name; }
+void Leaf.drop() { print("leaf " + name); }
+
+type Pair { str name; Leaf left; Leaf right; }
+void Pair.drop() { print("pair " + name); }
+
+// No destructor of its own, but what it holds has one.
+type Silent { OrderedMap<str, Pair> first; Leaf second; }
+
+// Two maps side by side, each in an interface value.
+type Both { Any one; Any two; }
+
+type Key { int number; Leaf leaf; }
+int Key.hash() { return number; }
+bool Key.eq(Key other) { return number == other.number; }
+void Key.drop() { print("key " + number.to_str()); }
+
+Pair pair(str s) { return Pair(s, Leaf(s + ".l"), Leaf(s + ".r")); }
+
+OrderedMap<str, Pair> two(str s) { return {"z": pair(s + "1"), "a": pair(s + "2")}; }
+
+void values() {
+    print("-- values");
+    OrderedMap<str, Pair> by = two("m");
+    by.set("z", pair("n"));
+    by.remove("a");
+    by.set("a", pair("o"));
+    OrderedMap<str, Pair> copy = clone(by);
+    by.clear();
+    print("cleared");
+}
+
+void nested() {
+    print("-- nested");
+    List<OrderedMap<str, Pair>> list = [two("p"), two("q")];
+    list.clear();
+    print("-- map of maps");
+    OrderedMap<int, OrderedMap<str, Pair>> maps = {2: two("r"), 1: two("s")};
+    maps.clear();
+    print("-- silent");
+    Silent silent = Silent(two("t"), Leaf("u"));
+}
+
+void interfaces() {
+    print("-- interfaces");
+    Both both = Both(two("v"), two("w"));
+}
+
+void keys() {
+    print("-- keys");
+    OrderedMap<Key, Leaf> by = {};
+    int i = 10;
+    while (i > 0) {
+        by.set(Key(i, Leaf("k" + i.to_str())), Leaf("v" + i.to_str()));
+        i = i - 1;
+    }
+}
+
+void plain() {
+    print("-- plain");
+    OrderedMap<str, List<str>> none = {"a": ["b", "c"]};
+    Both both = Both(none, clone(none));
+}
+
+values();
+nested();
+interfaces();
+keys();
+plain();
+print("done");

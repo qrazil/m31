@@ -549,17 +549,17 @@ fn runtime_name(
         IrTy::Ref(Rt::Array(_)) => "arr",
         t => unreachable!("{func} of a {t:?}"),
     };
-    let ordered = |v: &Value| matches!(f.ty_of(*v), IrTy::Ref(Rt::OrderedMap(_)));
+    let keeps_insertion = |v: &Value| matches!(f.ty_of(*v), IrTy::Ref(Rt::OrderedMap(_)));
     let name = match func {
         "rt_index_get" => format!("rt_{}_get", kind()),
         "rt_index_set" => format!("rt_{}_set", kind()),
         "rt_len_of" => format!("rt_{}_len", kind()),
         "rt_seq_data_addr" => format!("rt_{}_data_addr", kind()),
-        "rt_map_new" if dst.is_some_and(ordered) => "rt_omap_new".to_string(),
+        "rt_map_new" if dst.is_some_and(keeps_insertion) => "rt_insmap_new".to_string(),
         "rt_map_clone" | "rt_map_set" | "rt_map_get" | "rt_map_has" | "rt_map_remove"
-            if ordered(&args[0]) =>
+            if keeps_insertion(&args[0]) =>
         {
-            func.replace("rt_map", "rt_omap")
+            func.replace("rt_map", "rt_insmap")
         }
         _ => func.to_string(),
     };

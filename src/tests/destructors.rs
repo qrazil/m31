@@ -26,7 +26,7 @@ fn a_destructor_alone_earns_a_drop_function_but_no_walk() {
     assert!(
         ti.ends_with(&format!(
             "{{ drop_T{i}, NULL, copy_T{i}, \"G\", NULL, NULL, NULL, \
-             &ti_T{i}, 0, 0, \"G\", NULL, 0 }};"
+             &ti_T{i}, 0, 0, \"G\", NULL, 0, true }};"
         )),
         "drop set, walk NULL, copy for a const snapshot, the name the runtime \
          reports when a const meets a value owning a resource, no `cmp`, \

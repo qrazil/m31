@@ -760,6 +760,7 @@ pub fn lower_program(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
         // After it: remove the bounds checks the program's own
         // comparisons prove, once every access has its final shape.
         crate::middle::prove::prove(&mut m);
+        crate::middle::ordered::mark(&mut m);
         m.verify();
         return Ok(m);
     }
@@ -1161,6 +1162,7 @@ impl Lowerer {
             self.type_pub.push(t.is_pub);
             self.type_const.push(t.is_const);
             self.typedefs.push(TypeDef {
+                ordered: false,
                 name: t.name.clone(),
                 fields,
                 variants,

@@ -295,7 +295,7 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                 writeln!(
                     o,
                     "static const Map k{i} __attribute__((unused)) = \
-                     {{ RT_STATIC_HDR(0, &rt_omap_type), {slots_ref}, {cap}, {len}, {len}, \
+                     {{ RT_STATIC_HDR(0, &rt_insmap_type), {slots_ref}, {cap}, {len}, {len}, \
                      {ks}, {vs}, {kind} }};",
                     len = entries.len(),
                     kind = if *key_is_str { "MK_STR" } else { "MK_INT" },

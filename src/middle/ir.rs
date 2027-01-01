@@ -330,6 +330,9 @@ pub struct TypeDef {
     /// object: what heap watch's ledger and reports call it (`Conn`,
     /// `net.Conn`, `Box<int>`).
     pub display: String,
+    /// Whether releasing a value of this type may run a destructor, its own
+    /// or that of anything it holds (src/middle/ordered.rs).
+    pub ordered: bool,
 }
 
 impl TypeDef {
@@ -860,8 +863,8 @@ pub enum StaticObj {
         table: Vec<Option<(StaticSlot, StaticSlot)>>,
     },
     /// An `OrderedMap`: its entries in order, room for `cap` of them, and
-    /// the words of its index, none for a small one (runtime/rt.c, "ordered
-    /// map").
+    /// the words of its index, none for a small one (runtime/rt.c,
+    /// "OrderedMap").
     OrderedMap {
         key_is_str: bool,
         val: IrTy,
