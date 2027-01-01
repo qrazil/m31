@@ -24,6 +24,7 @@ same outputs.
 | `json-suite` | `tests/json/suite.sh` | `--simd=scalar`, `--doc`, `--pin` |
 | `json-diff` | `tests/json/diff.py` | `--build OUT ... [--simd=scalar]`, `--old/--new [--doc]`, `--oracle python` |
 | `json-bench` | `bench/json/run.py --scratch $M31_JSON_SCRATCH` | `--check`, `--verify`, `--variant simd\|scalar`, `--m31-env K=V` |
+| `json-ab` | `bench/json/ab.py A_ROOT B_ROOT [--files F,G] [--reps N] [--pin C]` | parse and stringify speed of two built trees, interleaved on one core; prints B/A per file, which holds on a throttling host where MB/s do not; needs `M31_JSON_SCRATCH` |
 | `json-profile` | `bench/json/profile/profile.py FILE...` | sampled shares per category for stringify and parse (`--op`); FILE is a path, a document name in `$M31_JSON_SCRATCH/corpus`, or `all`; `--top N` lists the hottest functions; warns when over 5 % of the time is in functions it does not know; needs a release build; x86-64 Linux |
 | `simd-equiv` | `tests/simd/equiv.sh [--arch A]` | every simd lowering against the reference; `CASES=n` (default 1e6); missing qemu/clang/lld is skipped |
 | `ab` | `bench/ab/ab.sh OUT A_ROOT B_ROOT RUNS [PROGRAM...]` | program-wide A/B; each side built as its root's build.sh builds (placement flags from its runtime/arch.sh); `XCFLAGS` adds to both; outputs compared; prints B/A medians and the scan probe's ns/byte |
@@ -94,6 +95,7 @@ Run the gates as `GATE_LOAD_BASE=origin/master ./dev gates-quick` (or
     python3 -I bench/json/table.py --bars S/results/x.json
     python3 -I bench/json/table.py S/results/baseline.json S/results/x.json S/results/y.json
     M31_JSON_SCRATCH=S ./dev json-profile twitter --op stringify --top 20
+    M31_JSON_SCRATCH=S ./dev json-ab ../base . --files canada
     ./dev ab target/tmp/ab S/new/jf1-5 . 11            # A root, B root, runs
     M31_NEO_READER=~/homelab/repo-extractions/neo_reader ./dev nr-build --rev 1979e79 base=../neo-reader-libs head=.
     ./dev parity-run -n 11 --all
