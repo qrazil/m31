@@ -617,9 +617,10 @@ everything. With `--check` it only reports.
 
 It leaves alone: a parameter of a generic function, which is a view for every
 type it may be used with or for none; one the body assigns; one whose type
-cannot change or can hold a resource; a `prim`; and a lambda. It does not mark
-receivers or interface methods: those promises bind code that is not written
-yet, so a person makes them.
+cannot change or can hold a resource; a `prim`; a lambda; and a method a type has through an embedded one, which
+nobody wrote. A method that never changes the object it is called for gets
+`const` in front of its result type. It does not mark interface methods: that
+promise binds code that is not written yet, so a person makes it.
 
 The error itself is off. It is switched on for everybody after the fixer has
 been over the library and the programs; until then the environment variable

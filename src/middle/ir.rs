@@ -1241,6 +1241,8 @@ pub struct ParamSource {
     /// As a diagnostic names it: "`xs` is a `const` parameter".
     pub name: String,
     pub span: Span,
+    /// The object a method is called for: `const` belongs before the method.
+    pub is_receiver: bool,
     /// The parameter does not say `const` and could: it is written in a
     /// function that is not generic, its type can change and owns no
     /// resource, and the body never assigns it. Whether the body changes

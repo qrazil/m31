@@ -312,6 +312,7 @@ impl Maker<'_> {
         source_new.params.push(ParamSource {
             name: String::new(),
             span: Span::new(0, 0),
+            is_receiver: false,
             may_be_const: false,
         });
         // It is there before its callees are, which may call it.

@@ -353,8 +353,9 @@ name the chains. A directory and a
 dependency with the same name under one root are an error. `m31c -fmt [--check]
 -r <dir>` formats or checks every `.m31` file under a directory, skipping
 `.m31-deps`, `.git` and `target`. With `--fix` it also writes `const` before
-each parameter the function never changes (§4.2). It does not mark methods: a
-receiver that is never changed is left as it is.
+each parameter the function never changes (§4.2), and before a method that
+never changes the object it is called for. It does not mark the methods of an
+interface.
 
 Module names are therefore unique across a program: two files called
 `util.m31` in different directories are a collision rather than two modules,

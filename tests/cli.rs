@@ -640,6 +640,73 @@ fn fix_writes_const_where_nothing_changes() {
     assert_eq!(code(&o), 0, "{}", err(&o));
 }
 
+/// A method that `Outer` has through the `Inner` in it is written once, in
+/// the other file, and that is where the `const` goes. It used to go to the
+/// same line and column of the file with `Outer` in it, here into `Error`.
+#[test]
+fn fix_writes_const_once_for_a_promoted_method() {
+    let dir = scratch("fix-promoted");
+    let inner = "pub type Inner {\n    \
+            pub int n;\n\
+        }\n\
+        \n\
+        pub type Error {\n    \
+            pub str text;\n\
+        }\n\
+        \n\
+        pub int Inner.size(List<int> sizes, List<int> more) {\n    \
+            return n + sizes.size() + more.size();\n\
+        }\n\
+        \n\
+        pub void Inner.add(int by) {\n    \
+            n = n + by;\n\
+        }\n";
+    let main = "import inner;\n\
+        \n\
+        type Outer {\n    \
+            inner.Inner;\n\
+        }\n\
+        \n\
+        void show(Result<int, inner.Error> got) {\n    \
+            match (got) {\n        \
+                case Ok(int n): {\n            \
+                    print(n);\n        \
+                }\n        \
+                case Err(inner.Error error): {\n            \
+                    print(error.text);\n        \
+                }\n    \
+            }\n\
+        }\n\
+        \n\
+        Outer outer = Outer(inner.Inner(1));\n\
+        outer.add(1);\n\
+        show(Result<int, inner.Error>.Ok(outer.size([1], [2])));\n";
+    std::fs::write(dir.join("inner.m31"), inner).unwrap();
+    std::fs::write(dir.join("main.m31"), main).unwrap();
+    let root = dir.to_str().unwrap();
+    assert_eq!(code(&m31c(&["-fmt", "--recursive", root])), 0);
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    let (inner, main) = (read("inner.m31"), read("main.m31"));
+
+    let o = m31c(&["-fmt", "--fix", "--check", "--recursive", root]);
+    let told = err(&o);
+    assert!(
+        told.contains("`Inner.size` never changes the object"),
+        "{told}"
+    );
+    let o = m31c(&["-fmt", "--fix", "--recursive", root]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let fixed = inner.replace(
+        "int Inner.size(List<int> sizes, List<int> more)",
+        "const int Inner.size(const List<int> sizes, const List<int> more)",
+    );
+    assert_eq!(read("inner.m31"), fixed);
+    let got = "Result<int, inner.Error> got";
+    assert_eq!(read("main.m31"), main.replace(got, &format!("const {got}")));
+    let o = m31c(&["-fmt", "--fix", "--check", "--recursive", root]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+}
+
 /// The standard library, in a copy: the fixed files compile, which the
 /// second run shows, and it changes nothing more.
 #[test]

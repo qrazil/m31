@@ -399,7 +399,7 @@ fn format_file(path: &str, check: bool, missing: &[Missing]) -> bool {
     if check && !missing.is_empty() {
         for m in missing {
             let (line, col) = (m.span.line, m.span.col);
-            eprintln!("{path}:{line}:{col}: {}", missing_const(&m.name));
+            eprintln!("{path}:{line}:{col}: {}", missing_const(m));
         }
         return false;
     }
@@ -429,7 +429,14 @@ fn format_file(path: &str, check: bool, missing: &[Missing]) -> bool {
     true
 }
 
-fn missing_const(name: &str) -> String {
+fn missing_const(m: &Missing) -> String {
+    let name = &m.name;
+    if m.is_receiver {
+        return format!(
+            "`{name}` never changes the object it is called for, so write `const` before \
+             its result type; m31c -fmt --fix does"
+        );
+    }
     format!(
         "the function never changes `{name}`, so write `const` before it; \
          m31c -fmt --fix does"
@@ -591,7 +598,7 @@ fn lower_stage(
         let found = middle::views::missing(&lower::lower_checked(&prog, None)?);
         let mut own = (found.iter()).filter(|m| stdlib::embedded(&m.module).is_none());
         if let Some(m) = own.next() {
-            return Err(diag::Diag::new(m.span, missing_const(&m.name)).in_module(&m.module));
+            return Err(diag::Diag::new(m.span, missing_const(m)).in_module(&m.module));
         }
     }
     lower::lower_program(&prog, graph, verbose)

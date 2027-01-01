@@ -324,6 +324,9 @@ pub struct Lowerer {
     /// They are made while a body is being lowered, which is in the middle
     /// of the loop that lowers bodies, so they are lowered after it.
     synth_funcs: Vec<Func>,
+    /// The methods a type has through an embedded one, by `Func::key`. The
+    /// program never wrote these, so nobody can write `const` in them.
+    promoted: std::collections::HashSet<String>,
     /// How many lambda types have been synthesised, so each gets a name of
     /// its own. A lambda is not cached the way a function's name is: two
     /// lambdas that look alike are still two sites with two capture sets.
@@ -1155,6 +1158,7 @@ impl Lowerer {
             has_destructors: false,
             fn_refs: HashMap::new(),
             synth_funcs: Vec::new(),
+            promoted: std::collections::HashSet::new(),
             lambdas: 0,
             lambda_targets: HashMap::new(),
             cur_lambda: None,
@@ -1503,6 +1507,7 @@ impl Lowerer {
         // falls out for free, because an inner type's own forwarders are
         // already methods by the time the outer one looks.
         let forwarders = self.embed_forwarders(p)?;
+        self.promoted = forwarders.iter().map(Func::key).collect();
         Self::check_c_name_collisions(p, &forwarders)?;
         for f in &forwarders {
             self.sigs.insert(
