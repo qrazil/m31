@@ -1437,7 +1437,18 @@ static void *carrier_main(void *argp) {
 
         pthread_mutex_lock(&c->local_lock);
         if (c->local_len == 0) {
-            uint32_t n = squeue_draw(c->sched, &c->sched->global, c->local, c->local_cap);
+            /* One item while a carrier is idle: nothing takes work out of
+             * this buffer while the green thread in front of it computes
+             * (the monitor does, but only after RT_COMPUTE_HOLD_NS), and
+             * the push that queued the rest has woken another carrier for
+             * it. A batch only when every carrier is busy, where it saves
+             * queue locking and no carrier is free to run the rest sooner.
+             * The hint may be stale; that costs a short wait or one more
+             * draw, never a lost item. */
+            uint32_t max_n = atomic_load_explicit(&c->sched->maybe_idle,
+                                                  memory_order_relaxed)
+                                 ? 1 : c->local_cap;
+            uint32_t n = squeue_draw(c->sched, &c->sched->global, c->local, max_n);
             /* DIAGNOSTIC ONLY, not for master -- see diag_draw_calls' own
              * comment (scheduler.h). Counted here, not inside squeue_draw
              * itself, because rt_scheduler_t is still an incomplete type at

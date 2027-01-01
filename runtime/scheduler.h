@@ -25,8 +25,10 @@
  *     whose carrier is stuck back to the shared queue, under that buffer's
  *     lock.
  *   - Self-service draw: when a carrier's local buffer empties, it draws
- *     min(available, fuel_size) from the shared queue -- even a single
- *     available item, immediately, with no minimum threshold.
+ *     from the shared queue, with no minimum threshold: one item while any
+ *     carrier is idle, so that green threads woken together run side by
+ *     side and not one behind the other, and min(available, fuel_size)
+ *     when every carrier is busy.
  *   - Wake targeting: a shared, persistent random permutation over carrier
  *     indices, walked on every push and advanced past non-idle carriers,
  *     waking the first idle one found via ITS OWN wake primitive (a

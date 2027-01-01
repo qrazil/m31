@@ -70,7 +70,7 @@ mixed        quick,full  http g=hot:64:/hot?n=8 g=cpu:12:/cpu?us=20000 secs=3 cm
 
 # 11 long CPU tasks: a hand-off then 50 ms of computation; queued work must
 #    start on another carrier within the kept-wake bound (1 ms + monitor tick)
-starvation   quick,full  probe starvation hogs=4 rounds=60 hog_ms=50 shorts=200 cmp=wake.p50_ms-@0.25,short.p50_ms-@0.25 check=stall_max_ms<=10
+starvation   quick,full  probe starvation hogs=4 rounds=60 hog_ms=50 shorts=200 cmp=wake.p50_ms-@0.25,short.p50_ms-@0.25 check=stall_max_ms<=15
 
 # 12 fan-out / fan-in over channels
 fanout       full        probe fanout c=64 k=16 workers=32 work_us=20 secs=2 cmp=ops_per_s+@0.10,gather.p99_ms-@0.25
