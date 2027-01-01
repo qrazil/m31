@@ -57,7 +57,7 @@ All additive; no form and no message of the grammar changes.
 | `p.completions()` | adds `--completions SHELL` (bash, zsh, fish), generated from the table; answered like `--help` |
 | `p.integer(..., min:, max:)` | `'--port' needs a whole number from 1 to 65535, and got '70000'` |
 | edit distance | a mistyped option or command names the closest one when no unique prefix matches (swapped neighbours count as one). Only ever a suggestion |
-| `p.epilog` | text after the options table |
+| `p.epilog` | text after the options table (for a command: `p.command(word, summary, epilog: ..)`) |
 | `p.parse_or_exit(argv, status)` | parse, then do what every program does the same way: print `--help`/`--version`/`--completions` and exit 0, or print the usage error and exit `status`. Outside the core contract (which prints nothing and never exits) |
 | `p.fail(message, status)` | the same for a mistake only the program can see (`--index needs --root`) |
 | `args.migrate(prog, argv, pairs)` | old spellings of a released program, rewritten with a one-line warning, for one release |

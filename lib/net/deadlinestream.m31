@@ -17,6 +17,8 @@
  *   //   10000        milliseconds any single read may wait; 0 means no per-read limit
  *   bounded.read(count), bounded.read_all(), bounded.read_until(delimiter, limit),
  *   bounded.write(data), bounded.close()      as net.Conn's, so it is an io.Stream
+ *   deadlinestream.unbounded(socket)          the pass-through from the start; the
+ *                          socket's timeouts stay as they are
  *   bounded.release()      the exchange is over: clears the socket's timeouts and
  *                          turns the wrapper into a plain pass-through
  *
@@ -141,4 +143,10 @@ pub Bounded bound(net.Conn socket, int total_ms, int read_limit_ms) {
         deadline_ns = date.now_ns() + total_ns;
     }
     return Bounded(socket, deadline_ns, total_ns, read_limit_ms);
+}
+
+/** `socket` with no bound of this module's: every call is passed on and the
+ * timeouts the caller set on the socket are left alone. */
+pub Bounded unbounded(net.Conn socket) {
+    return Bounded(socket, 0, 0, 0, is_released: true);
 }

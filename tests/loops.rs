@@ -23,6 +23,15 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
+/// What the compiler said, without its warnings: one line each, and about
+/// something else here.
+fn errors(stderr: &[u8]) -> String {
+    text(stderr)
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("warning: "))
+        .collect()
+}
+
 /// Compare with `path`, where an empty text means there is no such file.
 fn expect(path: &Path, got: &str, wrong: &mut Vec<String>) {
     if std::env::var_os("M31_BLESS").is_some() {
@@ -69,7 +78,7 @@ fn every_case() {
         let strict = m31c(&["-emit-c", src], true);
         expect(
             &case.with_extension("err"),
-            &text(&strict.stderr),
+            &errors(&strict.stderr),
             &mut wrong,
         );
         let found = !text(&report.stdout).starts_with("0 loop groups");

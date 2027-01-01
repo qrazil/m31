@@ -16,7 +16,8 @@
  *   p.optional(name, default, help:, placeholder:) may be left out
  *   p.tail(name, help:, placeholder:)              zero or more
  *
- *   p.command(word, summary, short:)   -> args.Parser, that command's own
+ *   p.command(word, summary, short:, epilog:)
+ *                                      -> args.Parser, that command's own
  *
  *   p.usage()        -> str, the one `usage:` line
  *   p.help()         -> str, the whole help text, generated
@@ -175,7 +176,12 @@ pub str UsageError.to_str() {
  * `prog` and `summary` are the two public fields: what construction takes,
  * and what the usage line and help read, whenever they are asked. Every
  * other field is the declarations, private so that only the declaring
- * methods -- which check each one -- can add to them. */
+ * methods -- which check each one -- can add to them.
+ *
+ * A parser is a handle: a program's parser and those of its commands share
+ * one table and differ in the position they have in it. A command's four
+ * public fields reach the table with its next declaration, so set them
+ * before the last one, or pass `epilog:` to `command`. */
 pub type Parser {
     pub str prog;
     pub str summary = "";
@@ -184,35 +190,63 @@ pub type Parser {
     pub str version = "";
     /// Printed after the options table: exit status, environment, examples.
     pub str epilog = "";
-    bool is_command = false;
-    bool has_completions = false;
-    /* `shorts` maps a letter to an option's long name; `cmd_shorts` maps a
-     * letter to a command word. */
-    List<Opt> opts = [];
-    Map<str, str> shorts = {};
-    List<Pos> position = [];
-    List<str> words = [];
-    List<Parser> cmds = [];
-    Map<str, str> cmd_shorts = {};
+    /* The program's own declarations at 0, then those of its commands in the
+     * order of its `words`. Empty until something is declared. */
+    List<Command> table = [];
+    int place = 0;
+}
+
+// This parser's own row of the table, with its public fields as they are now.
+Command Parser.declared() {
+    if (table.size() == 0) {
+        table.push(Command(prog));
+    }
+    Command own = table[place];
+    own.prog = prog;
+    own.summary = summary;
+    own.version = version;
+    own.epilog = epilog;
+    return own;
+}
+
+/* The table as this parser answers from it: itself at 0, then its commands.
+ * Nothing is written, so a parser that is `const` can be asked too. */
+List<Command> Parser.shown() {
+    Command own = Command(prog, summary: summary, version: version, epilog: epilog);
+    if (table.size() > 0) {
+        Command entry = table[place];
+        own.is_command = entry.is_command;
+        own.has_completions = entry.has_completions;
+        own.opts = entry.opts;
+        own.shorts = entry.shorts;
+        own.position = entry.position;
+        own.words = entry.words;
+        own.cmd_shorts = entry.cmd_shorts;
+    }
+    List<Command> rows = [own];
+    for (int i in 0 .. own.words.size()) {
+        rows.push(table[i + 1]);
+    }
+    return rows;
 }
 
 // --- declaring ---------------------------------------------------------------
 /// A switch: absent is false, present is true.
 pub void Parser.flag(str name, str short = "", str help = "") {
-    declare(this, name, short, help, "", "", "flag");
+    declare(declared(), name, short, help, "", "", "flag");
 }
 
 /** One value, as a str. `default` is what `r.value` answers when it is left
  * out; without one, it answers None. */
 pub void Parser.value(str name, str short = "", str help = "", str placeholder = "", str default = "") {
-    declare(this, name, short, help, placeholder, default, "value");
+    declare(declared(), name, short, help, placeholder, default, "value");
 }
 
 /** Every operand up to the next dash, in the order given. Absent is an empty
  * list; given with no operands is a usage error, because an empty list is
  * what leaving it out already means. */
 pub void Parser.values(str name, str short = "", str help = "", str placeholder = "") {
-    declare(this, name, short, help, placeholder, "", "values");
+    declare(declared(), name, short, help, placeholder, "", "values");
 }
 
 /** One value, which must be a whole number. `default` is written as it would
@@ -224,7 +258,8 @@ pub void Parser.integer(str name, str short = "", str help = "", str placeholder
     if ((min != "" && min.parse_int().is_none()) || (max != "" && max.parse_int().is_none())) {
         trap("integer(): --" + name + " min:/max: are written as the numbers they are, e.g. min: \"1\"");
     }
-    declare(this, name, short, help, placeholder, default, "integer");
+    declare(declared(), name, short, help, placeholder, default, "integer");
+    List<Opt> opts = table[place].opts;
     Opt added = opts[opts.size() - 1];
     added.min = min;
     added.max = max;
@@ -236,24 +271,24 @@ pub void Parser.number(str name, str short = "", str help = "", str placeholder 
     if (default != "" && default.parse_float().is_none()) {
         trap("number(): --" + name + " default: '" + default + "' is not a number");
     }
-    declare(this, name, short, help, placeholder, default, "number");
+    declare(declared(), name, short, help, placeholder, default, "number");
 }
 
 /// A positional that must be given.
 pub void Parser.positional(str name, str help = "", str placeholder = "") {
-    declare_position(this, name, help, placeholder, "", "positional");
+    declare_position(declared(), name, help, placeholder, "", "positional");
 }
 
 /** A positional that may be left out. The default is positional, not
  * `default:`: for a positional the default IS the operand when it is absent,
  * and a caller who leaves it out has not said what that means. */
 pub void Parser.optional(str name, str fallback, str help = "", str placeholder = "") {
-    declare_position(this, name, help, placeholder, fallback, "optional");
+    declare_position(declared(), name, help, placeholder, fallback, "optional");
 }
 
 /// Every remaining positional. Zero of them is an empty list, not an error.
 pub void Parser.tail(str name, str help = "", str placeholder = "") {
-    declare_position(this, name, help, placeholder, "", "tail");
+    declare_position(declared(), name, help, placeholder, "", "tail");
 }
 
 /** One command: the word typed after a dash, one line about it, and the
@@ -262,40 +297,44 @@ pub void Parser.tail(str name, str help = "", str placeholder = "") {
  *
  *     args.Parser add = p.command("addrepo", "create a bare repository", short: "a");
  *     add.positional("name"); */
-pub Parser Parser.command(str word, str about, str short = "") {
-    return add_command(this, word, about, short);
+pub Parser Parser.command(str word, str about, str short = "", str epilog = "") {
+    Command sub = add_command(declared(), word, about, short);
+    sub.epilog = epilog;
+    table.push(sub);
+    return Parser(sub.prog, summary: about, epilog: epilog, table: table, place: table.size() - 1);
 }
 
 /** Adds `--completions SHELL` (bash, zsh or fish): a value option like any
  * other, answered like `--help`. The script is generated from this parser's
  * own table; read it with `r.completions()`. */
 pub void Parser.completions() {
-    if (is_command) {
+    Command own = declared();
+    if (own.is_command) {
         trap("completions(): declare it on the program's parser, not on a command");
     }
-    declare(this, "completions", "", "print a shell completion script (bash, zsh or fish) and exit", "SHELL", "", "value");
-    has_completions = true;
+    declare(own, "completions", "", "print a shell completion script (bash, zsh or fish) and exit", "SHELL", "", "value");
+    own.has_completions = true;
 }
 
 // --- the generated text --------------------------------------------------------
 /** The one `usage:` line. `[options]` stands in for the table rather than
  * spelling every option out. */
 pub str Parser.usage() {
-    return usage_line(this);
+    return usage_line(shown()[0]);
 }
 
 /** The whole help text: the usage line, the summary, then a table of the
  * commands, the arguments and the options, in declaration order. No trailing
  * newline. */
 pub str Parser.help() {
-    return help_text(this);
+    return help_text(shown(), 0);
 }
 
 // --- parsing -------------------------------------------------------------------
 /** Parse `argv` -- the arguments WITHOUT the program's name. The whole line is
  * validated before anything is returned. */
 pub Result<Parsed, UsageError> Parser.parse(List<str> argv) {
-    return parse_line(this, argv);
+    return parse_line(shown(), argv);
 }
 
 // --- the convenience around parse ---------------------------------------------------
@@ -309,7 +348,7 @@ pub Parsed Parser.parse_or_exit(List<str> argv, int status = 2) {
     match (parse(argv)) {
         case Err(UsageError error): {
             io.eprint(prog + ": " + error.message);
-            io.eprint(usage_line(this));
+            io.eprint(usage());
             io.eprint("try '" + prog + " --help' for more information");
             os.exit(status);
         }
@@ -343,60 +382,87 @@ pub Parsed Parser.parse_or_exit(List<str> argv, int status = 2) {
     }
     /* Unreachable: the error arm exits. Here because `os.exit` does not end a
      * block the way `return` does. */
-    return Parsed(this, "", {}, {}, {}, [], []);
+    return Parsed(shown(), [], 0);
 }
 
 /** Report a mistake of the command line that only the program can see
  * (`--index needs --root`) the way the parser reports its own, and exit. */
 pub void Parser.fail(str message, int status = 2) {
     io.eprint(prog + ": " + message);
-    io.eprint(usage_line(this));
+    io.eprint(usage());
     io.eprint("try '" + prog + " --help' for more information");
     os.exit(status);
 }
 
 /// A shell completion script, `bash`, `zsh` or `fish`, from this parser's table.
 pub Result<str, str> Parser.completion(str shell) {
-    return completion_text(this, shell);
+    return completion_text(shown(), shell);
+}
+
+/* What one parser declares. `shorts` maps a letter to an option's long name;
+ * `cmd_shorts` maps a letter to a command word. Command `words[i]` of the
+ * program is at i + 1 in the table. */
+type Command {
+    str prog;
+    str summary = "";
+    str version = "";
+    str epilog = "";
+    bool is_command = false;
+    bool has_completions = false;
+    List<Opt> opts = [];
+    Map<str, str> shorts = {};
+    List<Pos> position = [];
+    List<str> words = [];
+    Map<str, str> cmd_shorts = {};
 }
 
 /** What `parse` answers, and what each command on the line answers. Built
  * only by `parse`. */
 pub type Parsed {
-    Parser parser;
-    str cmd_word;
-    Map<str, str> texts;
-    Map<str, List<str>> lists;
-    Map<str, bool> marks;
-    List<str> asked;
-    List<Parsed> cmds;
+    /* The parser's table, and what the line said: for the program at 0, then
+     * for its commands in the order typed. This is the one at `place`. */
+    List<Command> table;
+    List<Answer> answers;
+    int place;
+    List<str> asked = [];
     str version_line = "";
     str script = "";
+}
+
+Answer Parsed.answer() {
+    if (answers.size() == 0) {
+        return Answer(0, "");
+    }
+    return answers[place];
+}
+
+Command Parsed.parser() {
+    return table[answer().command];
 }
 
 // --- reading a result --------------------------------------------------------
 /// Was the flag given?
 pub bool Parsed.is_flag_set(str name) {
-    want_opt(parser, name, "flag");
-    return marks.contains(name);
+    want_opt(parser(), name, "flag");
+    return answer().marks.contains(name);
 }
 
 /// The value given, or the declared default, or None.
 pub Option<str> Parsed.value(str name) {
-    Opt option = want_opt(parser, name, "value");
-    return text_or_default(texts, name, option.default);
+    Opt option = want_opt(parser(), name, "value");
+    return text_or_default(answer().texts, name, option.default);
 }
 
 /// The operands given to a `values` option, empty if it was left out.
 pub List<str> Parsed.values(str name) {
-    want_opt(parser, name, "values");
-    return list_or_empty(lists, name);
+    want_opt(parser(), name, "values");
+    return list_or_empty(answer().lists, name);
 }
 
 /// The whole number given, or the declared default, or None.
 pub Option<int> Parsed.integer(str name) {
-    Opt option = want_opt(parser, name, "integer");
-    match (text_or_default(texts, name, option.default)) {
+    Opt option = want_opt(parser(), name, "integer");
+    match (text_or_default(answer().texts, name, option.default)) {
         case Some(str value_text): {
             return value_text.parse_int();
         }
@@ -408,8 +474,8 @@ pub Option<int> Parsed.integer(str name) {
 
 /// The number given, or the declared default, or None.
 pub Option<float> Parsed.number(str name) {
-    Opt option = want_opt(parser, name, "number");
-    match (text_or_default(texts, name, option.default)) {
+    Opt option = want_opt(parser(), name, "number");
+    match (text_or_default(answer().texts, name, option.default)) {
         case Some(str value_text): {
             return value_text.parse_float();
         }
@@ -422,29 +488,29 @@ pub Option<float> Parsed.number(str name) {
 /** A positional that had to be given. (After `--help` nothing had to be, and
  * it is "".) */
 pub str Parsed.positional(str name) {
-    Pos operand = want_position(parser, name, "positional");
-    return texts.get(name).or(operand.default);
+    Pos operand = want_position(parser(), name, "positional");
+    return answer().texts.get(name).or(operand.default);
 }
 
 /// An optional positional: what was given, or its default.
 pub str Parsed.optional(str name) {
-    Pos operand = want_position(parser, name, "optional");
-    return texts.get(name).or(operand.default);
+    Pos operand = want_position(parser(), name, "optional");
+    return answer().texts.get(name).or(operand.default);
 }
 
 /// Every remaining positional.
 pub List<str> Parsed.tail(str name) {
-    want_position(parser, name, "tail");
-    return list_or_empty(lists, name);
+    want_position(parser(), name, "tail");
+    return list_or_empty(answer().lists, name);
 }
 
 /** Was `name` on the command line at all? The only way to tell an absent
  * option from one given its own default value. */
 pub bool Parsed.is_given(str name) {
-    if (find_opt(parser, name).is_none() && find_position(parser, name).is_none()) {
-        trap("given(): '" + name + "' is not a declared argument of " + parser.prog);
+    if (find_opt(parser(), name).is_none() && find_position(parser(), name).is_none()) {
+        trap("given(): '" + name + "' is not a declared argument of " + parser().prog);
     }
-    return marks.contains(name);
+    return answer().marks.contains(name);
 }
 
 /** The help text `--help` asked for, or None. It is the help of whichever
@@ -477,16 +543,29 @@ pub Option<str> Parsed.completions() {
  * parser that declares no commands traps rather than answering an empty
  * list that could be mistaken for "none given". */
 pub List<Parsed> Parsed.commands() {
-    if (parser.words.size() == 0) {
-        trap("commands(): " + parser.prog + " has no commands -- declare them with p.command(word, summary)");
+    if (parser().words.size() == 0) {
+        trap("commands(): " + parser().prog + " has no commands -- declare them with p.command(word, summary)");
     }
-    return cmds;
+    List<Parsed> typed = [];
+    for (int i in 1 .. answers.size()) {
+        typed.push(Parsed(table, answers, i));
+    }
+    return typed;
 }
 
 /** Which command this result is, as the word without its dash; "" for the
  * top-level result. */
 pub str Parsed.word() {
-    return cmd_word;
+    return answer().word;
+}
+
+// What the line gave to the parser at `command` in the table.
+type Answer {
+    int command;
+    str word;
+    Map<str, str> texts = {};
+    Map<str, List<str>> lists = {};
+    Map<str, bool> marks = {};
 }
 
 /* One declared option. `kind` is the declaration method's name: "flag",
@@ -512,9 +591,9 @@ type Pos {
 }
 
 /* One stretch of the command line: the program's own tokens, or one
- * command's, with the parser that declared them. `word` is "" for the first. */
+ * command's, with the position of its parser. `word` is "" for the first. */
 type Clause {
-    Parser parser;
+    int command;
     str word;
     List<str> tokens;
 }
@@ -522,7 +601,7 @@ type Clause {
 // --- the private half ----------------------------------------------------------
 /* Record one option, checking everything that can only be wrong in the
  * program. These trap: nothing a user types can reach them. */
-void declare(Parser parser, str name, str short, str help, str placeholder, str default, str kind) {
+void declare(Command parser, str name, str short, str help, str placeholder, str default, str kind) {
     if (name == "" || name.starts_with("-") || name.contains(" ") || name.contains("=")) {
         trap(kind + "(): '" + name + "' is not a usable option name -- write it as you would type it after the dashes, e.g. 'skip-missing' for --skip-missing");
     }
@@ -563,7 +642,7 @@ void declare(Parser parser, str name, str short, str help, str placeholder, str 
 /* Record one positional. The order they are declared in is the order they
  * are read in, and two of the three orders a reader could write are
  * unparseable, so each is refused where it is written. */
-void declare_position(Parser parser, str name, str help, str placeholder, str default, str kind) {
+void declare_position(Command parser, str name, str help, str placeholder, str default, str kind) {
     if (name == "") {
         trap(kind + "(): a positional needs a name");
     }
@@ -588,7 +667,9 @@ void declare_position(Parser parser, str name, str help, str placeholder, str de
     parser.position.push(Pos(name, help, shown, default, kind));
 }
 
-Parser add_command(Parser parser, str word, str about, str short) {
+/* Checks a command and gives it its name; the caller puts the row returned
+ * into the table. */
+Command add_command(Command parser, str word, str about, str short) {
     if (parser.is_command) {
         trap("command(): '" + parser.prog + "' is itself a command -- the grammar is two deep, so its arguments are options (--" + word + "), not commands");
     }
@@ -613,14 +694,11 @@ Parser add_command(Parser parser, str word, str about, str short) {
             }
         }
     }
-    Parser sub = Parser(parser.prog + " -" + word, summary: about);
-    sub.is_command = true;
     parser.words.push(word);
-    parser.cmds.push(sub);
     if (short != "") {
         parser.cmd_shorts.set(short, word);
     }
-    return sub;
+    return Command(parser.prog + " -" + word, summary: about, is_command: true);
 }
 
 // `from 1 to 65535`, `of at least 1`, `of at most 9`.
@@ -635,7 +713,7 @@ str range_words(Opt opt) {
 }
 
 // --- the text ------------------------------------------------------------------
-str usage_line(Parser parser) {
+str usage_line(Command parser) {
     List<str> parts = ["usage: " + parser.prog];
     if (parser.opts.size() > 0) {
         parts.push("[options]");
@@ -652,7 +730,8 @@ str usage_line(Parser parser) {
 
 /* One column width for every row in the document, so the three sections
  * line up with each other and not just with themselves. */
-str help_text(Parser parser) {
+str help_text(List<Command> table, int place) {
+    Command parser = table[place];
     int width = columns(help_column());
     if (parser.version != "") {
         width = wider(width, "     --version");
@@ -675,7 +754,7 @@ str help_text(Parser parser) {
         lines.push("");
         lines.push("commands:");
         for (int i in 0 .. parser.words.size()) {
-            lines.push(row(cmd_column(parser.words[i], parser.cmd_shorts), width, parser.cmds[i].summary));
+            lines.push(row(cmd_column(parser.words[i], parser.cmd_shorts), width, table[i + 1].summary));
         }
     }
     if (parser.position.size() > 0) {
@@ -795,16 +874,17 @@ str described(str help, str default) {
 }
 
 // --- the parse -----------------------------------------------------------------
-Result<Parsed, UsageError> parse_line(Parser parser, List<str> argv) {
+Result<Parsed, UsageError> parse_line(List<Command> table, List<str> argv) {
+    Command parser = table[0];
     /* Split the line at the commands first, so every clause is parsed by the
      * parser that declared it and nothing has to guess. */
-    List<Clause> clauses = split_line(parser, argv)?;
+    List<Clause> clauses = split_line(table, argv)?;
     /* `--help` anywhere wins, before any validation: a command line asking
      * what the arguments are cannot also be required to get them right. The
      * first one on the line is the one answered. */
     for (Clause clause in clauses) {
         if (clause.tokens.contains("--help")) {
-            return Result<Parsed, UsageError>.Ok(Parsed(parser, "", {}, {}, {}, [help_text(clause.parser)], []));
+            return Result<Parsed, UsageError>.Ok(Parsed(table, [], 0, asked: [help_text(table, clause.command)]));
         }
     }
     /* `--version` and `--completions SHELL` are answers like `--help`: they
@@ -812,7 +892,7 @@ Result<Parsed, UsageError> parse_line(Parser parser, List<str> argv) {
      * missing its operands. */
     for (Clause clause in clauses) {
         if (parser.version != "" && clause.tokens.contains("--version")) {
-            Parsed answered = Parsed(parser, "", {}, {}, {}, [], []);
+            Parsed answered = Parsed(table, [], 0);
             answered.version_line = parser.prog + " " + parser.version;
             return Result<Parsed, UsageError>.Ok(answered);
         }
@@ -829,9 +909,9 @@ Result<Parsed, UsageError> parse_line(Parser parser, List<str> argv) {
                 return refuse("'--completions' needs a value and is the last argument");
             }
             if (shell != "") {
-                match (completion_text(parser, shell)) {
+                match (completion_text(table, shell)) {
                     case Ok(str generated): {
-                        Parsed answered = Parsed(parser, "", {}, {}, {}, [], []);
+                        Parsed answered = Parsed(table, [], 0);
                         answered.script = generated;
                         return Result<Parsed, UsageError>.Ok(answered);
                     }
@@ -842,22 +922,22 @@ Result<Parsed, UsageError> parse_line(Parser parser, List<str> argv) {
             }
         }
     }
-    List<Parsed> commands = [];
-    Parsed top = parse_clause(clauses[0].parser, clauses[0].tokens, "")?;
-    for (int i in 1 .. clauses.size()) {
-        commands.push(parse_clause(clauses[i].parser, clauses[i].tokens, clauses[i].word)?);
+    List<Answer> answers = [];
+    for (Clause clause in clauses) {
+        answers.push(parse_clause(table[clause.command], clause)?);
     }
-    if (parser.words.size() > 0 && commands.size() == 0) {
+    if (parser.words.size() > 0 && answers.size() == 1) {
         return refuse(parser.prog + " needs a command -- one of " + command_list(parser));
     }
-    return Result<Parsed, UsageError>.Ok(Parsed(parser, "", top.texts, top.lists, top.marks, [], commands));
+    return Result<Parsed, UsageError>.Ok(Parsed(table, answers, 0));
 }
 
 /* Cut `argv` into clauses at the `-command` tokens. The command words are
  * resolved here, so an unknown one is refused before any of its operands
  * are looked at. */
-Result<List<Clause>, UsageError> split_line(Parser parser, List<str> argv) {
-    List<Clause> clauses = [Clause(parser, "", [])];
+Result<List<Clause>, UsageError> split_line(List<Command> table, List<str> argv) {
+    Command parser = table[0];
+    List<Clause> clauses = [Clause(0, "", [])];
     for (str token in argv) {
         str kind = token_kind(token);
         if (kind == "bare-dashes") {
@@ -876,13 +956,13 @@ Result<List<Clause>, UsageError> split_line(Parser parser, List<str> argv) {
         }
         str word = command_for(parser, token)?;
         int command_index = parser.words.index_of(word).or(0);
-        clauses.push(Clause(parser.cmds[command_index], word, []));
+        clauses.push(Clause(command_index + 1, word, []));
     }
     return Result<List<Clause>, UsageError>.Ok(clauses);
 }
 
 // The command word a `-token` names, refusing an unknown one.
-Result<str, UsageError> command_for(Parser parser, str token) {
+Result<str, UsageError> command_for(Command parser, str token) {
     str body = token.substr(1, token.size());
     /* `-h` and `-help` are the one wrong guess everyone makes once: under
      * this grammar they are commands, and help is an option. */
@@ -915,7 +995,7 @@ Result<str, UsageError> command_for(Parser parser, str token) {
     }
 }
 
-str command_list(Parser parser) {
+str command_list(Command parser) {
     List<str> spelled = [];
     for (str word in parser.words) {
         spelled.push("-" + word);
@@ -925,8 +1005,9 @@ str command_list(Parser parser) {
 
 /* Parse one clause's tokens -- the options and operands of a single command,
  * or of the program itself. The `-command` tokens are already gone. */
-Result<Parsed, UsageError> parse_clause(Parser parser, List<str> tokens, str word) {
-    Parsed parsed = Parsed(parser, word, {}, {}, {}, [], []);
+Result<Answer, UsageError> parse_clause(Command parser, Clause clause) {
+    Answer parsed = Answer(clause.command, clause.word);
+    List<str> tokens = clause.tokens;
     List<str> positionals = [];
     int index = 0;
     int token_count = tokens.size();
@@ -953,7 +1034,7 @@ Result<Parsed, UsageError> parse_clause(Parser parser, List<str> tokens, str wor
         }
         str spelled = "--" + name;
         if (name == "") {
-            return refuse("'" + token + "' is not an option -- a long option needs a name after the dashes");
+            return refuse_clause("'" + token + "' is not an option -- a long option needs a name after the dashes");
         }
         if (name.size() == 1) {
             match (parser.shorts.get(name)) {
@@ -965,33 +1046,33 @@ Result<Parsed, UsageError> parse_clause(Parser parser, List<str> tokens, str wor
                      * declare it for `--host`; it is only worth a word of its
                      * own when nobody has. */
                     if (name == "h") {
-                        return refuse("'" + token + "' is not an option -- help has one spelling, and it is '--help'");
+                        return refuse_clause("'" + token + "' is not an option -- help has one spelling, and it is '--help'");
                     }
-                    return refuse("unknown option '" + token + "'");
+                    return refuse_clause("unknown option '" + token + "'");
                 }
             }
         } else if (find_opt(parser, name).is_none()) {
             /* A cluster is the one wrong guess worth naming: `--abc` when
              * `--a`, `--b` and `--c` are all declared is plainly three. */
             if (is_cluster(name, parser.shorts)) {
-                return refuse(cluster_refusal(token, name));
+                return refuse_clause(cluster_refusal(token, name));
             }
-            return refuse(unknown_option(spelled, parser));
+            return refuse_clause(unknown_option(spelled, parser));
         }
         Opt opt = want_opt(parser, name, "");
         if (opt.kind == "flag") {
             if (has_inline) {
-                return refuse("'" + spelled + "' is a flag and takes no value -- you wrote '" + token + "'");
+                return refuse_clause("'" + spelled + "' is a flag and takes no value -- you wrote '" + token + "'");
             }
             if (parsed.marks.contains(name)) {
-                return refuse("'" + spelled + "' was given more than once");
+                return refuse_clause("'" + spelled + "' was given more than once");
             }
             parsed.marks.set(name, true);
             continue;
         }
         if (opt.kind == "values") {
             if (parsed.marks.contains(name)) {
-                return refuse("'" + spelled + "' was given more than once -- it already takes every value up to the next dash, so write them together: '" + spelled + " a b c'");
+                return refuse_clause("'" + spelled + "' was given more than once -- it already takes every value up to the next dash, so write them together: '" + spelled + " a b c'");
             }
             List<str> collected = [];
             if (has_inline) {
@@ -1002,7 +1083,7 @@ Result<Parsed, UsageError> parse_clause(Parser parser, List<str> tokens, str wor
                 index = index + 1;
             }
             if (collected.size() == 0) {
-                return refuse("'" + spelled + "' needs at least one value -- leaving it out is how an empty list is spelled");
+                return refuse_clause("'" + spelled + "' needs at least one value -- leaving it out is how an empty list is spelled");
             }
             parsed.lists.set(name, collected);
             parsed.marks.set(name, true);
@@ -1011,42 +1092,42 @@ Result<Parsed, UsageError> parse_clause(Parser parser, List<str> tokens, str wor
         str raw = inline;
         if (!has_inline) {
             if (index >= token_count) {
-                return refuse("'" + spelled + "' needs a value and is the last argument");
+                return refuse_clause("'" + spelled + "' needs a value and is the last argument");
             }
             if (token_kind(tokens[index]) != "data") {
-                return refuse("'" + spelled + "' needs a value, and '" + tokens[index] + "' starts with a dash -- write '" + spelled + "=" + tokens[index] + "' if that is the value you meant");
+                return refuse_clause("'" + spelled + "' needs a value, and '" + tokens[index] + "' starts with a dash -- write '" + spelled + "=" + tokens[index] + "' if that is the value you meant");
             }
             raw = tokens[index];
             index = index + 1;
         }
         if (parsed.marks.contains(name)) {
-            return refuse("'" + spelled + "' was given more than once and takes a single value");
+            return refuse_clause("'" + spelled + "' was given more than once and takes a single value");
         }
         /* The conversion is checked here, the only place that still knows
          * which option the text came from. */
         if (opt.kind == "integer" && raw.parse_int().is_none()) {
-            return refuse("'" + spelled + "' needs a whole number, and got '" + raw + "'");
+            return refuse_clause("'" + spelled + "' needs a whole number, and got '" + raw + "'");
         }
         if (opt.kind == "integer" && (opt.min != "" || opt.max != "")) {
             int whole = raw.parse_int().or(0);
             bool is_low = opt.min != "" && whole < opt.min.parse_int().or(0);
             bool is_high = opt.max != "" && whole > opt.max.parse_int().or(0);
             if (is_low || is_high) {
-                return refuse("'" + spelled + "' needs a whole number " + range_words(opt) + ", and got '" + raw + "'");
+                return refuse_clause("'" + spelled + "' needs a whole number " + range_words(opt) + ", and got '" + raw + "'");
             }
         }
         if (opt.kind == "number" && raw.parse_float().is_none()) {
-            return refuse("'" + spelled + "' needs a number, and got '" + raw + "'");
+            return refuse_clause("'" + spelled + "' needs a number, and got '" + raw + "'");
         }
         parsed.texts.set(name, raw);
         parsed.marks.set(name, true);
     }
     bind(parser, positionals, parsed)?;
-    return Result<Parsed, UsageError>.Ok(parsed);
+    return Result<Answer, UsageError>.Ok(parsed);
 }
 
 // Hand the collected positionals to the declared ones, in order.
-Result<bool, UsageError> bind(Parser parser, List<str> positionals, Parsed parsed) {
+Result<bool, UsageError> bind(Command parser, List<str> positionals, Answer parsed) {
     int next_index = 0;
     for (Pos operand in parser.position) {
         if (operand.kind == "tail") {
@@ -1141,7 +1222,7 @@ str cluster_refusal(str token, str name) {
 
 /* The unknown-option message, with one guess when there is exactly one.
  * `help` is in the pool because it is an option like any other here. */
-str unknown_option(str spelled, Parser parser) {
+str unknown_option(str spelled, Command parser) {
     List<str> names = ["help"];
     if (parser.version != "") {
         names.push("version");
@@ -1247,7 +1328,7 @@ str flatten(str name) {
 }
 
 // --- lookups -------------------------------------------------------------------
-Option<Opt> find_opt(Parser parser, str name) {
+Option<Opt> find_opt(Command parser, str name) {
     for (Opt option in parser.opts) {
         if (option.name == name) {
             return Option<Opt>.Some(option);
@@ -1256,7 +1337,7 @@ Option<Opt> find_opt(Parser parser, str name) {
     return Option<Opt>.None;
 }
 
-Option<Pos> find_position(Parser parser, str name) {
+Option<Pos> find_position(Command parser, str name) {
     for (Pos operand in parser.position) {
         if (operand.name == name) {
             return Option<Pos>.Some(operand);
@@ -1268,7 +1349,7 @@ Option<Pos> find_position(Parser parser, str name) {
 /* The option `name`, declared with `kind` ("" for any). Asking for a name
  * that was never declared, or with the wrong accessor, is a bug in the
  * program -- the command line cannot invent a name -- so it traps. */
-Opt want_opt(Parser parser, str name, str kind) {
+Opt want_opt(Command parser, str name, str kind) {
     match (find_opt(parser, name)) {
         case Some(Opt option): {
             if (kind != "" && option.kind != kind) {
@@ -1282,7 +1363,7 @@ Opt want_opt(Parser parser, str name, str kind) {
     }
 }
 
-Pos want_position(Parser parser, str name, str kind) {
+Pos want_position(Command parser, str name, str kind) {
     match (find_position(parser, name)) {
         case Some(Pos operand): {
             if (operand.kind != kind) {
@@ -1324,6 +1405,10 @@ List<str> list_or_empty(Map<str, List<str>> lists, str name) {
 // --- refusals, one per return type -----------------------------------------------
 Result<Parsed, UsageError> refuse(str message) {
     return Result<Parsed, UsageError>.Err(UsageError(message));
+}
+
+Result<Answer, UsageError> refuse_clause(str message) {
+    return Result<Answer, UsageError>.Err(UsageError(message));
 }
 
 Result<List<Clause>, UsageError> refuse_split(str message) {
@@ -1400,22 +1485,22 @@ pub bool is_old_style(List<str> argv) {
 }
 
 // --- shell completion ------------------------------------------------------------------
-Result<str, str> completion_text(Parser parser, str shell) {
+Result<str, str> completion_text(List<Command> table, str shell) {
     if (shell == "bash") {
-        return Result<str, str>.Ok(completion_bash(parser));
+        return Result<str, str>.Ok(completion_bash(table));
     }
     if (shell == "zsh") {
-        return Result<str, str>.Ok(completion_zsh(parser));
+        return Result<str, str>.Ok(completion_zsh(table));
     }
     if (shell == "fish") {
-        return Result<str, str>.Ok(completion_fish(parser));
+        return Result<str, str>.Ok(completion_fish(table));
     }
     return Result<str, str>.Err("unknown shell");
 }
 
 /* What a shell completes for one parser: every option (`--out`, `--o`, `--help`)
  * and, for a parser with commands, every command (`-serve`, `-s`). */
-List<str> completion_words(Parser parser, bool is_root) {
+List<str> completion_words(Command parser, bool is_root) {
     List<str> shown = [];
     for (int i in 0 .. parser.words.size()) {
         shown.push("-" + parser.words[i]);
@@ -1450,7 +1535,8 @@ bool is_path_option(Opt option) {
     return shown.ends_with("FILE") || shown.ends_with("PATH") || shown.ends_with("DIR");
 }
 
-str completion_bash(Parser parser) {
+str completion_bash(List<Command> table) {
+    Command parser = table[0];
     str function_name = "_" + completion_ident(parser.prog) + "_complete";
     List<str> lines = ["# bash completion for " + parser.prog + " (generated by `" + parser.prog + " --completions bash`)"];
     lines.push(function_name + "() {");
@@ -1482,7 +1568,7 @@ str completion_bash(Parser parser) {
         }
     }
     for (int i in 0 .. parser.words.size()) {
-        for (Opt option in parser.cmds[i].opts) {
+        for (Opt option in table[i + 1].opts) {
             if (option.kind != "flag" && is_path_option(option)) {
                 lines.push("        " + parser.words[i] + ":--" + option.name + ") COMPREPLY=($(compgen -f -- \"$cur\")); return ;;");
             } else if (option.kind != "flag") {
@@ -1494,7 +1580,7 @@ str completion_bash(Parser parser) {
     lines.push("    if [[ \"$cur\" == -* ]]; then");
     lines.push("        case \"$command\" in");
     for (int i in 0 .. parser.words.size()) {
-        List<str> offered = completion_words(parser.cmds[i], false);
+        List<str> offered = completion_words(table[i + 1], false);
         for (str word in completion_words(parser, true)) {
             if (word.starts_with("-") && !word.starts_with("--") && !offered.contains(word)) {
                 offered.push(word);
@@ -1517,7 +1603,8 @@ str zsh_text(str raw) {
 }
 
 // zsh: one `_describe` list per parser, offered when the word starts with a dash.
-str completion_zsh(Parser parser) {
+str completion_zsh(List<Command> table) {
+    Command parser = table[0];
     str function_name = "_" + completion_ident(parser.prog);
     List<str> lines = ["#compdef " + parser.prog];
     lines.push("# zsh completion for " + parser.prog + " (generated by `" + parser.prog + " --completions zsh`)");
@@ -1530,9 +1617,9 @@ str completion_zsh(Parser parser) {
     lines.push("    if [[ $PREFIX == -* ]]; then");
     lines.push("        case $command in");
     for (int i in 0 .. parser.words.size()) {
-        lines.push("            " + parser.words[i] + ") choices=(" + zsh_choices(parser.cmds[i], parser, false) + ") ;;");
+        lines.push("            " + parser.words[i] + ") choices=(" + zsh_choices(table, i + 1) + ") ;;");
     }
-    lines.push("            *) choices=(" + zsh_choices(parser, parser, true) + ") ;;");
+    lines.push("            *) choices=(" + zsh_choices(table, 0) + ") ;;");
     lines.push("        esac");
     lines.push("        _describe 'option' choices");
     lines.push("    else");
@@ -1545,10 +1632,12 @@ str completion_zsh(Parser parser) {
 
 /* `'-serve:run the server' '--out:where to write'` for one parser; the root's
  * commands are offered everywhere, since several commands share a line. */
-str zsh_choices(Parser here, Parser root, bool is_root) {
+str zsh_choices(List<Command> table, int place) {
+    Command here = table[place];
+    Command root = table[0];
     List<str> items = [];
     for (int i in 0 .. root.words.size()) {
-        items.push("'-" + root.words[i] + ":" + zsh_text(root.cmds[i].summary) + "'");
+        items.push("'-" + root.words[i] + ":" + zsh_text(table[i + 1].summary) + "'");
     }
     for (Opt option in here.opts) {
         items.push("'--" + option.name + ":" + zsh_text(option.help) + "'");
@@ -1557,7 +1646,7 @@ str zsh_choices(Parser here, Parser root, bool is_root) {
         }
     }
     items.push("'--help:show this help'");
-    if (is_root && root.version != "") {
+    if (place == 0 && root.version != "") {
         items.push("'--version:print the version and exit'");
     }
     return items.join(" ");
@@ -1569,14 +1658,15 @@ str fish_text(str raw) {
 
 /* fish: a single-dash word is an old-style option (`-o`), which is what a
  * command is here; `-l` is a double-dash one. */
-str completion_fish(Parser parser) {
+str completion_fish(List<Command> table) {
+    Command parser = table[0];
     List<str> lines = ["# fish completion for " + parser.prog + " (generated by `" + parser.prog + " --completions fish`)"];
     str base = "complete -c " + parser.prog;
     for (int i in 0 .. parser.words.size()) {
-        lines.push(base + " -o " + parser.words[i] + " -d '" + fish_text(parser.cmds[i].summary) + "'");
+        lines.push(base + " -o " + parser.words[i] + " -d '" + fish_text(table[i + 1].summary) + "'");
         for (str letter in parser.cmd_shorts.keys()) {
             if (parser.cmd_shorts.get(letter).or("") == parser.words[i]) {
-                lines.push(base + " -o " + letter + " -d '" + fish_text(parser.cmds[i].summary) + "'");
+                lines.push(base + " -o " + letter + " -d '" + fish_text(table[i + 1].summary) + "'");
             }
         }
     }
@@ -1589,7 +1679,7 @@ str completion_fish(Parser parser) {
     }
     for (int i in 0 .. parser.words.size()) {
         str condition = " -n '__fish_seen_argument -o " + parser.words[i] + "'";
-        for (Opt option in parser.cmds[i].opts) {
+        for (Opt option in table[i + 1].opts) {
             lines.push(fish_option(base, condition, option));
         }
     }

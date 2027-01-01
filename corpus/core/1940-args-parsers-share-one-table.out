@@ -1,0 +1,74 @@
+usage: tool -add [options] <name>
+usage: tool -bare
+usage: tool [options] -<command> [...]
+usage: tool [options] -<command> [...]
+
+does things
+
+commands:
+  -a, -add        add one
+      -bare       takes nothing
+
+options:
+       --help     show this help
+       --version  print the version and exit
+  --l, --loud
+
+the end
+---- --help
+usage: tool [options] -<command> [...]
+
+does things
+
+commands:
+  -a, -add        add one
+      -bare       takes nothing
+
+options:
+       --help     show this help
+       --version  print the version and exit
+  --l, --loud
+
+the end
+---- -add --help
+usage: tool -add [options] <name>
+
+add one
+
+arguments:
+  <name>
+
+options:
+       --help         show this help
+  --w, --width WIDTH  the width (default 80)
+
+after the table
+---- -bare --help
+usage: tool -bare
+
+takes nothing
+
+options:
+       --help  show this help
+
+nothing at all
+---- --version
+tool 1.2
+---- --loud
+error: tool needs a command -- one of -add, -bare
+---- -bare extra
+error: tool -bare takes no arguments of its own, and got 'extra'
+---- -add x --width wide
+error: '--width' needs a whole number, and got 'wide'
+---- commands
+usage: tool -add [options] <name>
+usage: tool -bare
+true
+add one 7 true
+bare
+add two 80 false
+usage: alone
+
+options:
+       --help  show this help
+true
