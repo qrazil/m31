@@ -57,8 +57,8 @@ A leaked cycle is a bug in the program, not a gap in the language. A
 collector works like a pump on a ship with a hole in it: it keeps you afloat
 as long as it keeps up, and the hole never gets fixed. m31 already refuses a
 garbage collector, weak references, trial deletion and an ownership
-discipline (`docs/closures-decision.md`, "Cycles"). It accepts `Arena<T>` with
-integer handles for structures that are cyclic on purpose.
+discipline (`docs/closures-decision.md`, "Cycles"). It accepts an `Arena`
+for structures that are cyclic on purpose.
 
 What is missing is a way to **see** leaks while the program runs, in enough
 detail to fix them. How long an object should live, like the right size for a
@@ -725,7 +725,7 @@ $ m31c -heapwatch 81234 --paths
    next occurrence; read the path.
 4. **Fix it**, by what the path ends in:
    - a cycle among throwaway objects: break it, or put the structure in an
-     `Arena<T>` if it is cyclic on purpose;
+     `Arena` if it is cyclic on purpose;
    - something that should have left the epoch: **return** it, **pass** it
      (send it to the task that owns it), or **clone** what is kept, so the
      unit of work holds nothing at its end;
@@ -770,8 +770,8 @@ while (running) {
 - **Assets** loaded once are marked forever and drop out of the age report;
   a texture cache keyed by name can be marked by type (`M31_AGE=Texture:forever`).
 - **The world graph** -- parents and children that point at each other -- is
-  cyclic on purpose and belongs in an `Arena<T>`; the arena is one object to
-  the ledger, and its handles are integers that hold nothing.
+  cyclic on purpose and belongs in an `Arena`: references inside one are not
+  counted, and the ledger counts its bytes, not its objects.
 - **A leak found in play testing** gets `M31_HEAPWATCH_TRACE=Monster` on the
   next run, or `m31c -heapwatch <pid> --trace Monster` while the game is open.
 
@@ -1095,4 +1095,4 @@ Chosen without asking the owner, each the simplest sound option:
 - **`m31c -cycles` is described as not yet released** in `docs/heap-watch.md`:
   the compile-time cycle check exists as a design branch (`design/cycle-check`)
   and not on master. The guide says heap watch is the run-time companion to
-  it and to `Arena<T>`, and does not claim the flag exists.
+  it and to `Arena`, and does not claim the flag exists.

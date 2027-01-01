@@ -196,7 +196,7 @@ the path from a suspect up to a root, a cycle, or `--depth` levels
 4. **Fix it**, by what the path ends in:
    - a cycle among throwaway objects: break it before the unit of work
      ends (clear the back reference), or, if the structure is cyclic on
-     purpose, put it in an `Arena<T>` and refer to nodes by handle;
+     purpose, build it in an `Arena` (docs/reference.md §7.6);
    - something that should have left the epoch: return it, send it to the
      task that owns it, or clone what is kept;
    - a holder that never lets go: remove the entry when its owner ends.
@@ -216,10 +216,19 @@ latest:
   `docs/cycle-check-design.md` on the `design/cycle-check` branch and is
   not part of this release; when it lands it is the first thing to run. It
   can say a store *may* close a cycle; it cannot say a cycle *did* form.
-- **`Arena<T>` with integer handles.** The answer for a graph that is cyclic
-  on purpose: a handle is an integer, not a counted reference, so it cannot
-  close a cycle. Use it where the static check or a heap watch report points
-  at a structure that is meant to be cyclic.
+- **`Arena`.** The answer for a graph that is cyclic on purpose, and that is
+  thrown away as a whole: references inside an arena are not counted, so they
+  cannot leak (docs/reference.md §7.6). Use it where the static check or a heap
+  watch report points at a structure that is meant to be cyclic. Its objects
+  are not sampled one by one; the report has one line for all arenas:
+
+  ```
+  2 arenas: 512 KB, of which 40 KB in reach from outside when last looked at and 96 KB in outgrown buffers
+  ```
+
+  Much less in reach than in total says that the arena is kept for a small
+  part of it: clone that part, or end the arena earlier. The part in reach is
+  found by a walk whenever an arena has grown by a quarter.
 - **Heap watch (this page).** The run-time check for what the other two did
   not prevent: a leak that happens only with real data, in a server that has
   run for a week. It names the allocation site and, with trace, the path.

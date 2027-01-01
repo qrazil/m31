@@ -92,6 +92,12 @@ m31 Branch is an object header plus tag plus two pointers, where the C node
 is 16 bytes. m31 frees each node when its count reaches zero, C in one
 `release()` walk.*
 
+**trees_arena** is **trees** with every tree in an arena of its own
+(docs/reference.md §7.6), against the same C twin.
+*Fairness: same algorithm and shape; C frees each branch, m31 the arena. That
+is the question it asks: what a tree that is built, used and thrown away
+together costs in each language as one would write it.*
+
 **nbody** measures float arithmetic. The Benchmarks Game n-body: 5 bodies,
 6000000 steps of `advance(0.01)`, with energy printed before and after to
 nine places. Both sides use the same loop order and expression shapes, with

@@ -36,3 +36,4 @@ stdlib_format      1.72  # median x 1.10; median 1.559 of 6 runs (worst 1.588, b
 stdlib_math        2.49  # median x 1.10; median 2.259 of 6 runs (worst 2.298, best 2.212, max spread 8.1%), GAP
 stdlib_text        3.18  # median x 1.10; median 2.883 of 6 runs (worst 3.029, best 2.724, max spread 14.5%), GAP
 trees              3.77  # floor: worst x 1.02; median 3.301 of 6 runs (worst 3.689, best 2.942, max spread 11.1%), GAP
+trees_arena        1.10  # the acceptance number of phase 2, milestone R1; measured 0.97

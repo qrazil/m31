@@ -1,0 +1,35 @@
+/* trees_arena: workload `trees` with every tree built in an arena of its
+ * own. Nothing is counted inside the arena and it ends at once, so this is
+ * what a tree that is built, used and thrown away together should cost. The
+ * C twin is the one of `trees`: malloc and free for every branch. */
+enum Tree {
+    Leaf;
+    Branch(Tree, Tree);
+}
+
+Tree build(Arena a, int depth) {
+    if (depth == 0) {
+        return Tree.Leaf;
+    }
+    return a.make(Tree.Branch(build(a, depth - 1), build(a, depth - 1)));
+}
+
+int check(Tree tree) {
+    match (tree) {
+        case Leaf: {
+            return 1;
+        }
+        case Branch(Tree left, Tree right): {
+            return 1 + check(left) + check(right);
+        }
+    }
+}
+
+int depth = 18;
+int total = 0;
+int index = 0;
+while (index < 40) {
+    total = total + check(build(Arena(), depth));
+    index = index + 1;
+}
+print(total);
