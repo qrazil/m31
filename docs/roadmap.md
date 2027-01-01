@@ -33,7 +33,7 @@ Built-in `Option<T>` and `Result<T, E>`, with `Map.get` and `index_of`
 returning an `Option`. **Enums with payloads**, generic, matched exhaustively with no fallthrough
 and no `default` -- which is what makes `Option<T>` and `Result<T, E>`
 ordinary library types rather than language primitives.
-Structural interfaces dispatched through a vtable in the object header.
+Structural interfaces dispatched through a method table beside the object.
 Embedding with forwarder methods synthesised to a fixpoint. `distinct` types,
 erased before the IR so they cost nothing. Monomorphised generics on types,
 functions and methods (`T Wrap<T>.get()`, `T Picker.pick<T>(..)`), with type

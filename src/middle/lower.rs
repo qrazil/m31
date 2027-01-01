@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{self, BlockId, Inst, IrTy, Term, TypeDef, Value};
+use crate::middle::ir::{self, BlockId, Inst, IrTy, Rt, Term, TypeDef, Value};
 use crate::middle::type_loops::Graph;
 
 mod builtins;
@@ -181,6 +181,10 @@ pub struct Lowerer {
     /// The enums this attempt is representing as values, by name, with their
     /// index in `typedefs`. Computed once by `value_enums`.
     value_enum: HashMap<String, u32>,
+    /// The representation of each declared type, by name, distinctness
+    /// resolved (`declared_ir`); synthesised callback types are added as
+    /// they are made.
+    type_ir: HashMap<String, IrTy>,
     /// Enums a previous attempt found could not be values after all.
     forced_boxed: BTreeSet<String>,
     /// Enums THIS attempt has just found the same thing about. Non-empty
@@ -632,19 +636,61 @@ fn ty_shown(p: &Program, t: Ty) -> String {
     }
 }
 
-/// The representation of a surface type, WITHOUT resolving distinct types
-/// and WITHOUT the value-enum rule. Use `Lowerer::irty` instead wherever
-/// either can appear, which is everywhere outside this file's own helpers.
-fn ir_ty(t: Ty) -> IrTy {
+/// The representation of a type that is not a declared one.
+fn builtin_ir(t: Ty) -> IrTy {
     match t {
         Ty::Int => IrTy::I64,
         Ty::Float => IrTy::F64,
         Ty::Bool => IrTy::I1,
-        Ty::Str | Ty::Bytes => IrTy::Ref,
+        Ty::Str => IrTy::Ref(Rt::Str),
+        Ty::Bytes => IrTy::Ref(Rt::Bytes),
         Ty::Simd => IrTy::Simd,
-        Ty::User(_) => IrTy::Ref,
+        Ty::User(_) => unreachable!("a declared type has an entry in `type_ir`"),
         Ty::Void => unreachable!("void is not a value type"),
     }
+}
+
+/// The representation of every declared type, by name. Worked out before the
+/// type table is filled, because a field may name a type declared after it.
+fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String, IrTy> {
+    let ids: HashMap<&str, usize> = p
+        .types
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.name.as_str(), i))
+        .collect();
+    let of = |i: usize| -> IrTy {
+        // A distinct type is represented as its base. A chain of them ends:
+        // one that led back to itself was refused before this.
+        let mut i = i;
+        while let Some(base) = p.types[i].distinct_base {
+            let Ty::User(x) = base else {
+                return builtin_ir(base);
+            };
+            match ids.get(p.ty_exprs[x as usize].name.as_str()) {
+                Some(j) => i = *j,
+                None => break,
+            }
+        }
+        let t = &p.types[i];
+        let id = i as u32;
+        if value_enum.contains_key(&t.name) {
+            return IrTy::Val(id);
+        }
+        if t.is_interface {
+            return IrTy::Iface(id);
+        }
+        IrTy::Ref(match t.name.split_once('$').map(|(head, _)| head) {
+            Some("Array") => Rt::Array(id),
+            Some("List") => Rt::List(id),
+            Some("Map") => Rt::Map(id),
+            Some("Chan") => Rt::Chan(id),
+            _ => Rt::User(id),
+        })
+    };
+    (0..p.types.len())
+        .map(|i| (p.types[i].name.clone(), of(i)))
+        .collect()
 }
 
 /// Lower a monomorphised program to IR, choosing the representation of each
@@ -957,6 +1003,7 @@ impl Lowerer {
             type_const: Vec::new(),
             variant_surface: Vec::new(),
             value_enum: HashMap::new(),
+            type_ir: HashMap::new(),
             forced_boxed: BTreeSet::new(),
             demote: Rc::new(RefCell::new(BTreeSet::new())),
             modules: std::collections::HashSet::new(),
@@ -1071,6 +1118,7 @@ impl Lowerer {
         // answer has to be the same everywhere in the program or two spellings
         // of one type would disagree about its shape.
         self.value_enum = value_enums(p, &self.forced_boxed);
+        self.type_ir = declared_ir(p, &self.value_enum);
 
         // Type table first: signatures and field types may refer to any type,
         // including one declared later in the file.
@@ -1594,7 +1642,7 @@ impl Lowerer {
         let t = if self.typedefs[tid as usize].is_value {
             IrTy::Val(tid)
         } else {
-            IrTy::Ref
+            IrTy::Ref(Rt::User(tid))
         };
         self.new_val(t)
     }

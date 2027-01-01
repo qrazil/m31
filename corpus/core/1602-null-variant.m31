@@ -1,0 +1,160 @@
+// An enum with exactly one payload-free variant has no object for it: the
+// variant is a null pointer. Here it goes everywhere a value can go, so that
+// every retain, release, walk, copy and store meets one.
+
+enum Tree {
+    Leaf;
+    Node(Tree, int, Tree);
+}
+
+Tree Tree.insert(int v) {
+    match (this) {
+        case Leaf: { return Tree.Node(Tree.Leaf, v, Tree.Leaf); }
+        case Node(Tree l, int x, Tree r): {
+            if (v < x) { return Tree.Node(l.insert(v), x, r); }
+            return Tree.Node(l, x, r.insert(v));
+        }
+    }
+}
+
+int Tree.size() {
+    match (this) {
+        case Leaf: { return 0; }
+        case Node(Tree l, int x, Tree r): { return l.size() + 1 + r.size(); }
+    }
+}
+
+// The runtime's own callers: a key, and a list to sort.
+int Tree.hash() { return size(); }
+bool Tree.eq(Tree o) { return size() == o.size(); }
+int Tree.cmp(Tree o) { return size() - o.size(); }
+
+// The receiver handed back, when the receiver is the null one.
+Tree Tree.same() { return this; }
+
+interface Sized { int size(); }
+
+type Pair { Tree a; Option<str> b; }
+
+Tree tree(int n) {
+    Tree t = Tree.Leaf;
+    int i = 0;
+    while (i < n) { t = t.insert((i * 7) % 11); i = i + 1; }
+    return t;
+}
+
+void show(Option<str> o) {
+    match (o) {
+        case None: { print("none"); }
+        case Some(str s): { print("some " + s); }
+    }
+}
+
+void lists() {
+    List<Tree> ts = [tree(3), Tree.Leaf, tree(1), Tree.Leaf, tree(5)];
+    ts.push(Tree.Leaf);
+    ts.insert(0, Tree.Leaf);
+    ts.sort();
+    str out = "";
+    for (Tree t in ts) { out = out + str(t.size()) + " "; }
+    print(out);
+    ts[0] = tree(2);
+    ts[6] = Tree.Leaf;
+    Tree gone = ts.remove_at(1);
+    print(gone.size() + ts.pop().size());
+    List<Tree> copy = clone(ts);
+    copy.reverse();
+    ts.clear();
+    print(copy.size());
+    Array<Option<str>> a = [Option<str>.None; 3];
+    a[1] = Option<str>.Some("x" + "y");
+    Array<Option<str>> b = clone(a);
+    a[1] = Option<str>.None;
+    for (Option<str> o in b) { show(o); }
+}
+
+void maps() {
+    Map<Tree, Option<str>> m = {};
+    m.set(Tree.Leaf, Option<str>.Some("leaf " + str(0)));
+    m.set(tree(2), Option<str>.None);
+    m.set(tree(2), Option<str>.Some("two"));
+    m.set(Tree.Leaf, Option<str>.None);
+    print(m.size());
+    print(m.contains(tree(0)));
+    for (Option<str> o in m.values()) { show(o); }
+    for (Tree t in m.keys()) { print(t.size() >= 0); }
+    Map<Tree, Option<str>> c = clone(m);
+    m.remove(Tree.Leaf);
+    print(m.size() + c.size());
+}
+
+void fields() {
+    Pair p = Pair(Tree.Leaf, Option<str>.None);
+    show(p.b);
+    p.a = tree(4);
+    p.b = Option<str>.Some("b" + str(1));
+    Tree t = p.a;
+    p.a = Tree.Leaf;
+    print(t.size() + p.a.size());
+    Tree u = clone(p.a);
+    Tree v = clone(t);
+    print(u.size() + v.size());
+    const Pair f = p;
+    p.b = Option<str>.None;
+    show(f.b);
+    show(p.b);
+    const Tree k = Tree.Leaf;
+    const p, u {
+        print(p.a.size() + u.size() + k.size());
+    }
+    p.a = tree(1);
+    print(p.a.size());
+}
+
+// An interface value always has an object, and a method called through it
+// may hand that object back as an ordinary value.
+void interfaces() {
+    List<Sized> xs = [Tree.Leaf, tree(3)];
+    Tree none = Tree.Leaf;
+    Sized s = none;
+    xs.push(s);
+    int sum = 0;
+    for (Sized x in xs) { sum = sum + x.size(); }
+    print(sum);
+}
+
+interface Again { Tree same(); }
+void again() {
+    Again a = Tree.Leaf;
+    Tree t = a.same();
+    print(t.size());
+    List<Tree> ts = [t, Tree.Leaf, t.same()];
+    ts.push(t.insert(4));
+    for (Tree x in ts) { print(x.size()); }
+}
+
+void task(Tree t, Chan<Option<str>> from, Chan<Tree> to) {
+    match (recv(from)) {
+        case None: { send(to, Tree.Leaf); }
+        case Some(str s): { send(to, clone(t)); }
+    }
+    match (recv(from)) {
+        case None: { send(to, Tree.Leaf); }
+        case Some(str s): { send(to, tree(s.size())); }
+    }
+}
+
+lists();
+maps();
+fields();
+interfaces();
+again();
+
+Chan<Option<str>> c = Chan<Option<str>>(2);
+Chan<Tree> back = Chan<Tree>(2);
+spawn task(Tree.Leaf, c, back);
+send(c, Option<str>.None);
+send(c, Option<str>.Some("abcd"));
+print(recv(back).size());
+print(recv(back).size());
+send(c, Option<str>.None);

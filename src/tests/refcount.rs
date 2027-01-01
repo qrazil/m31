@@ -292,3 +292,29 @@ fn an_element_of_a_module_constant_is_not_held() {
     assert_eq!(g.matches("rc_inc").count(), 0, "{g}");
     assert_eq!(g.matches("rc_dec").count(), 0, "{g}");
 }
+
+#[test]
+fn the_only_payload_free_variant_is_null() {
+    let c = |variants: &str| {
+        compile_str(
+            &format!(
+                "enum T {{ {variants} }}\nvoid w(T t) {{ List<T> ts = [t, t]; }}\n\
+                 w(T.Node(T.Leaf, T.Leaf));"
+            ),
+            "c",
+        )
+        .expect("compiles")
+    };
+    let one = c("Leaf; Node(T, T);");
+    assert!(one.contains("= NULL;"), "{one}");
+    assert!(
+        !one.contains("_v0.hdr;"),
+        "no shared object is used:\n{one}"
+    );
+    assert!(one.contains("!= NULL) rc_inc("), "a retain tests:\n{one}");
+
+    // With two of them NULL could not say which, and no test is paid for.
+    let two = c("Leaf; Node(T, T); Bud;");
+    assert!(two.contains("_v0.hdr;"), "{two}");
+    assert!(!two.contains("!= NULL) rc_inc("), "{two}");
+}

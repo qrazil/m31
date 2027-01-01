@@ -136,6 +136,7 @@ fn is_pure(f: &Func) -> bool {
                 | Inst::Not { .. }
                 | Inst::EnumTag { .. }
                 | Inst::EnumPayload { .. }
+                | Inst::ToIface { .. }
                 | Inst::LoadField { .. }
                 | Inst::RcInc { .. }
                 | Inst::Site { .. }
@@ -170,8 +171,8 @@ pub fn frame_estimate(f: &Func, types: &[TypeDef]) -> u64 {
 /// which only makes the estimate more conservative.
 fn c_size(t: IrTy, types: &[TypeDef], depth: u32) -> u64 {
     match t {
-        IrTy::I64 | IrTy::F64 | IrTy::Ref => 8,
-        IrTy::Simd => 16,
+        IrTy::I64 | IrTy::F64 | IrTy::Ref(_) => 8,
+        IrTy::Simd | IrTy::Iface(_) => 16,
         IrTy::I1 => 1,
         IrTy::Val(i) => {
             // Value enums cannot contain themselves; the depth cap only

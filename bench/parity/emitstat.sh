@@ -117,7 +117,7 @@ cur != "" {
     c["rc_inc", cur]         += count(l, "(^|[^A-Za-z0-9_])rc_inc\\(")
     c["rc_dec", cur]         += count(l, "(^|[^A-Za-z0-9_])rc_dec\\(")
     c["rt_alloc", cur]       += count(l, "(^|[^A-Za-z0-9_])rt_alloc\\(")
-    c["rt_index*", cur]      += count(l, "(^|[^A-Za-z0-9_])rt_index[A-Za-z0-9_]*\\(")
+    c["rt_index*", cur]      += count(l, "(^|[^A-Za-z0-9_])rt_(index|arr|lst)_[A-Za-z0-9_]*\\(")
     c["rt_check_mutable", cur] += count(l, "(^|[^A-Za-z0-9_])rt_check_mutable\\(")
     c["rt_str_*", cur]       += count(l, "(^|[^A-Za-z0-9_])rt_str_[A-Za-z0-9_]*\\(")
     while (match(l, /(^|[^A-Za-z0-9_])fn_[A-Za-z0-9_]*\(/)) {

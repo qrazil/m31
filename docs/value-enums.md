@@ -146,6 +146,15 @@ typedef struct {
 } T11;
 ```
 
+**A boxed enum with exactly one payload-free variant has no object for it:**
+the variant is `NULL` (`TypeDef::null_variant`). `Option.None`, a tree's
+`Leaf` and a list's `End` cost no memory and no memory access to recognise. An
+enum with two or more such variants keeps one shared static object for each,
+as does one with a destructor. Retain and release test for `NULL` only where
+the static type can have it. An interface value is never `NULL`: converting
+puts the variant's static object there, because the object is what its
+methods get as `this`.
+
   - The **tag** is the variant's declaration index, the number `match`
     compares against, unchanged.
   - The **payload members are typed** and per variant, rather than

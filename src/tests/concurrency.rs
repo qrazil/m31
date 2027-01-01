@@ -96,17 +96,24 @@ fn a_fresh_channel_crosses_without_a_retain() {
 }
 
 #[test]
-fn a_channel_says_whether_its_slots_are_objects() {
+fn a_channel_says_what_its_slots_hold() {
     // A channel freed with values still queued releases them, so it has to
-    // know whether a slot is an object or a plain word.
-    let out = ir("Chan<str> s = Chan<str>(1);\nChan<int> n = Chan<int>(1);");
-    let main = out.split("func $main").nth(1).unwrap();
-    let flags: Vec<&str> = main
+    // know what type of object a slot is, or that it is a plain word.
+    let c = compile_str(
+        "Chan<str> s = Chan<str>(1);\nChan<int> n = Chan<int>(1);",
+        "c",
+    )
+    .expect("compiles");
+    let elems: Vec<&str> = c
         .lines()
-        .filter(|l| l.contains("bconst"))
-        .map(|l| l.trim().rsplit(' ').next().unwrap())
+        .filter(|l| l.contains("rt_chan_new("))
+        .map(|l| l.trim().rsplit(", ").next().unwrap())
         .collect();
-    assert_eq!(flags, ["true", "false"], "the element flags:\n{main}");
+    assert_eq!(
+        elems,
+        ["&rt_str_type);", "NULL);"],
+        "the element types:\n{c}"
+    );
 }
 
 #[test]

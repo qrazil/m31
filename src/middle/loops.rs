@@ -214,6 +214,7 @@ pub fn inst_dsts(i: &Inst) -> Vec<Value> {
         | EnumTag { dst, .. }
         | EnumPayload { dst, .. }
         | EnumClone { dst, .. }
+        | ToIface { dst, .. }
         | LoadField { dst, .. } => vec![*dst],
         Call { dst, .. } | CallIface { dst, .. } => dst.iter().copied().collect(),
         ParseInto { ok, dst, .. } => vec![*ok, *dst],
@@ -243,9 +244,11 @@ pub fn inst_uses_mut(i: &mut Inst, mut g: impl FnMut(&mut Value)) {
             g(lhs);
             g(rhs);
         }
-        Not { src, .. } | BitCount { src, .. } | EnumClone { src, .. } | ParseInto { src, .. } => {
-            g(src)
-        }
+        Not { src, .. }
+        | BitCount { src, .. }
+        | EnumClone { src, .. }
+        | ToIface { src, .. }
+        | ParseInto { src, .. } => g(src),
         Call { args, .. }
         | CallIface { args, .. }
         | Spawn { args, .. }

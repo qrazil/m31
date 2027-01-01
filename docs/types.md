@@ -413,7 +413,15 @@ This is the whole of the inheritance replacement: polymorphism comes from
 interfaces, reuse from embedding, and there is no subtyping between concrete
 types.
 
-### Dispatch lives in the object header
+### Dispatch lives in the object header, until 0.17
+
+**Superseded by the one-word header** (docs/reference.md §3.4, C parity phase
+2): an interface value is now `(object, method table)`, the pair this section
+argued against. The reason is in the last sentence below. The word was not
+free: every object of every type carried the pointer, 8 of a small node's 32
+bytes, so that interface values, which are rare, could be one word. The
+static type of every other reference is known, so nothing else needed it.
+What follows is the original reasoning.
 
 Monomorphised generics need no dispatch. Interfaces do, and the obvious answer
 is Go's fat pointer: an interface value is `(data, vtable)`, two words, a

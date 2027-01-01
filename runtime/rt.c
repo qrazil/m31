@@ -5,7 +5,7 @@
  * channel's (rt_chan_release) -- and do NOT build with -flto: either lets the
  * C compiler see a free() whose argument is a static string literal object,
  * and it warns -- correctly, as far as it can tell -- with
- * -Wfree-nonheap-object. The RC_IMMORTAL guard makes that path unreachable at
+ * -Wfree-nonheap-object. The RC_F_IMMORTAL guard makes that path unreachable at
  * runtime, but the compiler cannot prove it. Keeping the runtime in its own
  * translation unit is what hides the static objects from that analysis.
  * rc_inc and rc_dec's decrement are inline in rt.h: they never free.
@@ -106,9 +106,10 @@ static inline void hw_let_go(Obj *h, int64_t slot, uint32_t where) {
     }
 }
 
-/* Whether a List's or an Array's elements are references. */
+/* Whether a List's or an Array's elements are references: both keep `elem`
+ * in the same place. */
 static inline bool seq_holds_refs(const Obj *o) {
-    return o->ty == &rt_arr_ref_type || o->ty == &rt_lst_ref_type;
+    return ((const Arr *)o)->elem != NULL;
 }
 
 static inline bool hw_tracing(void) {
@@ -124,10 +125,10 @@ static inline bool hw_watching(void) {
 #endif
 
 /* A channel is the one object several threads hold at once, so its header
- * says RC_IMMORTAL -- every walk, freeze, copy and uniqueness check already
+ * says RC_F_IMMORTAL -- every walk, freeze, copy and uniqueness check already
  * treats it as shared and leaves its header alone -- and its real count is a
- * separate ATOMIC field of the Chan (rt_chan_new). Only the immortal branch
- * of rc_inc/rc_dec looks at the type, so an ordinary object pays nothing.
+ * separate ATOMIC field of the Chan (rt_chan_new), which rt_chan_retain and
+ * rt_chan_release change.
  *
  * rc_inc and rc_dec are static inline in rt.h; this file keeps only what
  * can free (rc_dec_last below, rt_chan_release) and, in a counting build,
@@ -197,8 +198,8 @@ void rt_count_rc(bool dec) {
  * from inside the body, which is recursion once per link again.
  */
 #define RC_Q_SMALL 64
-static _Thread_local Obj  *rc_q_small[RC_Q_SMALL];
-static _Thread_local Obj **rc_q;      /* rc_q_small, or a heap buffer */
+static _Thread_local RtTyped  rc_q_small[RC_Q_SMALL];
+static _Thread_local RtTyped *rc_q;      /* rc_q_small, or a heap buffer */
 static _Thread_local size_t rc_q_cap, rc_q_head, rc_q_tail;
 static _Thread_local bool rc_releasing;
 /* Whether an outer drain is holding rc_q_small. A nested drain -- one
@@ -209,10 +210,8 @@ static _Thread_local bool rc_q_small_busy;
 /* Run what this object holds, then free it. A type with no reference-typed
  * fields has no drop function at all, so the common case is one predictable
  * branch, not a call. */
-static void rc_release(Obj *o) {
-    if (o->ty != NULL && o->ty->drop != NULL) {
-        o->ty->drop(o);
-    }
+static void rc_release(Obj *o, const TypeInfo *ty) {
+    if (ty->drop != NULL) ty->drop(o);
     HW_ONLY(hw_free(o);)
     RC_TRACK_FREE();
     RT_COUNT(free);
@@ -220,14 +219,14 @@ static void rc_release(Obj *o) {
 }
 
 /* Hand `o` to the loop that is already running. */
-static void rc_enqueue(Obj *o) {
+static void rc_enqueue(Obj *o, const TypeInfo *ty) {
     if (rc_q == NULL) {
         if (rc_q_small_busy) {
             /* An outer walk has the array; this drain was started inside a
              * destructor's body. Its own buffer, freed when it drains. */
-            rc_q = (Obj **)malloc(RC_Q_SMALL * sizeof *rc_q);
+            rc_q = (RtTyped *)malloc(RC_Q_SMALL * sizeof *rc_q);
             if (rc_q == NULL) {
-                rc_release(o);
+                rc_release(o, ty);
                 return;
             }
         } else {
@@ -246,13 +245,13 @@ static void rc_enqueue(Obj *o) {
     }
     if (rc_q_tail == rc_q_cap) {
         size_t cap = rc_q_cap * 2;
-        Obj **bigger = rc_q == rc_q_small ? (Obj **)malloc(cap * sizeof *rc_q)
-                                          : (Obj **)realloc(rc_q, cap * sizeof *rc_q);
+        RtTyped *bigger = rc_q == rc_q_small ? (RtTyped *)malloc(cap * sizeof *rc_q)
+                                             : (RtTyped *)realloc(rc_q, cap * sizeof *rc_q);
         if (bigger == NULL) {
             /* Out of memory in the middle of freeing memory. Release it here
              * instead, which recurses -- the behaviour this replaced, and
              * correct -- rather than trapping halfway through a graph. */
-            rc_release(o);
+            rc_release(o, ty);
             return;
         }
         if (rc_q == rc_q_small) {
@@ -263,13 +262,13 @@ static void rc_enqueue(Obj *o) {
         rc_q = bigger;
         rc_q_cap = cap;
     }
-    rc_q[rc_q_tail++] = o;
+    rc_q[rc_q_tail++] = (RtTyped){ o, ty };
 }
 
 /* The last reference to a collection went while the runtime was using it.
  * Cold and out of line, like rt_frozen_trap and for the same reason. */
-__attribute__((cold)) static _Noreturn void rt_busy_gone_trap(long rc) {
-    if ((rc & RC_SORTING) != 0) {
+__attribute__((cold)) static _Noreturn void rt_busy_gone_trap(unsigned flags) {
+    if ((flags & RC_F_SORTING) != 0) {
         rt_trap("the last reference to the list went while it was being sorted: "
                 "`cmp` dropped the very list `sort` was called on");
     }
@@ -284,30 +283,42 @@ __attribute__((cold)) static _Noreturn void rt_busy_gone_trap(long rc) {
  * at a count of one or less: it re-reads the word, asserts the count is
  * above zero, decrements and releases at zero. rc_release_last is the zero
  * case alone, which the plain rc_dec calls once its decrement reached zero. */
-void rc_dec_last(Obj *o) {
-    if (o->rc == RC_IMMORTAL) return;
-    RC_ASSERT((o->rc & RC_COUNT) > 0, "decrement below zero");
-    /* The flags and heap watch's fields sit above the count (rt.h), so the
-     * count is the low bits alone: a frozen object is freed like any other
-     * when its last reference goes. */
-    if ((--o->rc & RC_COUNT) != 0) return;
-    rc_release_last(o);
+void rc_dec_last(Obj *o, const TypeInfo *ty) {
+    RC_ASSERT(o->rc > 0, "decrement below zero");
+    /* The flags are not part of the count (rt.h): a frozen object is freed
+     * like any other when its last reference goes. */
+    if (--o->rc != 0) return;
+    rc_release_last(o, ty);
 }
 
-void rc_release_last(Obj *o) {
+#if RT_HEAPWATCH && defined(RC_DEBUG)
+_Noreturn void rt_ty_trap(const TypeInfo *is, const TypeInfo *said) {
+    char msg[320];
+    snprintf(msg, sizeof msg, "internal: an object of type `%s` was used as a `%s`",
+             is->name != NULL ? is->name : "?", said->name != NULL ? said->name : "?");
+    rt_trap(msg);
+}
+#endif
+
+_Noreturn void rt_count_overflow(void) {
+    rt_trap("an object has more than 2147483647 references");
+}
+
+void rc_release_last(Obj *o, const TypeInfo *ty) {
     /* Letting go of the last reference to a collection the runtime is in the
      * middle of sorting or probing would free the buffer under it. The
      * callback that did it -- dropping the field the receiver was read from,
      * say -- is the same bug as changing it, and gets the same answer. */
-    if (__builtin_expect((o->rc & RC_BUSY) != 0, 0)) rt_busy_gone_trap(o->rc);
+    if (__builtin_expect((o->flags & RC_F_BUSY) != 0, 0)) rt_busy_gone_trap(o->flags);
     if (rc_releasing) {
-        rc_enqueue(o);
+        rc_enqueue(o, ty);
         return;
     }
     rc_releasing = true;
-    rc_release(o);
+    rc_release(o, ty);
     while (rc_q_head < rc_q_tail) {
-        rc_release(rc_q[rc_q_head++]);
+        RtTyped next = rc_q[rc_q_head++];
+        rc_release(next.o, next.ty);
     }
     rc_q_head = 0;
     rc_q_tail = 0;
@@ -364,7 +375,7 @@ void rt_drop_leave(RcDrain *save) {
  * for the length of the operation the receiver is marked, and every path
  * that changes an object refuses a marked one (rt.h, rt_check_mutable).
  *
- * The mark is a bit of the header word the frozen check already loads, so
+ * The mark is a bit of the flags the frozen check already loads, so
  * the common case -- no callback at all, or one that touches nothing -- pays
  * two stores per whole operation and nothing per element: measured below 1%
  * on a 1 000 000-element sort, at the noise floor.
@@ -379,19 +390,18 @@ void rt_drop_leave(RcDrain *save) {
  * nested read of the same receiver -- `m.get(k)` inside that map's own `eq`
  * -- does not clear the outer mark when it returns.
  *
- * An immortal object is never marked: the bits could not be cleared again
- * (RC_IMMORTAL is every bit set), and it does not need them -- it reads as
- * frozen, so sorting it already traps, and a module-constant map's keys can
+ * An immortal object is never marked: it may be in read-only memory, and it
+ * does not need the mark -- it reads as frozen, so sorting it already traps, and a module-constant map's keys can
  * only be ints or strs, which run no program code.
  */
-static bool rc_guard_take(Obj *o, long bit) {
-    if (o->rc == RC_IMMORTAL || (o->rc & bit) != 0) return false;
-    o->rc |= bit;
+static bool rc_guard_take(Obj *o, unsigned flag) {
+    if ((o->flags & (RC_F_IMMORTAL | flag)) != 0) return false;
+    o->flags |= (uint8_t)flag;
     return true;
 }
 
-static void rc_guard_drop(Obj *o, long bit, bool took) {
-    if (took) o->rc &= ~bit;
+static void rc_guard_drop(Obj *o, unsigned flag, bool took) {
+    if (took) o->flags &= (uint8_t)~flag;
 }
 
 /* A `const` block's runtime half (docs/const-decision.md, "`const` is also a
@@ -407,39 +417,39 @@ static void rc_guard_drop(Obj *o, long bit, bool took) {
 typedef struct {
     int64_t len;
     int64_t cap;
-    Obj    *objs[];
+    RtTyped objs[];
 } Held;
 
-#define RC_HELD_BITS (RC_FROZEN | RC_HELD)
+#define RC_HELD_BITS (RC_F_FROZEN | RC_F_HELD)
 
-static void held_visit(void *ctx, Obj *c) {
+static void held_visit(void *ctx, Obj *c, const TypeInfo *ty) {
     Held **hp = (Held **)ctx;
-    if (c == NULL || (c->rc & RC_FROZEN) != 0 || c->ty == &rt_str_type) return;
+    if (c == NULL || (c->flags & RC_F_FROZEN) != 0 || ty == &rt_str_type) return;
     Held *h = *hp;
     if (h->len == h->cap) {
         int64_t cap = h->cap * 2;
-        h = realloc(h, sizeof(Held) + (size_t)cap * sizeof(Obj *));
+        h = realloc(h, sizeof(Held) + (size_t)cap * sizeof(RtTyped));
         if (h == NULL) rt_trap("out of memory");
         h->cap = cap;
         *hp = h;
     }
-    c->rc |= RC_HELD_BITS;
-    h->objs[h->len++] = c;
+    c->flags |= RC_HELD_BITS;
+    h->objs[h->len++] = (RtTyped){ c, ty };
 }
 
-int64_t rt_freeze_enter(Obj *o) {
-    /* RC_IMMORTAL has every bit set, so an immortal object is frozen here. */
-    if ((o->rc & RC_FROZEN) != 0 || o->ty == &rt_str_type) return 0;
-    o->rc |= RC_HELD_BITS;
-    if (o->ty == NULL || o->ty->walk == NULL) return 1;
-    Held *h = malloc(sizeof(Held) + 16 * sizeof(Obj *));
+int64_t rt_freeze_enter(Obj *o, const TypeInfo *ty) {
+    /* An immortal object always has RC_F_FROZEN set too. */
+    if (o == NULL || (o->flags & RC_F_FROZEN) != 0 || ty == &rt_str_type) return 0;
+    o->flags |= RC_HELD_BITS;
+    if (ty->walk == NULL) return 1;
+    Held *h = malloc(sizeof(Held) + 16 * sizeof(RtTyped));
     if (h == NULL) rt_trap("out of memory");
     h->len = 1;
     h->cap = 16;
-    h->objs[0] = o;
+    h->objs[0] = (RtTyped){ o, ty };
     for (int64_t i = 0; i < h->len; i++) {
-        Obj *cur = h->objs[i];
-        if (cur->ty != NULL && cur->ty->walk != NULL) cur->ty->walk(cur, held_visit, &h);
+        RtTyped cur = h->objs[i];
+        if (cur.ty->walk != NULL) cur.ty->walk(cur.o, held_visit, &h);
     }
     if (h->len == 1) {
         free(h);
@@ -451,22 +461,29 @@ int64_t rt_freeze_enter(Obj *o) {
 void rt_freeze_leave(Obj *o, int64_t took) {
     if (took == 0) return;
     if (took == 1) {
-        o->rc &= ~RC_HELD_BITS;
+        o->flags &= (uint8_t)~RC_HELD_BITS;
         return;
     }
     Held *h = (Held *)(intptr_t)took;
-    for (int64_t i = 0; i < h->len; i++) h->objs[i]->rc &= ~RC_HELD_BITS;
+    for (int64_t i = 0; i < h->len; i++) h->objs[i].o->flags &= (uint8_t)~RC_HELD_BITS;
     free(h);
 }
 
-const TypeInfo rt_str_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+const TypeInfo rt_str_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                                 &rt_str_type, 0, 1, "str", NULL, 0 };
+
+/* The header of a new object, in one store. Only a heap watch build keeps
+ * the type. */
+static inline void obj_init(Obj *o, uint32_t rc, unsigned flags, const TypeInfo *ty) {
+    *o = (Obj){ .rc = rc, .flags = (uint8_t)flags };
+    HW_ONLY(o->hw = (uint64_t)(uintptr_t)ty;)
+    (void)ty;
+}
 
 Obj *rt_alloc_immortal(size_t size, const TypeInfo *ty) {
     Obj *o = malloc(size);
     if (o == NULL) rt_trap("out of memory");
-    o->rc = RC_IMMORTAL;
-    o->ty = ty;
+    obj_init(o, 0, RC_F_IMMORTAL | RC_F_FROZEN, ty);
     return o;
 }
 
@@ -477,8 +494,7 @@ Obj *rt_alloc(size_t size, const TypeInfo *ty) {
     HW_ONLY(if (hw_countdown(size)) return hw_alloc_counted(size, ty);)
     Obj *o = malloc(size);
     if (o == NULL) rt_trap("out of memory");
-    o->rc = 1;
-    o->ty = ty;
+    obj_init(o, 1, 0, ty);
     RC_TRACK_ALLOC();
     return o;
 }
@@ -545,6 +561,7 @@ Obj *rt_str_clone(Obj *o) {
 
 /* Defined with the collections below; a string joins a List of them. */
 static int64_t *slots(Obj *o);
+static inline int64_t seq_len(const Obj *o);
 
 /* One allocation, header and bytes together, with a NUL so the data is also
  * a valid C string. */
@@ -711,7 +728,7 @@ Obj *rt_str_split(Obj *o, Obj *sep) {
     const Str *d = (const Str *)sep;
     if (d->len == 0) rt_trap("cannot split on an empty separator");
 
-    Obj *out = rt_list_new(true);
+    Obj *out = rt_list_new(&rt_str_type);
     int64_t start = 0;
     for (int64_t i = 0; i + d->len <= s->len;) {
         if (memcmp(s->data + i, d->data, (size_t)d->len) == 0) {
@@ -771,7 +788,7 @@ Obj *rt_bool_to_str(bool b) {
 
 Obj *rt_str_join(Obj *parts, Obj *sep) {
     const Str *d = (const Str *)sep;
-    int64_t n = rt_len_of(parts);
+    int64_t n = seq_len(parts);
     int64_t *el = slots(parts);
 
     int64_t total = 0;
@@ -1070,6 +1087,61 @@ void rt_print_str(Obj *o) {
 
 /* ---- collections ------------------------------------------------------ */
 
+/* A slot of a collection, or of a channel's buffer, counted, released and
+ * walked by the collection's element type (rt.h, Arr). A slot can be NULL:
+ * an enum's NULL variant (rt.h, struct Obj), or an array a literal has not
+ * filled yet (rt_array_blank). */
+
+/* Slots one element takes. */
+static inline int64_t elem_slots(const TypeInfo *elem) {
+    return elem == &rt_iface_type ? 2 : 1;
+}
+
+static inline void elem_inc(int64_t slot, const TypeInfo *elem) {
+    Obj *o = (Obj *)(intptr_t)slot;
+    if (o == NULL) return;
+    if (__builtin_expect(elem == &rt_chan_type, 0)) {
+        rt_chan_retain(o);
+    } else {
+        rc_inc(o);
+    }
+}
+
+/* `vt` is the slot beside it, read only for an interface value. */
+static inline void elem_dec(int64_t slot, int64_t vt, const TypeInfo *elem) {
+    Obj *o = (Obj *)(intptr_t)slot;
+    if (o == NULL) return;
+    if (__builtin_expect(elem == &rt_chan_type, 0)) {
+        rt_chan_release(o);
+    } else if (elem == &rt_iface_type) {
+        rc_dec(o, ((const RtVt *)(intptr_t)vt)->ty);
+    } else {
+        rc_dec(o, elem);
+    }
+}
+
+static inline void elem_walk(int64_t slot, int64_t vt, const TypeInfo *elem, VisitFn visit, void *ctx) {
+    Obj *o = (Obj *)(intptr_t)slot;
+    if (o == NULL) return;
+    visit(ctx, o, elem == &rt_iface_type ? ((const RtVt *)(intptr_t)vt)->ty : elem);
+}
+
+/* `n` elements at `d`. */
+static void slots_inc(const int64_t *d, int64_t n, const TypeInfo *elem) {
+    int64_t w = elem_slots(elem);
+    for (int64_t i = 0; i < n; i++) elem_inc(d[i * w], elem);
+}
+
+static void slots_dec(const int64_t *d, int64_t n, const TypeInfo *elem) {
+    int64_t w = elem_slots(elem);
+    for (int64_t i = 0; i < n; i++) elem_dec(d[i * w], d[i * w + w - 1], elem);
+}
+
+static void slots_walk(const int64_t *d, int64_t n, const TypeInfo *elem, VisitFn visit, void *ctx) {
+    int64_t w = elem_slots(elem);
+    for (int64_t i = 0; i < n; i++) elem_walk(d[i * w], d[i * w + w - 1], elem, visit, ctx);
+}
+
 /* These three -- and the emitted `drop_T` that releases a struct's fields --
  * release in place, walking a structure while its elements' destructors run.
  * That is the shape docs/reentrancy-decision.md forbids everywhere else, and
@@ -1086,16 +1158,12 @@ void rt_print_str(Obj *o) {
  * rt_list_clear, rt_map_clear, rt_map_remove, rt_map_set -- does. */
 static void arr_drop_refs(Obj *o) {
     Arr *a = (Arr *)o;
-    for (int64_t i = 0; i < a->len; i++) {
-        rc_dec((Obj *)(intptr_t)a->data[i]);
-    }
+    slots_dec(a->data, a->len, a->elem);
 }
 
 static void lst_drop_refs(Obj *o) {
     Lst *l = (Lst *)o;
-    for (int64_t i = 0; i < l->len; i++) {
-        rc_dec((Obj *)(intptr_t)l->data[i]);
-    }
+    slots_dec(l->data, l->len, l->elem);
     free(l->data);
 }
 
@@ -1108,59 +1176,69 @@ static void lst_drop_vals(Obj *o) {
  * check skips immortals. */
 static void arr_walk_refs(Obj *o, VisitFn visit, void *ctx) {
     Arr *a = (Arr *)o;
-    for (int64_t i = 0; i < a->len; i++) {
-        visit(ctx, (Obj *)(intptr_t)a->data[i]);
-    }
+    slots_walk(a->data, a->len, a->elem, visit, ctx);
 }
 
 static void lst_walk_refs(Obj *o, VisitFn visit, void *ctx) {
     Lst *l = (Lst *)o;
-    for (int64_t i = 0; i < l->len; i++) {
-        visit(ctx, (Obj *)(intptr_t)l->data[i]);
-    }
+    slots_walk(l->data, l->len, l->elem, visit, ctx);
 }
 
-const TypeInfo rt_arr_val_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+const TypeInfo rt_arr_val_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                                    &rt_arr_val_type, 0, 2, "Array", NULL, 0 };
-const TypeInfo rt_arr_ref_type = { arr_drop_refs, NULL, arr_walk_refs, NULL, NULL,
+const TypeInfo rt_arr_ref_type = { arr_drop_refs, arr_walk_refs, NULL, NULL,
                                    NULL, NULL, NULL,
                                    &rt_arr_ref_type, 0, 3, "Array", NULL, 0 };
-const TypeInfo rt_lst_val_type = { lst_drop_vals, NULL, NULL, NULL, NULL,
+const TypeInfo rt_lst_val_type = { lst_drop_vals, NULL, NULL, NULL,
                                    NULL, NULL, NULL,
                                    &rt_lst_val_type, 0, 4, "List", NULL, 0 };
-const TypeInfo rt_lst_ref_type = { lst_drop_refs, NULL, lst_walk_refs, NULL, NULL,
+const TypeInfo rt_lst_ref_type = { lst_drop_refs, lst_walk_refs, NULL, NULL,
                                    NULL, NULL, NULL,
                                    &rt_lst_ref_type, 0, 5, "List", NULL, 0 };
+const TypeInfo rt_iface_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                                 &rt_iface_type, 0, 0, "interface", NULL, 0 };
 
-
-/* Bytes for `n` slots plus a `head` header, trapping rather than wrapping.
+/* Bytes for `n` elements of `per` slots each plus a `head` header, trapping rather than wrapping.
  *
  * `sizeof(T) * n` is a silent wrap on a 64-bit size_t: 2^61 elements times 8
  * bytes is 0, which allocates a 16-byte block that the caller then writes as
  * if it held 2^61 elements. rt_concat already guards its length this way;
  * these paths did not. */
-static size_t slot_bytes(size_t head, int64_t n) {
+static size_t slot_bytes(size_t head, int64_t n, int64_t per) {
     size_t bytes;
     if (n < 0) rt_trap("length cannot be negative");
-    if (__builtin_mul_overflow((size_t)n, sizeof(int64_t), &bytes))
+    if (__builtin_mul_overflow((size_t)n, (size_t)per * sizeof(int64_t), &bytes))
         rt_trap("length too large");
     if (__builtin_add_overflow(bytes, head, &bytes))
         rt_trap("length too large");
     return bytes;
 }
 
-Obj *rt_array_new(int64_t len, int64_t fill, bool elems_are_refs) {
+static Arr *arr_alloc(int64_t len, const TypeInfo *elem) {
+    Arr *a = (Arr *)rt_alloc(slot_bytes(sizeof(Arr), len, elem_slots(elem)),
+                             elem != NULL ? &rt_arr_ref_type : &rt_arr_val_type);
+    a->elem = elem;
+    a->len = len;
+    return a;
+}
+
+Obj *rt_array_new(int64_t len, int64_t fill, const TypeInfo *elem) {
     if (len < 0) rt_trap("array length cannot be negative");
     /* One allocation: header plus the elements. Every slot starts at `fill`
      * -- there is no null, so there is no such thing as an unset element. */
-    Arr *a = (Arr *)rt_alloc(slot_bytes(sizeof(Arr), len),
-                             elems_are_refs ? &rt_arr_ref_type : &rt_arr_val_type);
-    a->len = len;
-    for (int64_t i = 0; i < len; i++) {
-        a->data[i] = fill;
-        if (elems_are_refs) rc_inc((Obj *)(intptr_t)fill);
-    }
-    HW_ONLY(if (elems_are_refs && hw_tracing()) hw_fresh_collection((Obj *)a);)
+    Arr *a = arr_alloc(len, elem);
+    for (int64_t i = 0; i < len; i++) a->data[i] = fill;
+    if (elem != NULL) slots_inc(a->data, len, elem);
+    HW_ONLY(if (elem != NULL && hw_tracing()) hw_fresh_collection((Obj *)a);)
+    return (Obj *)a;
+}
+
+Obj *rt_array_new2(int64_t len, RtIface fill, const TypeInfo *elem) {
+    if (len < 0) rt_trap("array length cannot be negative");
+    Arr *a = arr_alloc(len, elem);
+    for (int64_t i = 0; i < len; i++) rt_pair_set(a->data + 2 * i, fill);
+    slots_inc(a->data, len, elem);
+    HW_ONLY(if (hw_tracing()) hw_fresh_collection((Obj *)a);)
     return (Obj *)a;
 }
 
@@ -1175,19 +1253,18 @@ Obj *rt_array_new(int64_t len, int64_t fill, bool elems_are_refs) {
  * Zeroed rather than left as malloc found it: a reference slot that is
  * briefly NULL is a value the drop function can survive, and uninitialised
  * memory is not. */
-Obj *rt_array_blank(int64_t len, bool elems_are_refs) {
+Obj *rt_array_blank(int64_t len, const TypeInfo *elem) {
     if (len < 0) rt_trap("array length cannot be negative");
-    Arr *a = (Arr *)rt_alloc(slot_bytes(sizeof(Arr), len),
-                             elems_are_refs ? &rt_arr_ref_type : &rt_arr_val_type);
-    a->len = len;
-    for (int64_t i = 0; i < len; i++) {
+    Arr *a = arr_alloc(len, elem);
+    int64_t n = len * elem_slots(elem);
+    for (int64_t i = 0; i < n; i++) {
         a->data[i] = 0;
     }
     return (Obj *)a;
 }
 
 /* Write one slot of a freshly blank array, without releasing what was there:
- * nothing was. `rt_index_set` is for an array that already holds values. */
+ * nothing was. `rt_arr_set` is for an array that already holds values. */
 void rt_array_put(Obj *o, int64_t i, int64_t v) {
     Arr *a = (Arr *)o;
     if (i < 0 || i >= a->len) rt_trap("index out of range");
@@ -1195,46 +1272,71 @@ void rt_array_put(Obj *o, int64_t i, int64_t v) {
     HW_ONLY(if (hw_watching() && seq_holds_refs(o)) hw_hold(o, v, HW_WHERE_ELEM);)
 }
 
-Obj *rt_list_new(bool elems_are_refs) {
-    Lst *l = (Lst *)rt_alloc(sizeof(Lst),
-                             elems_are_refs ? &rt_lst_ref_type : &rt_lst_val_type);
+void rt_array_put2(Obj *o, int64_t i, RtIface v) {
+    Arr *a = (Arr *)o;
+    if (i < 0 || i >= a->len) rt_trap("index out of range");
+    rt_pair_set(a->data + 2 * i, v);
+    HW_ONLY(if (hw_watching()) hw_hold(o, (int64_t)(intptr_t)v.o, HW_WHERE_ELEM);)
+}
+
+Obj *rt_list_new(const TypeInfo *elem) {
+    Lst *l = (Lst *)rt_alloc(sizeof(Lst), elem != NULL ? &rt_lst_ref_type : &rt_lst_val_type);
+    l->hdr.tag = RT_TAG_LIST;
+    l->elem = elem;
     l->len = 0;
     l->cap = 0;
     l->data = NULL;
     return (Obj *)l;
 }
 
-/* A list and an array share a header shape up to `len`, so one accessor
- * serves both. The compiler knows which it has; the runtime does not need
- * to, except to find the elements. */
+/* What serves a List and an Array alike tells them apart by the header's
+ * tag (rt.h, RT_TAG_LIST). Emitted code knows which it has. */
 static bool is_list(const Obj *o) {
-    return o->ty == &rt_lst_val_type || o->ty == &rt_lst_ref_type;
+    return o->tag == RT_TAG_LIST;
 }
 
 static int64_t *slots(Obj *o) {
     return is_list(o) ? ((Lst *)o)->data : ((Arr *)o)->data;
 }
 
-/* rt_len_of, rt_index_get and rt_index_set moved to rt.h as `static inline`
- * (docs/perf-board.md item 1): included by the emitted C, they are in the
- * SAME translation unit as the caller there, so gcc/clang can inline the
- * bounds check and the dereference instead of calling out to this one. They
- * stay declared here too, in the sense that `is_list`/`slots` above exist for
- * rt.c's OWN internal callers (rt_seq_clone and friends, below), which have
- * no reason to duplicate the header's inline logic. */
+/* `elem` and `len` are in the same place in both. */
+static inline int64_t seq_len(const Obj *o) {
+    return ((const Arr *)o)->len;
+}
+
+static inline const TypeInfo *seq_elem(const Obj *o) {
+    return ((const Arr *)o)->elem;
+}
+
+/* The element accessors (rt_arr_get and its family) are in rt.h as
+ * `static inline` (docs/perf-board.md item 1): included by the emitted C,
+ * they are in the SAME translation unit as the caller there, so gcc/clang
+ * can inline the bounds check and the dereference. */
+
+/* Room for one more element of `per` slots. */
+static inline void lst_grow(Lst *l, int64_t per) {
+    if (l->len < l->cap) return;
+    int64_t cap = l->cap == 0 ? 4 : l->cap * 2;
+    int64_t *buf = realloc(l->data, slot_bytes(0, cap, per));
+    if (buf == NULL) rt_trap("out of memory");
+    l->data = buf;
+    l->cap = cap;
+}
 
 void rt_list_push(Obj *o, int64_t v) {
     rt_check_mutable(o);
     Lst *l = (Lst *)o;
-    if (l->len == l->cap) {
-        int64_t cap = l->cap == 0 ? 4 : l->cap * 2;
-        int64_t *buf = realloc(l->data, slot_bytes(0, cap));
-        if (buf == NULL) rt_trap("out of memory");
-        l->data = buf;
-        l->cap = cap;
-    }
+    lst_grow(l, 1);
     l->data[l->len++] = v;
     HW_ONLY(if (hw_watching() && seq_holds_refs(o)) hw_hold(o, v, HW_WHERE_ELEM);)
+}
+
+void rt_list_push2(Obj *o, RtIface v) {
+    rt_check_mutable(o);
+    Lst *l = (Lst *)o;
+    lst_grow(l, 2);
+    rt_pair_set(l->data + 2 * l->len++, v);
+    HW_ONLY(if (hw_watching()) hw_hold(o, (int64_t)(intptr_t)v.o, HW_WHERE_ELEM);)
 }
 
 /* A list of `n` copies of `fill`: the `[v; n]` literal in List position.
@@ -1243,48 +1345,48 @@ void rt_list_push(Obj *o, int64_t v) {
  * with the same message `rt_array_new` gives instead of pushing one element
  * at a time until the process is killed. Like `rt_array_new`, a reference
  * fill is retained once per slot. */
-Obj *rt_list_repeat(int64_t n, int64_t fill, bool elems_are_refs) {
+static Lst *lst_sized(int64_t n, const TypeInfo *elem) {
     if (n < 0) rt_trap("array length cannot be negative");
-    Lst *l = (Lst *)rt_list_new(elems_are_refs);
-    if (n == 0) return (Obj *)l;
-    l->data = malloc(slot_bytes(0, n));
+    Lst *l = (Lst *)rt_list_new(elem);
+    if (n == 0) return l;
+    l->data = malloc(slot_bytes(0, n, elem_slots(elem)));
     if (l->data == NULL) rt_trap("out of memory");
     l->cap = n;
     l->len = n;
-    for (int64_t i = 0; i < n; i++) {
-        l->data[i] = fill;
-        if (elems_are_refs) rc_inc((Obj *)(intptr_t)fill);
-    }
-    HW_ONLY(if (elems_are_refs && hw_tracing()) hw_fresh_collection((Obj *)l);)
+    return l;
+}
+
+Obj *rt_list_repeat(int64_t n, int64_t fill, const TypeInfo *elem) {
+    Lst *l = lst_sized(n, elem);
+    for (int64_t i = 0; i < n; i++) l->data[i] = fill;
+    if (elem != NULL) slots_inc(l->data, n, elem);
+    HW_ONLY(if (elem != NULL && hw_tracing()) hw_fresh_collection((Obj *)l);)
+    return (Obj *)l;
+}
+
+Obj *rt_list_repeat2(int64_t n, RtIface fill, const TypeInfo *elem) {
+    Lst *l = lst_sized(n, elem);
+    for (int64_t i = 0; i < n; i++) rt_pair_set(l->data + 2 * i, fill);
+    slots_inc(l->data, n, elem);
+    HW_ONLY(if (hw_tracing()) hw_fresh_collection((Obj *)l);)
     return (Obj *)l;
 }
 
 /* Shallow: the new collection holds the same elements, each retained once
  * more. Deep copying would have to know what an element's own copy means,
  * which is a question only the program can answer. */
+static Obj *seq_copy(Obj *o, int64_t from, int64_t n) {
+    const TypeInfo *elem = seq_elem(o);
+    int64_t w = elem_slots(elem);
+    Obj *out = is_list(o) ? (Obj *)lst_sized(n, elem) : (Obj *)arr_alloc(n, elem);
+    if (n > 0) memcpy(slots(out), slots(o) + from * w, (size_t)(n * w) * sizeof(int64_t));
+    if (elem != NULL) slots_inc(slots(out), n, elem);
+    HW_ONLY(if (elem != NULL && hw_tracing()) hw_fresh_collection(out);)
+    return out;
+}
+
 Obj *rt_seq_clone(Obj *o) {
-    int64_t n = rt_len_of(o);
-    bool refs = o->ty == &rt_arr_ref_type || o->ty == &rt_lst_ref_type;
-    int64_t *src = slots(o);
-
-    if (is_list(o)) {
-        Lst *l = (Lst *)rt_list_new(refs);
-        for (int64_t i = 0; i < n; i++) {
-            rt_list_push((Obj *)l, src[i]);
-            if (refs) rc_inc((Obj *)(intptr_t)src[i]);
-        }
-        return (Obj *)l;
-    }
-
-    Arr *a = (Arr *)rt_alloc(slot_bytes(sizeof(Arr), n),
-                             refs ? &rt_arr_ref_type : &rt_arr_val_type);
-    a->len = n;
-    for (int64_t i = 0; i < n; i++) {
-        a->data[i] = src[i];
-        if (refs) rc_inc((Obj *)(intptr_t)src[i]);
-    }
-    HW_ONLY(if (refs && hw_tracing()) hw_fresh_collection((Obj *)a);)
-    return (Obj *)a;
+    return seq_copy(o, 0, seq_len(o));
 }
 
 /* rt_seq_clone of a range: a fresh collection of the SAME kind holding
@@ -1295,70 +1397,74 @@ Obj *rt_seq_clone(Obj *o) {
  * contract this borrows, and a range the program computed wrong is a bug
  * that clamping would hide in whatever computed it. */
 Obj *rt_seq_slice(Obj *o, int64_t from, int64_t to) {
-    int64_t n = rt_len_of(o);
-    if (from < 0 || to < from || to > n) rt_trap("slice range out of bounds");
-    bool refs = o->ty == &rt_arr_ref_type || o->ty == &rt_lst_ref_type;
-    int64_t *src = slots(o);
-    int64_t m = to - from;
-
-    if (is_list(o)) {
-        Lst *l = (Lst *)rt_list_new(refs);
-        for (int64_t i = 0; i < m; i++) {
-            rt_list_push((Obj *)l, src[from + i]);
-            if (refs) rc_inc((Obj *)(intptr_t)src[from + i]);
-        }
-        return (Obj *)l;
-    }
-
-    Arr *a = (Arr *)rt_alloc(slot_bytes(sizeof(Arr), m),
-                             refs ? &rt_arr_ref_type : &rt_arr_val_type);
-    a->len = m;
-    for (int64_t i = 0; i < m; i++) {
-        a->data[i] = src[from + i];
-        if (refs) rc_inc((Obj *)(intptr_t)src[from + i]);
-    }
-    HW_ONLY(if (refs && hw_tracing()) hw_fresh_collection((Obj *)a);)
-    return (Obj *)a;
+    if (from < 0 || to < from || to > seq_len(o)) rt_trap("slice range out of bounds");
+    return seq_copy(o, from, to - from);
 }
 
 int64_t rt_list_pop(Obj *o) {
     rt_check_mutable(o);
     Lst *l = (Lst *)o;
     if (l->len == 0) rt_trap("pop from an empty list");
-#if RT_HEAPWATCH
     int64_t v = l->data[--l->len];
-    if (hw_tracing() && seq_holds_refs(o)) hw_let_go(o, v, HW_WHERE_ELEM);
+    HW_ONLY(if (hw_tracing() && seq_holds_refs(o)) hw_let_go(o, v, HW_WHERE_ELEM);)
     return v;
-#else
-    return l->data[--l->len];
-#endif
+}
+
+RtIface rt_list_pop2(Obj *o) {
+    rt_check_mutable(o);
+    Lst *l = (Lst *)o;
+    if (l->len == 0) rt_trap("pop from an empty list");
+    RtIface v = rt_pair_get(l->data + 2 * --l->len);
+    HW_ONLY(if (hw_tracing()) hw_let_go(o, (int64_t)(intptr_t)v.o, HW_WHERE_ELEM);)
+    return v;
 }
 
 /* `insert` and `remove_at` transfer ownership the same way push and pop do:
  * the caller hands a reference in, and gets one back out. Neither touches a
  * refcount here -- the lowering does it, so every container agrees. */
-void rt_list_insert(Obj *o, int64_t i, int64_t v) {
+
+/* Open a gap for one element of `per` slots at `i`; its first slot. */
+static int64_t *lst_open(Obj *o, int64_t i, int64_t per) {
     rt_check_mutable(o);
     Lst *l = (Lst *)o;
     if (i < 0 || i > l->len) rt_trap("insert index out of range");
-    rt_list_push(o, 0);              /* grow by one; the value is overwritten */
-    for (int64_t j = l->len - 1; j > i; j--) {
-        l->data[j] = l->data[j - 1];
-    }
-    l->data[i] = v;
+    lst_grow(l, per);
+    int64_t *at = l->data + i * per;
+    memmove(at + per, at, (size_t)((l->len - i) * per) * sizeof(int64_t));
+    l->len++;
+    return at;
+}
+
+/* Close the gap the element at `i` leaves. */
+static void lst_close(Lst *l, int64_t i, int64_t per) {
+    int64_t *at = l->data + i * per;
+    memmove(at, at + per, (size_t)((l->len - i - 1) * per) * sizeof(int64_t));
+    l->len--;
+}
+
+void rt_list_insert(Obj *o, int64_t i, int64_t v) {
+    *lst_open(o, i, 1) = v;
     HW_ONLY(if (hw_watching() && seq_holds_refs(o)) hw_hold(o, v, HW_WHERE_ELEM);)
+}
+
+void rt_list_insert2(Obj *o, int64_t i, RtIface v) {
+    rt_pair_set(lst_open(o, i, 2), v);
+    HW_ONLY(if (hw_watching()) hw_hold(o, (int64_t)(intptr_t)v.o, HW_WHERE_ELEM);)
 }
 
 int64_t rt_list_remove_at(Obj *o, int64_t i) {
     rt_check_mutable(o);
-    Lst *l = (Lst *)o;
-    if (i < 0 || i >= l->len) rt_trap("index out of range");
-    int64_t gone = l->data[i];
-    for (int64_t j = i; j + 1 < l->len; j++) {
-        l->data[j] = l->data[j + 1];
-    }
-    l->len--;
+    int64_t gone = rt_lst_get(o, i);
+    lst_close((Lst *)o, i, 1);
     HW_ONLY(if (hw_tracing() && seq_holds_refs(o)) hw_let_go(o, gone, HW_WHERE_ELEM);)
+    return gone;
+}
+
+RtIface rt_list_remove_at2(Obj *o, int64_t i) {
+    rt_check_mutable(o);
+    RtIface gone = rt_lst_get2(o, i);
+    lst_close((Lst *)o, i, 2);
+    HW_ONLY(if (hw_tracing()) hw_let_go(o, (int64_t)(intptr_t)gone.o, HW_WHERE_ELEM);)
     return gone;
 }
 
@@ -1387,10 +1493,11 @@ int64_t rt_list_remove_at(Obj *o, int64_t i) {
  * A list of values releases nothing, so no program code can run and there is
  * nothing to detach from: it keeps its buffer, as `bytes.clear` does, and a
  * scratch list cleared in a loop still allocates once. */
-void rt_list_clear(Obj *o, bool elems_are_refs) {
+void rt_list_clear(Obj *o) {
     rt_check_mutable(o);
     Lst *l = (Lst *)o;
-    if (!elems_are_refs) {
+    const TypeInfo *elem = l->elem;
+    if (elem == NULL) {
         l->len = 0;
         return;
     }
@@ -1400,9 +1507,7 @@ void rt_list_clear(Obj *o, bool elems_are_refs) {
     l->len = 0;
     l->cap = 0;
     HW_ONLY(if (hw_tracing()) hw_trace_drop_holder(o);)
-    for (int64_t i = 0; i < n; i++) {
-        rc_dec((Obj *)(intptr_t)data[i]);
-    }
+    slots_dec(data, n, elem);
     free(data);
 }
 
@@ -1410,8 +1515,16 @@ void rt_list_clear(Obj *o, bool elems_are_refs) {
  * Works for an Array too -- only the slots move. */
 void rt_seq_reverse(Obj *o) {
     rt_check_mutable(o);
-    int64_t n = rt_len_of(o);
+    int64_t n = seq_len(o);
     int64_t *d = slots(o);
+    if (elem_slots(seq_elem(o)) == 2) {
+        for (int64_t i = 0, j = n - 1; i < j; i++, j--) {
+            RtIface t = rt_pair_get(d + 2 * i);
+            rt_pair_set(d + 2 * i, rt_pair_get(d + 2 * j));
+            rt_pair_set(d + 2 * j, t);
+        }
+        return;
+    }
     for (int64_t i = 0, j = n - 1; i < j; i++, j--) {
         int64_t t = d[i];
         d[i] = d[j];
@@ -1428,15 +1541,18 @@ void rt_seq_reverse(Obj *o) {
  * is the kind of thing that cannot be fixed after a freeze.
  *
  * The comparison is passed in rather than switched on inside, so the element
- * kinds stay in one place: the caller. */
-typedef int64_t (*SortCmp)(int64_t, int64_t);
+ * kinds stay in one place: the caller. `elem` is the elements' type, which
+ * only rt_cmp_obj needs. */
+typedef int64_t (*SortCmp)(int64_t, int64_t, const TypeInfo *elem);
 
-int64_t rt_cmp_int(int64_t a, int64_t b) {
+static int64_t rt_cmp_int(int64_t a, int64_t b, const TypeInfo *elem) {
+    (void)elem;
     if (a < b) return -1;
     return a > b ? 1 : 0;
 }
 
-int64_t rt_cmp_str(int64_t a, int64_t b) {
+static int64_t rt_cmp_str(int64_t a, int64_t b, const TypeInfo *elem) {
+    (void)elem;
     const Str *x = (const Str *)(intptr_t)a;
     const Str *y = (const Str *)(intptr_t)b;
     int64_t n = x->len < y->len ? x->len : y->len;
@@ -1448,12 +1564,12 @@ int64_t rt_cmp_str(int64_t a, int64_t b) {
 }
 
 static void merge_run(int64_t *d, int64_t *tmp, int64_t lo, int64_t mid,
-                      int64_t hi, SortCmp cmp) {
+                      int64_t hi, SortCmp cmp, const TypeInfo *elem) {
     int64_t i = lo, j = mid, k = lo;
     while (i < mid && j < hi) {
         /* `<= 0` takes from the left on a tie, which is what makes it
          * stable. */
-        tmp[k++] = cmp(d[i], d[j]) <= 0 ? d[i++] : d[j++];
+        tmp[k++] = cmp(d[i], d[j], elem) <= 0 ? d[i++] : d[j++];
     }
     while (i < mid) tmp[k++] = d[i++];
     while (j < hi) tmp[k++] = d[j++];
@@ -1462,7 +1578,7 @@ static void merge_run(int64_t *d, int64_t *tmp, int64_t lo, int64_t mid,
 
 static void rt_sort_with(Obj *o, SortCmp cmp) {
     rt_check_mutable(o);
-    int64_t n = rt_len_of(o);
+    int64_t n = seq_len(o);
     if (n < 2) return;
 
     /* `d` and `n` are read once and used until the sort finishes, so the
@@ -1471,10 +1587,10 @@ static void rt_sort_with(Obj *o, SortCmp cmp) {
      * it a trap instead of a reallocated buffer or a freed element. The
      * mark is set for every sort, not only the ones that can call back:
      * two stores, and one rule is easier to state than two. */
-    bool guard = rc_guard_take(o, RC_SORTING);
+    bool guard = rc_guard_take(o, RC_F_SORTING);
     int64_t *d = slots(o);
 
-    int64_t *tmp = malloc(slot_bytes(0, n));
+    int64_t *tmp = malloc(slot_bytes(0, n, 1));
     if (tmp == NULL) rt_trap("out of memory");
 
     /* Bottom-up, so there is no recursion and no stack depth to worry about
@@ -1485,11 +1601,11 @@ static void rt_sort_with(Obj *o, SortCmp cmp) {
             int64_t hi = lo + 2 * width;
             if (mid >= n) break;
             if (hi > n) hi = n;
-            merge_run(d, tmp, lo, mid, hi, cmp);
+            merge_run(d, tmp, lo, mid, hi, cmp, seq_elem(o));
         }
     }
     free(tmp);
-    rc_guard_drop(o, RC_SORTING, guard);
+    rc_guard_drop(o, RC_F_SORTING, guard);
 }
 
 void rt_sort_int(Obj *o) {
@@ -1509,7 +1625,8 @@ void rt_sort_str(Obj *o) {
  * `==` says they are, and a stable sort then leaves them in the order they
  * arrived. NaNs sort to the end, together. This is the same shape as Rust's
  * total_cmp, minus distinguishing the two signs of zero. */
-static int64_t rt_cmp_float(int64_t a, int64_t b) {
+static int64_t rt_cmp_float(int64_t a, int64_t b, const TypeInfo *elem) {
+    (void)elem;
     double x = rt_i2f(a);
     double y = rt_i2f(b);
     bool xn = x != x;
@@ -1529,20 +1646,16 @@ void rt_sort_float(Obj *o) {
 /* A list of a user type, ordered by the type's own `cmp` -- the same method
  * `<` desugars to, so a sorted list and a comparison cannot disagree.
  *
- * The runtime already holds everything it needs: each element is an Obj *,
- * whose header names its TypeInfo, which carries `cmp`. Nothing is passed in
- * and no function reference exists in the IR.
- *
- * The receiver decides. Every element of a `List<P>` is a P, so `a->ty->cmp`
- * and `b->ty->cmp` are the same function; the compiler refuses a list whose
- * element type is an interface, exactly so that stays true. */
-static int64_t rt_cmp_obj(int64_t a, int64_t b) {
-    Obj *x = (Obj *)(intptr_t)a;
+ * The runtime already holds everything it needs: the list names its
+ * elements' TypeInfo, which carries `cmp`. Nothing is passed in and no
+ * function reference exists in the IR. The compiler refuses a list whose
+ * element type is an interface, so every element has that one type. */
+static int64_t rt_cmp_obj(int64_t a, int64_t b, const TypeInfo *elem) {
     /* Unreachable unless the compiler and this file disagree: `sort` on a
      * type with no `cmp` is refused where it is written. */
-    if (x->ty == NULL || x->ty->cmp == NULL)
+    if (elem == NULL || elem->cmp == NULL)
         rt_trap("internal: sorting a type that has no `cmp`");
-    return x->ty->cmp(x, (Obj *)(intptr_t)b);
+    return elem->cmp((Obj *)(intptr_t)a, (Obj *)(intptr_t)b);
 }
 
 void rt_sort_obj(Obj *o) {
@@ -1560,7 +1673,7 @@ void rt_sort_obj(Obj *o) {
  * None before anyone can see it, which is the whole reason index_of waited
  * for Option rather than shipping a -1 into the language. */
 int64_t rt_seq_index_of(Obj *o, int64_t v, int kind) {
-    int64_t n = rt_len_of(o);
+    int64_t n = seq_len(o);
     int64_t *d = slots(o);
     for (int64_t i = 0; i < n; i++) {
         if (kind == SEQ_STR) {
@@ -1575,7 +1688,7 @@ int64_t rt_seq_index_of(Obj *o, int64_t v, int kind) {
 }
 
 bool rt_seq_contains(Obj *o, int64_t v, int kind) {
-    int64_t n = rt_len_of(o);
+    int64_t n = seq_len(o);
     int64_t *d = slots(o);
     for (int64_t i = 0; i < n; i++) {
         if (kind == SEQ_STR) {
@@ -1604,7 +1717,7 @@ static void bytes_drop(Obj *o) {
 
 /* No walk: a byte is not a reference, so a bytes is a leaf at a thread
  * boundary and rt_check_unique answers it from the count alone. */
-const TypeInfo rt_bytes_type = { bytes_drop, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+const TypeInfo rt_bytes_type = { bytes_drop, NULL, NULL, NULL, NULL, NULL, NULL,
                                   &rt_bytes_type, 0, 6, "bytes", NULL, 0 };
 
 /* A value going INTO a bytes. Truncating 256 to 0 would be a silent wrong
@@ -1843,7 +1956,7 @@ Obj *rt_bytes_split(Obj *o, Obj *sep) {
     const Bytes *d = (const Bytes *)sep;
     if (d->len == 0) rt_trap("cannot split on an empty separator");
 
-    Obj *out = rt_list_new(true);
+    Obj *out = rt_list_new(&rt_bytes_type);
     int64_t start = 0;
     for (int64_t i = 0; i + d->len <= b->len;) {
         if (memcmp(b->data + i, d->data, (size_t)d->len) == 0) {
@@ -1860,7 +1973,7 @@ Obj *rt_bytes_split(Obj *o, Obj *sep) {
 
 Obj *rt_bytes_join(Obj *parts, Obj *sep) {
     const Bytes *d = (const Bytes *)sep;
-    int64_t n = rt_len_of(parts);
+    int64_t n = seq_len(parts);
     int64_t *el = slots(parts);
     Bytes *out = (Bytes *)rt_bytes_new(0);
     for (int64_t i = 0; i < n; i++) {
@@ -1976,8 +2089,8 @@ static void map_drop(Obj *o) {
     Map *m = (Map *)o;
     for (int64_t i = 0; i < m->cap; i++) {
         if (m->slots[i].state != SLOT_FULL) continue;
-        if (m->key_is_ref) rc_dec((Obj *)(intptr_t)m->slots[i].k);
-        if (m->val_is_ref) rc_dec((Obj *)(intptr_t)m->slots[i].v);
+        if (m->key_ty != NULL) elem_dec(m->slots[i].k, 0, m->key_ty);
+        if (m->val_ty != NULL) elem_dec(m->slots[i].v, m->slots[i].vt, m->val_ty);
     }
     free(m->slots);
 }
@@ -1986,12 +2099,12 @@ static void map_walk(Obj *o, VisitFn visit, void *ctx) {
     Map *m = (Map *)o;
     for (int64_t i = 0; i < m->cap; i++) {
         if (m->slots[i].state != SLOT_FULL) continue;
-        if (m->key_is_ref) visit(ctx, (Obj *)(intptr_t)m->slots[i].k);
-        if (m->val_is_ref) visit(ctx, (Obj *)(intptr_t)m->slots[i].v);
+        if (m->key_ty != NULL) elem_walk(m->slots[i].k, 0, m->key_ty, visit, ctx);
+        if (m->val_ty != NULL) elem_walk(m->slots[i].v, m->slots[i].vt, m->val_ty, visit, ctx);
     }
 }
 
-const TypeInfo rt_map_type = { map_drop, NULL, map_walk, NULL, NULL, NULL, NULL, NULL,
+const TypeInfo rt_map_type = { map_drop, map_walk, NULL, NULL, NULL, NULL, NULL,
                                 &rt_map_type, 0, 7, "Map", NULL, 0 };
 
 static uint64_t hash_int(int64_t x) {
@@ -2005,18 +2118,17 @@ static uint64_t hash_int(int64_t x) {
 
 static uint64_t hash_key(const Map *m, int64_t k) {
     if (m->key == MK_OBJ) {
-        Obj *o = (Obj *)(intptr_t)k;
         /* The compiler refuses a map whose key type has no `hash`, so this
          * can only fail if the compiler and this file have gone out of step
          * -- a trap, not a jump through NULL. */
-        if (o->ty == NULL || o->ty->hash == NULL)
+        if (m->key_ty == NULL || m->key_ty->hash == NULL)
             rt_trap("internal: a map key whose type has no `hash`");
         /* MIXED, not used raw. A hand-written `hash` is usually a field or a
          * sum of fields, so its low bits cluster, and linear probing turns
          * clustering into long probe runs. Mixing costs three multiplies and
          * makes a lazy `hash` behave; it preserves collisions exactly, so two
          * keys the program means to collide still do. */
-        return hash_int(o->ty->hash(o));
+        return hash_int(m->key_ty->hash((Obj *)(intptr_t)k));
     }
     if (m->key != MK_STR) return hash_int(k);
     const Str *s = (const Str *)(intptr_t)k;
@@ -2030,26 +2142,25 @@ static uint64_t hash_key(const Map *m, int64_t k) {
 
 static bool key_eq(const Map *m, int64_t a, int64_t b) {
     if (m->key == MK_OBJ) {
-        Obj *x = (Obj *)(intptr_t)a;
         /* The same `eq` that `==` calls, so a map cannot disagree with the
          * operator about which keys are the same one. */
-        if (x->ty == NULL || x->ty->eq == NULL)
+        if (m->key_ty == NULL || m->key_ty->eq == NULL)
             rt_trap("internal: a map key whose type has no `eq`");
-        return x->ty->eq(x, (Obj *)(intptr_t)b);
+        return m->key_ty->eq((Obj *)(intptr_t)a, (Obj *)(intptr_t)b);
     }
     if (m->key != MK_STR) return a == b;
     return rt_str_eq((Obj *)(intptr_t)a, (Obj *)(intptr_t)b);
 }
 
-Obj *rt_map_new(int64_t key, bool key_is_ref, bool val_is_ref) {
+Obj *rt_map_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty) {
     Map *m = (Map *)rt_alloc(sizeof(Map), &rt_map_type);
     m->slots = NULL;
     m->cap = 0;
     m->len = 0;
     m->used = 0;
     m->key = (uint8_t)key;
-    m->key_is_ref = key_is_ref;
-    m->val_is_ref = val_is_ref;
+    m->key_ty = key_ty;
+    m->val_ty = val_ty;
     return (Obj *)m;
 }
 
@@ -2121,9 +2232,9 @@ static int64_t grown(int64_t cap) {
  *
  * `get` and `has` change nothing but are marked all the same: they hold an
  * index across program code exactly as `set` does. */
-void rt_map_set(Obj *o, int64_t k, int64_t v) {
+static inline void map_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
     rt_check_mutable(o);
-    bool guard = rc_guard_take(o, RC_PROBING);
+    bool guard = rc_guard_take(o, RC_F_PROBING);
     Map *m = (Map *)o;
     /* Rehash before probing, so a full table can never spin forever. Double
      * only when live entries are what fills it; when the load is mostly
@@ -2141,55 +2252,75 @@ void rt_map_set(Obj *o, int64_t k, int64_t v) {
          * the slot already holds; releasing first would free it and the
          * retain would then resurrect freed memory. Every other overwrite
          * path -- StoreField, rt_index_set -- orders it this way too. */
-        Obj *old = (Obj *)(intptr_t)m->slots[i].v;
-        bool val_is_ref = m->val_is_ref;
-        if (val_is_ref) rc_inc((Obj *)(intptr_t)v);
+        int64_t old = m->slots[i].v;
+        int64_t old_vt = m->slots[i].vt;
+        const TypeInfo *val_ty = m->val_ty;
+        if (val_ty != NULL) elem_inc(v, val_ty);
         m->slots[i].v = v;
-        HW_ONLY(if (val_is_ref) {
-            hw_let_go(o, (int64_t)(intptr_t)old, HW_WHERE_VALUE);
+        if (vt != 0) m->slots[i].vt = (uint64_t)vt;
+        HW_ONLY(if (val_ty != NULL) {
+            hw_let_go(o, old, HW_WHERE_VALUE);
             hw_hold(o, v, HW_WHERE_VALUE);
         })
-        rc_guard_drop(o, RC_PROBING, guard);
+        rc_guard_drop(o, RC_F_PROBING, guard);
         /* The mark comes off before the release: the value being replaced
          * may be the last of its kind, and its destructor is program code
          * that has every right to change this map. The slot already holds
-         * the new value and `val_is_ref` is already in hand, so nothing here
+         * the new value and `val_ty` is already in hand, so nothing here
          * reads `m` again after the release (docs/reentrancy-decision.md,
          * "The release paths"). */
-        if (val_is_ref) rc_dec(old);
+        if (val_ty != NULL) elem_dec(old, old_vt, val_ty);
         return;
     }
     if (m->slots[i].state == SLOT_EMPTY) m->used++;
     m->slots[i].state = SLOT_FULL;
     m->slots[i].k = k;
     m->slots[i].v = v;
+    if (vt != 0) m->slots[i].vt = (uint64_t)vt;
     m->len++;
-    if (m->key_is_ref) rc_inc((Obj *)(intptr_t)k);
-    if (m->val_is_ref) rc_inc((Obj *)(intptr_t)v);
-    HW_ONLY(if (hw_watching() && m->key_is_ref) hw_hold(o, k, HW_WHERE_KEY);)
-    HW_ONLY(if (hw_watching() && m->val_is_ref) hw_hold(o, v, HW_WHERE_VALUE);)
-    rc_guard_drop(o, RC_PROBING, guard);
+    if (m->key_ty != NULL) elem_inc(k, m->key_ty);
+    if (m->val_ty != NULL) elem_inc(v, m->val_ty);
+    HW_ONLY(if (hw_watching() && m->key_ty != NULL) hw_hold(o, k, HW_WHERE_KEY);)
+    HW_ONLY(if (hw_watching() && m->val_ty != NULL) hw_hold(o, v, HW_WHERE_VALUE);)
+    rc_guard_drop(o, RC_F_PROBING, guard);
 }
 
-int64_t rt_map_get(Obj *o, int64_t k) {
+void rt_map_set(Obj *o, int64_t k, int64_t v) {
+    map_put(o, k, v, 0);
+}
+
+void rt_map_set2(Obj *o, int64_t k, RtIface v) {
+    map_put(o, k, (int64_t)(intptr_t)v.o, (int64_t)(intptr_t)v.vt);
+}
+
+/* The slot `k` is in; a trap if there is none. */
+static inline const MapSlot *map_at(Obj *o, int64_t k) {
     Map *m = (Map *)o;
     if (m->cap == 0) rt_trap("key not in map");
-    bool guard = rc_guard_take(o, RC_PROBING);
+    bool guard = rc_guard_take(o, RC_F_PROBING);
     bool found;
     int64_t i = map_probe(m, k, &found);
     if (!found) rt_trap("key not in map");
-    int64_t v = m->slots[i].v;
-    rc_guard_drop(o, RC_PROBING, guard);
-    return v;
+    rc_guard_drop(o, RC_F_PROBING, guard);
+    return &m->slots[i];
+}
+
+int64_t rt_map_get(Obj *o, int64_t k) {
+    return map_at(o, k)->v;
+}
+
+RtIface rt_map_get2(Obj *o, int64_t k) {
+    const MapSlot *s = map_at(o, k);
+    return (RtIface){ (Obj *)(intptr_t)s->v, (const RtVt *)(intptr_t)s->vt };
 }
 
 bool rt_map_has(Obj *o, int64_t k) {
     Map *m = (Map *)o;
     if (m->cap == 0) return false;
-    bool guard = rc_guard_take(o, RC_PROBING);
+    bool guard = rc_guard_take(o, RC_F_PROBING);
     bool found;
     map_probe(m, k, &found);
-    rc_guard_drop(o, RC_PROBING, guard);
+    rc_guard_drop(o, RC_F_PROBING, guard);
     return found;
 }
 
@@ -2197,35 +2328,34 @@ void rt_map_remove(Obj *o, int64_t k) {
     rt_check_mutable(o);
     Map *m = (Map *)o;
     if (m->cap == 0) return;
-    bool guard = rc_guard_take(o, RC_PROBING);
+    bool guard = rc_guard_take(o, RC_F_PROBING);
     bool found;
     int64_t i = map_probe(m, k, &found);
     if (!found) {
-        rc_guard_drop(o, RC_PROBING, guard);
+        rc_guard_drop(o, RC_F_PROBING, guard);
         return;
     }
-    Obj *dk = (Obj *)(intptr_t)m->slots[i].k;
-    Obj *dv = (Obj *)(intptr_t)m->slots[i].v;
-    /* Both flags are read BEFORE the first release, so that nothing after it
-     * reads the map again: `m->val_is_ref` sat after `rc_dec(dk)`, and a key
+    MapSlot gone = m->slots[i];
+    /* Both types are read BEFORE the first release, so that nothing after it
+     * reads the map again: the value's sat after the key's release, and a key
      * destructor that dropped the last reference to this map would have made
      * that a read of freed memory. It cannot today -- the caller retains the
      * receiver across a call that can release (src/middle/lower/hold.rs,
      * `releases`) -- and the runtime no longer relies on it either
      * (docs/reentrancy-decision.md, "The release paths"; corpus/core/1154). */
-    bool key_is_ref = m->key_is_ref;
-    bool val_is_ref = m->val_is_ref;
+    const TypeInfo *key_ty = m->key_ty;
+    const TypeInfo *val_ty = m->val_ty;
     m->slots[i].state = SLOT_DEAD;   /* not EMPTY: a probe must not stop here */
     m->len--;
-    HW_ONLY(if (key_is_ref) hw_let_go(o, (int64_t)(intptr_t)dk, HW_WHERE_KEY);)
-    HW_ONLY(if (val_is_ref) hw_let_go(o, (int64_t)(intptr_t)dv, HW_WHERE_VALUE);)
+    HW_ONLY(if (key_ty != NULL) hw_let_go(o, gone.k, HW_WHERE_KEY);)
+    HW_ONLY(if (val_ty != NULL) hw_let_go(o, gone.v, HW_WHERE_VALUE);)
     /* The slot is gone from the table before either release runs: a
      * destructor is program code and may look at this map, which must
      * already read as one entry shorter, and may change it, which the mark
      * must no longer refuse. */
-    rc_guard_drop(o, RC_PROBING, guard);
-    if (key_is_ref) rc_dec(dk);
-    if (val_is_ref) rc_dec(dv);
+    rc_guard_drop(o, RC_F_PROBING, guard);
+    if (key_ty != NULL) elem_dec(gone.k, 0, key_ty);
+    if (val_ty != NULL) elem_dec(gone.v, gone.vt, val_ty);
 }
 
 int64_t rt_map_len(Obj *o) {
@@ -2247,24 +2377,19 @@ int64_t rt_map_len(Obj *o) {
  * The list holds its own reference to each element, like any container. */
 static Obj *map_collect(Obj *o, bool want_keys) {
     Map *m = (Map *)o;
-    bool refs = want_keys ? m->key_is_ref : m->val_is_ref;
-    Obj *out = rt_list_new(refs);
+    const TypeInfo *elem = want_keys ? m->key_ty : m->val_ty;
     /* Sized once: the count is known, and growing a list of a dozen by
      * doubling is three allocations where one will do. */
-    if (m->len > 0) {
-        Lst *l = (Lst *)out;
-        l->data = malloc(slot_bytes(0, m->len));
-        if (l->data == NULL) rt_trap("out of memory");
-        l->cap = m->len;
-    }
-
+    Lst *out = lst_sized(m->len, elem);
+    int64_t *to = out->data;
     for (int64_t i = 0; i < m->cap; i++) {
         if (m->slots[i].state != SLOT_FULL) continue;
-        int64_t e = want_keys ? m->slots[i].k : m->slots[i].v;
-        rt_list_push(out, e);
-        if (refs) rc_inc((Obj *)(intptr_t)e);
+        *to++ = want_keys ? m->slots[i].k : m->slots[i].v;
+        if (elem == &rt_iface_type) *to++ = m->slots[i].vt;
     }
-    return out;
+    if (elem != NULL) slots_inc(out->data, out->len, elem);
+    HW_ONLY(if (elem != NULL && hw_tracing()) hw_fresh_collection((Obj *)out);)
+    return (Obj *)out;
 }
 
 Obj *rt_map_keys(Obj *o) {
@@ -2283,8 +2408,8 @@ void rt_map_clear(Obj *o) {
      * empty one it can fill again rather than the table being walked. */
     MapSlot *old = m->slots;
     int64_t oldcap = m->cap;
-    bool key_is_ref = m->key_is_ref;
-    bool val_is_ref = m->val_is_ref;
+    const TypeInfo *key_ty = m->key_ty;
+    const TypeInfo *val_ty = m->val_ty;
     m->slots = NULL;
     m->cap = 0;
     m->len = 0;
@@ -2292,8 +2417,8 @@ void rt_map_clear(Obj *o) {
     HW_ONLY(if (hw_tracing()) hw_trace_drop_holder(o);)
     for (int64_t i = 0; i < oldcap; i++) {
         if (old[i].state != SLOT_FULL) continue;
-        if (key_is_ref) rc_dec((Obj *)(intptr_t)old[i].k);
-        if (val_is_ref) rc_dec((Obj *)(intptr_t)old[i].v);
+        if (key_ty != NULL) elem_dec(old[i].k, 0, key_ty);
+        if (val_ty != NULL) elem_dec(old[i].v, old[i].vt, val_ty);
     }
     free(old);
 }
@@ -2305,7 +2430,7 @@ void rt_map_clear(Obj *o) {
  * sweeps them on its first rehash the way the original would have. */
 Obj *rt_map_clone(Obj *o) {
     const Map *m = (const Map *)o;
-    Map *c = (Map *)rt_map_new(m->key, m->key_is_ref, m->val_is_ref);
+    Map *c = (Map *)rt_map_new(m->key, m->key_ty, m->val_ty);
     if (m->cap == 0) return (Obj *)c;
     c->slots = malloc((size_t)m->cap * sizeof(MapSlot));
     if (c->slots == NULL) rt_trap("out of memory");
@@ -2315,8 +2440,8 @@ Obj *rt_map_clone(Obj *o) {
     c->used = m->used;
     for (int64_t i = 0; i < c->cap; i++) {
         if (c->slots[i].state != SLOT_FULL) continue;
-        if (c->key_is_ref) rc_inc((Obj *)(intptr_t)c->slots[i].k);
-        if (c->val_is_ref) rc_inc((Obj *)(intptr_t)c->slots[i].v);
+        if (c->key_ty != NULL) elem_inc(c->slots[i].k, c->key_ty);
+        if (c->val_ty != NULL) elem_inc(c->slots[i].v, c->val_ty);
     }
     HW_ONLY(if (hw_tracing()) hw_fresh_collection((Obj *)c);)
     return (Obj *)c;
@@ -2491,9 +2616,9 @@ static rt_chan_waiter_t *wq_drain(rt_chan_wqueue_t *q) {
 }
 
 struct Chan {
-    Obj              hdr;      /* rc is RC_IMMORTAL; `refs` is the count */
+    Obj              hdr;      /* RC_F_IMMORTAL; `refs` is the count */
     int64_t          refs;     /* atomic: every thread holding it counts */
-    bool             holds_refs; /* a slot is an object pointer, not a word */
+    const TypeInfo  *elem;     /* the values' type, as in an Arr (rt.h) */
     pthread_mutex_t  lock;
     int64_t         *buf;
     int64_t          cap;
@@ -2530,49 +2655,53 @@ static void chan_free(Chan *c) {
     while (n != NULL) { rt_chan_waiter_t *next = n->next; free(n); n = next; }
     int64_t *buf = c->buf;
     int64_t len = c->len, head = c->head, cap = c->cap;
-    bool refs = c->holds_refs;
+    const TypeInfo *elem = c->elem;
     RC_TRACK_FREE();
     free(c);
-    if (refs) {
+    if (elem != NULL) {
+        int64_t w = elem_slots(elem);
         for (int64_t i = 0; i < len; i++) {
-            rc_dec((Obj *)(intptr_t)buf[(head + i) % cap]);
+            const int64_t *at = buf + (head + i) % cap * w;
+            elem_dec(at[0], at[w - 1], elem);
         }
     }
     free(buf);
 }
 
 void rt_chan_retain(Obj *o) {
+    RT_COUNT_RC(false);
     __atomic_add_fetch(&((Chan *)o)->refs, 1, __ATOMIC_RELAXED);
 }
 
 void rt_chan_release(Obj *o) {
+    RT_COUNT_RC(true);
     Chan *c = (Chan *)o;
     int64_t left = __atomic_sub_fetch(&c->refs, 1, __ATOMIC_ACQ_REL);
     RC_ASSERT(left >= 0, "channel decrement below zero");
     if (left == 0) chan_free(c);
 }
 
-/* No drop function: rc_release never sees a channel, whose header count is
- * RC_IMMORTAL; chan_free is its release. */
-const TypeInfo rt_chan_type = { NULL, NULL, NULL, NULL, NULL,
+/* No drop function: rc_release never sees a channel; chan_free is its
+ * release. */
+const TypeInfo rt_chan_type = { NULL, NULL, NULL, NULL,
                                 NULL, NULL, NULL,
                                 &rt_chan_type, 0, 0, "Chan", NULL, 0 };
 
-Chan *rt_chan_new(int64_t capacity, bool holds_refs) {
+Chan *rt_chan_new(int64_t capacity, const TypeInfo *elem) {
     if (capacity < 1) rt_trap("channel capacity must be at least 1");
     Chan *c = (Chan *)rt_alloc_immortal(sizeof(Chan), &rt_chan_type);
     /* A channel is the one value that must be reachable from several threads
      * at once -- that is its whole job -- so it is exempt from the move rule
      * that keeps everything else single-threaded, and its count would race
      * if it were the ordinary non-atomic one. So the header keeps
-     * RC_IMMORTAL, which every walk, copy, freeze and uniqueness check
+     * RC_F_IMMORTAL, which every walk, copy, freeze and uniqueness check
      * already skips, and the real count is `refs`, changed atomically by
-     * rc_inc/rc_dec (rt_chan_retain, rt_chan_release above). The last reference
+     * rt_chan_retain and rt_chan_release above. The last reference
      * frees it (chan_free). Until 0.14 a channel was never freed at all. */
     RC_TRACK_ALLOC();
     c->refs = 1;
-    c->holds_refs = holds_refs;
-    c->buf = malloc(slot_bytes(0, capacity));
+    c->elem = elem;
+    c->buf = malloc(slot_bytes(0, capacity, elem_slots(elem)));
     if (c->buf == NULL) rt_trap("out of memory");
     c->cap = capacity;
     c->len = 0;
@@ -2602,7 +2731,7 @@ Chan *rt_chan_new(int64_t capacity, bool holds_refs) {
  * condition is rechecked and the thread re-queues itself if it lost that
  * race -- the same reason a condvar wait is always written in a loop. */
 
-void rt_chan_send(Chan *c, int64_t slot) {
+static void chan_put(Chan *c, int64_t slot, int64_t vt) {
     pthread_mutex_lock(&c->lock);
     while (c->len == c->cap && !c->closed) {
         uint32_t my_id = rt_sched_current_green_id();
@@ -2615,7 +2744,13 @@ void rt_chan_send(Chan *c, int64_t slot) {
         pthread_mutex_unlock(&c->lock);
         rt_trap("send on a closed channel");
     }
-    c->buf[(c->head + c->len) % c->cap] = slot;
+    int64_t at = (c->head + c->len) % c->cap;
+    if (c->elem == &rt_iface_type) {
+        c->buf[2 * at] = slot;
+        c->buf[2 * at + 1] = vt;
+    } else {
+        c->buf[at] = slot;
+    }
     c->len++;
     uint32_t wake_id;
     bool woke = wq_pop(&c->recv_waiters, &wake_id);
@@ -2623,7 +2758,15 @@ void rt_chan_send(Chan *c, int64_t slot) {
     if (woke) rt_sched_unpark(rt_global_scheduler(), wake_id);
 }
 
-int64_t rt_chan_recv(Chan *c) {
+void rt_chan_send(Chan *c, int64_t slot) {
+    chan_put(c, slot, 0);
+}
+
+void rt_chan_send2(Chan *c, RtIface v) {
+    chan_put(c, (int64_t)(intptr_t)v.o, (int64_t)(intptr_t)v.vt);
+}
+
+static int64_t chan_take(Chan *c, int64_t *vt) {
     pthread_mutex_lock(&c->lock);
     while (c->len == 0 && !c->closed) {
         uint32_t my_id = rt_sched_current_green_id();
@@ -2636,7 +2779,13 @@ int64_t rt_chan_recv(Chan *c) {
         pthread_mutex_unlock(&c->lock);
         rt_trap("receive on a closed and empty channel");
     }
-    int64_t v = c->buf[c->head];
+    int64_t v;
+    if (c->elem == &rt_iface_type) {
+        v = c->buf[2 * c->head];
+        *vt = c->buf[2 * c->head + 1];
+    } else {
+        v = c->buf[c->head];
+    }
     c->head = (c->head + 1) % c->cap;
     c->len--;
     uint32_t wake_id;
@@ -2644,6 +2793,17 @@ int64_t rt_chan_recv(Chan *c) {
     pthread_mutex_unlock(&c->lock);
     if (woke) rt_sched_unpark(rt_global_scheduler(), wake_id);
     return v;
+}
+
+int64_t rt_chan_recv(Chan *c) {
+    int64_t vt;
+    return chan_take(c, &vt);
+}
+
+RtIface rt_chan_recv2(Chan *c) {
+    int64_t vt = 0;
+    int64_t v = chan_take(c, &vt);
+    return (RtIface){ (Obj *)(intptr_t)v, (const RtVt *)(intptr_t)vt };
 }
 
 void rt_chan_close(Chan *c) {
@@ -2675,7 +2835,7 @@ void rt_chan_close(Chan *c) {
 }
 
 void rt_chan_drop(Chan *c) {
-    rc_dec((Obj *)c);
+    rt_chan_release((Obj *)c);
 }
 
 /* `arg`'s cast through `void *` and back is the one place this file relies
@@ -2790,11 +2950,11 @@ void rt_spawn(void (*entry)(void *), void *arg) {
 typedef struct {
     Obj    **keys;   /* open addressing, NULL is empty */
     int64_t *cnt;    /* references seen into keys[i] */
-    Obj    **todo;   /* objects whose walk has not run yet */
-    int64_t  todo_len;
-    int64_t  todo_cap;
+    RtTyped *seen;   /* the same objects, in the order they were met */
+    int64_t  walked; /* how many of them have been walked */
+    int64_t  seen_cap;
     int64_t  cap;    /* a power of two */
-    int64_t  len;
+    int64_t  len;    /* of keys, and of seen */
     /* Collecting for rt_snapshot rather than a thread crossing: skip what
      * is frozen for good and every str as well as immortals. Those may be
      * shared by a const, because nobody can change them; they may NOT be
@@ -2804,14 +2964,12 @@ typedef struct {
     bool     freezing;
 } Reach;
 
-static void reach_add(Reach *r, Obj *o);
+static void reach_add(Reach *r, Obj *o, const TypeInfo *ty);
 
 /* Frozen for good: immortal, or frozen by a snapshot -- not by a `const`
- * block, which sets RC_HELD beside RC_FROZEN and will clear both (rt.h).
- * RC_IMMORTAL has RC_HELD set too, as it has every bit, so it is tested
- * first. */
+ * block, which sets RC_F_HELD beside RC_F_FROZEN and will clear both (rt.h). */
 static inline bool rc_permanent(const Obj *o) {
-    return o->rc == RC_IMMORTAL || (o->rc & (RC_FROZEN | RC_HELD)) == RC_FROZEN;
+    return (o->flags & (RC_F_FROZEN | RC_F_HELD)) == RC_F_FROZEN;
 }
 
 static void reach_grow(Reach *r) {
@@ -2840,9 +2998,9 @@ static void reach_grow(Reach *r) {
 }
 
 /* Record one reference into `o`, and queue it for walking the first time. */
-static void reach_add(Reach *r, Obj *o) {
-    if (o == NULL || o->rc == RC_IMMORTAL) return;
-    if (r->freezing && (rc_permanent(o) || o->ty == &rt_str_type)) return;
+static void reach_add(Reach *r, Obj *o, const TypeInfo *ty) {
+    if (o == NULL || (o->flags & RC_F_IMMORTAL) != 0) return;
+    if (r->freezing && (rc_permanent(o) || ty == &rt_str_type)) return;
     if (r->cap == 0 || (r->len + 1) * 10 >= r->cap * 7) reach_grow(r);
 
     int64_t mask = r->cap - 1;
@@ -2852,22 +3010,21 @@ static void reach_add(Reach *r, Obj *o) {
     if (r->keys[i] == NULL) {
         r->keys[i] = o;
         r->cnt[i] = 1;
-        r->len++;
-        if (r->todo_len == r->todo_cap) {
-            int64_t cap = r->todo_cap == 0 ? 64 : r->todo_cap * 2;
-            Obj **bigger = realloc(r->todo, (size_t)cap * sizeof(Obj *));
+        if (r->len == r->seen_cap) {
+            int64_t cap = r->seen_cap == 0 ? 64 : r->seen_cap * 2;
+            RtTyped *bigger = realloc(r->seen, (size_t)cap * sizeof(RtTyped));
             if (bigger == NULL) rt_trap("out of memory");
-            r->todo = bigger;
-            r->todo_cap = cap;
+            r->seen = bigger;
+            r->seen_cap = cap;
         }
-        r->todo[r->todo_len++] = o;
+        r->seen[r->len++] = (RtTyped){ o, ty };
     } else {
         r->cnt[i]++;
     }
 }
 
-static void reach_visit(void *ctx, Obj *child) {
-    reach_add((Reach *)ctx, child);
+static void reach_visit(void *ctx, Obj *child, const TypeInfo *ty) {
+    reach_add((Reach *)ctx, child, ty);
 }
 
 /* Walk everything reachable from `o` (subject to r->freezing) and say
@@ -2875,19 +3032,17 @@ static void reach_visit(void *ctx, Obj *child) {
  * outside it. The count of references into each object from within the
  * graph has to equal its refcount. `r` is left filled in, for rt_freeze to
  * mark; the caller frees it. */
-static bool reach_private(Reach *r, Obj *o) {
+static bool reach_private(Reach *r, Obj *o, const TypeInfo *ty) {
     /* Each object is walked exactly once, the first time it is seen, so a
      * cycle terminates. */
-    reach_add(r, o);
-    while (r->todo_len > 0) {
-        Obj *cur = r->todo[--r->todo_len];
-        if (cur->ty != NULL && cur->ty->walk != NULL) {
-            cur->ty->walk(cur, reach_visit, r);
-        }
+    reach_add(r, o, ty);
+    while (r->walked < r->len) {
+        RtTyped cur = r->seen[r->walked++];
+        if (cur.ty->walk != NULL) cur.ty->walk(cur.o, reach_visit, r);
     }
     for (int64_t i = 0; i < r->cap; i++) {
         if (r->keys[i] == NULL) continue;
-        if ((r->keys[i]->rc & RC_COUNT) != r->cnt[i]) return false;
+        if (r->keys[i]->rc != r->cnt[i]) return false;
     }
     return true;
 }
@@ -2895,18 +3050,18 @@ static bool reach_private(Reach *r, Obj *o) {
 static void reach_free(Reach *r) {
     free(r->keys);
     free(r->cnt);
-    free(r->todo);
+    free(r->seen);
 }
 
-void rt_check_unique(Obj *o) {
-    if (o->rc == RC_IMMORTAL) return;
+void rt_check_unique(Obj *o, const TypeInfo *ty) {
+    if (o == NULL || (o->flags & RC_F_IMMORTAL) != 0) return;
 
     /* The common case by far: a leaf the mover alone holds. Answer it
      * without allocating anything. The frozen flag is not part of the count
      * (rt.h): a frozen value crosses under the same rule as any other,
      * because its count is still not atomic. */
-    if (o->ty == NULL || o->ty->walk == NULL) {
-        if ((o->rc & RC_COUNT) != 1) {
+    if (ty->walk == NULL) {
+        if (o->rc != 1) {
             rt_trap("value crossing a thread boundary is still referenced "
                     "elsewhere; clone() it, or drop the other reference first");
         }
@@ -2914,7 +3069,7 @@ void rt_check_unique(Obj *o) {
     }
 
     Reach r = { NULL, NULL, NULL, 0, 0, 0, 0, false };
-    bool ok = reach_private(&r, o);
+    bool ok = reach_private(&r, o, ty);
     reach_free(&r);
     if (!ok) {
         rt_trap("value crossing a thread boundary is still referenced "
@@ -2988,16 +3143,17 @@ void rt_copy_register(void *ctx, Obj *old, Obj *copy) {
     m->len++;
 }
 
-static Obj *copy_obj(CopyMap *m, Obj *o);
+static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty);
 
 /* A child's copy, +1 for the field or slot that will hold it. Something
  * already copied is shared, so a diamond in the original stays a diamond
  * and a cycle closes onto the copy. */
-Obj *rt_copy_child(void *ctx, Obj *c) {
+Obj *rt_copy_child(void *ctx, Obj *c, const TypeInfo *ty) {
     CopyMap *m = (CopyMap *)ctx;
     if (c == NULL) return NULL;
-    if (rc_permanent(c) || c->ty == &rt_str_type) {
-        rc_inc(c);
+    /* A channel reads as permanent: its one header flag is immortal. */
+    if (rc_permanent(c) || ty == &rt_str_type) {
+        elem_inc((int64_t)(intptr_t)c, ty);
         return c;
     }
     if (m->cap > 0) {
@@ -3007,40 +3163,50 @@ Obj *rt_copy_child(void *ctx, Obj *c) {
             return m->copy[i];
         }
     }
-    return copy_obj(m, c);
+    return copy_obj(m, c, ty);
 }
 
-static void copy_slots(CopyMap *m, int64_t *dst, const int64_t *src, int64_t n, bool refs) {
+/* A collection's slot, whose interface value has its table in `vt`. */
+static int64_t copy_slot(CopyMap *m, int64_t slot, int64_t vt, const TypeInfo *elem) {
+    if (elem == &rt_iface_type) elem = ((const RtVt *)(intptr_t)vt)->ty;
+    return (int64_t)(intptr_t)rt_copy_child(m, (Obj *)(intptr_t)slot, elem);
+}
+
+static void copy_slots(CopyMap *m, int64_t *dst, const int64_t *src, int64_t n, const TypeInfo *elem) {
+    if (elem == NULL) {
+        if (n > 0) memcpy(dst, src, (size_t)n * sizeof(int64_t));
+        return;
+    }
+    int64_t w = elem_slots(elem);
     for (int64_t i = 0; i < n; i++) {
-        dst[i] = refs ? (int64_t)(intptr_t)rt_copy_child(m, (Obj *)(intptr_t)src[i]) : src[i];
+        const int64_t *from = src + i * w;
+        if (w == 2) dst[i * w + 1] = from[1];
+        dst[i * w] = copy_slot(m, from[0], from[w - 1], elem);
     }
 }
 
 /* A new object, count 1, registered before its children are copied. The
  * runtime's collections are copied here; a user type by its emitted CopyFn.
  * Recursive, so a very deep chain of objects is bounded by the C stack. */
-static Obj *copy_obj(CopyMap *m, Obj *o) {
-    const TypeInfo *ty = o->ty;
+static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty) {
     if (ty == &rt_arr_val_type || ty == &rt_arr_ref_type) {
         const Arr *a = (const Arr *)o;
-        Arr *n = (Arr *)rt_alloc(slot_bytes(sizeof(Arr), a->len), ty);
-        n->len = a->len;
-        for (int64_t i = 0; i < a->len; i++) n->data[i] = 0;
+        Arr *n = (Arr *)rt_array_blank(a->len, a->elem);
         rt_copy_register(m, o, (Obj *)n);
-        copy_slots(m, n->data, a->data, a->len, ty == &rt_arr_ref_type);
+        copy_slots(m, n->data, a->data, a->len, a->elem);
         HW_ONLY(if (hw_tracing()) hw_fresh_collection((Obj *)n);)
         return (Obj *)n;
     }
     if (ty == &rt_lst_val_type || ty == &rt_lst_ref_type) {
         const Lst *l = (const Lst *)o;
-        Lst *n = (Lst *)rt_list_new(ty == &rt_lst_ref_type);
+        Lst *n = (Lst *)rt_list_new(l->elem);
         if (l->len > 0) {
-            n->data = calloc((size_t)l->len, sizeof(int64_t));
+            n->data = calloc((size_t)(l->len * elem_slots(l->elem)), sizeof(int64_t));
             if (n->data == NULL) rt_trap("out of memory");
             n->cap = l->len;
         }
         rt_copy_register(m, o, (Obj *)n);
-        copy_slots(m, n->data, l->data, l->len, ty == &rt_lst_ref_type);
+        copy_slots(m, n->data, l->data, l->len, l->elem);
         n->len = l->len;
         HW_ONLY(if (hw_tracing()) hw_fresh_collection((Obj *)n);)
         return (Obj *)n;
@@ -3052,7 +3218,7 @@ static Obj *copy_obj(CopyMap *m, Obj *o) {
     }
     if (ty == &rt_map_type) {
         const Map *src = (const Map *)o;
-        Map *n = (Map *)rt_map_new(src->key, src->key_is_ref, src->val_is_ref);
+        Map *n = (Map *)rt_map_new(src->key, src->key_ty, src->val_ty);
         rt_copy_register(m, o, (Obj *)n);
         /* The table is copied SLOT FOR SLOT, not rehashed, so every key
          * copy has to land where the original sat. For a user-typed key
@@ -3069,8 +3235,8 @@ static Obj *copy_obj(CopyMap *m, Obj *o) {
             for (int64_t i = 0; i < src->cap; i++) {
                 MapSlot s = src->slots[i];
                 if (s.state == SLOT_FULL) {
-                    if (src->key_is_ref) s.k = (int64_t)(intptr_t)rt_copy_child(m, (Obj *)(intptr_t)s.k);
-                    if (src->val_is_ref) s.v = (int64_t)(intptr_t)rt_copy_child(m, (Obj *)(intptr_t)s.v);
+                    if (src->key_ty != NULL) s.k = copy_slot(m, s.k, 0, src->key_ty);
+                    if (src->val_ty != NULL) s.v = copy_slot(m, s.v, s.vt, src->val_ty);
                 }
                 n->slots[i] = s;
             }
@@ -3079,7 +3245,7 @@ static Obj *copy_obj(CopyMap *m, Obj *o) {
         HW_ONLY(if (hw_tracing()) hw_fresh_collection((Obj *)n);)
         return (Obj *)n;
     }
-    if (ty != NULL && ty->copy != NULL) return ty->copy(o, m);
+    if (ty->copy != NULL) return ty->copy(o, m);
     rt_trap("internal: a value of this type cannot be copied for a const");
 }
 
@@ -3102,46 +3268,37 @@ static Obj *copy_obj(CopyMap *m, Obj *o) {
  * so a refused binding changes nothing (it traps anyway). Frozen objects
  * are skipped by the walk and need no check: nothing frozen owns a
  * resource, by this very rule. */
-static void refuse_resource(const Obj *o) {
-    if (o->ty == NULL || o->ty->resource == NULL) return;
+static void refuse_resource(const TypeInfo *ty) {
+    if (ty->resource == NULL) return;
     char msg[320];
     snprintf(msg, sizeof msg,
              "a const cannot hold a value of type `%s`: it owns a resource (it has a "
              "destructor), which a constant can neither freeze nor copy; bind it without `const`",
-             o->ty->resource);
+             ty->resource);
     rt_trap(msg);
 }
 
-Obj *rt_snapshot(Obj *o) {
-    if (rc_permanent(o) || o->ty == &rt_str_type) return o;
-    if (o->ty == NULL || o->ty->walk == NULL) {
-        refuse_resource(o);
-        /* A leaf a block froze reads as more than 1 here, its flags being
-         * above the count, so it takes the copy below. Heap watch's fields
-         * are not flags and do not count (rt.h). */
-#if RT_HEAPWATCH
-        if ((o->rc & (RC_COUNT | RC_FLAGS)) == 1) {
-#else
-        if (o->rc == 1) {
-#endif
-            o->rc |= RC_FROZEN;
+Obj *rt_snapshot(Obj *o, const TypeInfo *ty) {
+    if (o == NULL || rc_permanent(o) || ty == &rt_str_type) return o;
+    if (ty->walk == NULL) {
+        refuse_resource(ty);
+        /* A leaf a block froze takes the copy below. */
+        if (o->rc == 1 && (o->flags & RC_F_LOCKED) == 0) {
+            o->flags |= RC_F_FROZEN;
             return o;
         }
     } else {
         Reach r = { NULL, NULL, NULL, 0, 0, 0, 0, true };
-        bool private = reach_private(&r, o);
-        for (int64_t i = 0; i < r.cap; i++) {
-            if (r.keys[i] == NULL) continue;
-            refuse_resource(r.keys[i]);
+        bool private = reach_private(&r, o, ty);
+        for (int64_t i = 0; i < r.len; i++) {
+            refuse_resource(r.seen[i].ty);
             /* Something a `const` block froze: copy, see above. It is
              * reachable from the block's own name, so the counts would
              * nearly always say "shared" anyway; this makes it always. */
-            if ((r.keys[i]->rc & RC_HELD) != 0) private = false;
+            if ((r.seen[i].o->flags & RC_F_HELD) != 0) private = false;
         }
         if (private) {
-            for (int64_t i = 0; i < r.cap; i++) {
-                if (r.keys[i] != NULL) r.keys[i]->rc |= RC_FROZEN;
-            }
+            for (int64_t i = 0; i < r.len; i++) r.seen[i].o->flags |= RC_F_FROZEN;
         }
         reach_free(&r);
         if (private) return o;
@@ -3149,24 +3306,22 @@ Obj *rt_snapshot(Obj *o) {
     /* Shared: copy, then freeze exactly the objects the copy made -- they
      * are the map's values, and nothing outside holds any of them yet. */
     CopyMap m = { NULL, NULL, 0, 0 };
-    Obj *snap = copy_obj(&m, o);
+    Obj *snap = copy_obj(&m, o, ty);
     for (int64_t i = 0; i < m.cap; i++) {
-        if (m.old[i] != NULL) m.copy[i]->rc |= RC_FROZEN;
+        if (m.old[i] != NULL) m.copy[i]->flags |= RC_F_FROZEN;
     }
     free(m.old);
     free(m.copy);
-    rc_dec(o);
+    rc_dec(o, ty);
     return snap;
 }
 
-/* One trap for every bit of the header that forbids a change (rt.h,
- * RC_FLAGS). Frozen first, because an immortal object has every bit set and
- * a constant is what it is. */
-_Noreturn void rt_frozen_trap(long rc) {
-    if ((rc & RC_FROZEN) != 0) {
+/* One trap for every flag that forbids a change (rt.h, RC_F_LOCKED). */
+_Noreturn void rt_frozen_trap(unsigned flags) {
+    if ((flags & RC_F_FROZEN) != 0) {
         rt_trap("cannot modify a constant; clone() it for a copy that can be changed");
     }
-    if ((rc & RC_SORTING) != 0) {
+    if ((flags & RC_F_SORTING) != 0) {
         rt_trap("the list changed while it was being sorted: `cmp` may read the "
                 "list being sorted, but not change it");
     }
@@ -3573,7 +3728,7 @@ _Noreturn void rt_exit(int64_t code) {
  * `io`, one descriptor earlier. */
 int64_t rt_proc_start(Obj *argv_list) {
     rt_out_flush();
-    int64_t n = rt_len_of(argv_list);
+    int64_t n = seq_len(argv_list);
     if (n <= 0) return -SYS_EINVAL;
     char **argv = malloc((size_t)(n + 1) * sizeof *argv);
     if (argv == NULL) return -SYS_ENOMEM;
@@ -3603,7 +3758,7 @@ int64_t rt_proc_start(Obj *argv_list) {
  * "inherit", else one of this process's own, which the child gets as its
  * 0, 1 or 2 (sys.h). */
 static char **rt_cstr_array(Obj *list, int64_t *bad) {
-    int64_t n = rt_len_of(list);
+    int64_t n = seq_len(list);
     char **a = malloc((size_t)(n + 1) * sizeof *a);
     if (a == NULL) {
         *bad = -SYS_ENOMEM;
@@ -3627,7 +3782,7 @@ static int64_t rt_start_common(Obj *argv_list, Obj *env_list, int64_t has_env, O
                                int64_t stdin_fd, int64_t stdout_fd, int64_t stderr_fd,
                                Obj *tty) {
     rt_out_flush();
-    if (rt_len_of(argv_list) <= 0) return -SYS_EINVAL;
+    if (seq_len(argv_list) <= 0) return -SYS_EINVAL;
     int64_t bad = 0;
     char **argv = rt_cstr_array(argv_list, &bad);
     if (argv == NULL) return bad;
@@ -3974,9 +4129,9 @@ int64_t rt_getsockopt(int64_t fd, int64_t opt) {
  * The layer itself may not allocate, which is exactly why this is the
  * wrapper's job (sys.h, sys_poll). */
 int64_t rt_poll(Obj *fds, Obj *events, Obj *revents, int64_t timeout_ms) {
-    int64_t n = rt_len_of(fds);
-    if (rt_len_of(events) != n) rt_trap("__poll: fds and events are different lengths");
-    rt_list_clear(revents, false);
+    int64_t n = seq_len(fds);
+    if (seq_len(events) != n) rt_trap("__poll: fds and events are different lengths");
+    rt_list_clear(revents);
     if (n == 0) return sys_poll(NULL, 0, timeout_ms);
     if ((uint64_t)n > (uint64_t)SIZE_MAX / sizeof(SysPollFd)) return -SYS_EINVAL;
     SysPollFd *pf = malloc((size_t)n * sizeof *pf);

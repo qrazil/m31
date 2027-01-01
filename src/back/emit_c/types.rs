@@ -3,7 +3,101 @@
 
 use super::*;
 
+/// The C expression for the TypeInfo of what a slot, field or variable of
+/// type `t` refers to, `NULL` for one that refers to nothing. An interface
+/// value has no type of its own: as a collection's element type it is the
+/// marker `rt_iface_type` (runtime/rt.h, Arr), and everywhere else its
+/// method table says what the object is (`release`, `typed`).
+pub(super) fn type_info(types: &[TypeDef], t: IrTy) -> String {
+    let refs = |def: u32| {
+        if types[def as usize].fields[0].1.is_managed() {
+            "ref"
+        } else {
+            "val"
+        }
+    };
+    match t {
+        IrTy::Ref(Rt::Str) => "&rt_str_type".to_string(),
+        IrTy::Ref(Rt::Bytes) => "&rt_bytes_type".to_string(),
+        IrTy::Ref(Rt::Array(d)) => format!("&rt_arr_{}_type", refs(d)),
+        IrTy::Ref(Rt::List(d)) => format!("&rt_lst_{}_type", refs(d)),
+        IrTy::Ref(Rt::Map(_)) => "&rt_map_type".to_string(),
+        IrTy::Ref(Rt::Chan(_)) => "&rt_chan_type".to_string(),
+        IrTy::Ref(Rt::User(i)) => format!("&ti_T{i}"),
+        IrTy::Iface(_) => "&rt_iface_type".to_string(),
+        _ => "NULL".to_string(),
+    }
+}
+
+/// The TypeInfo of a collection's or a channel's elements: what the
+/// constructors in runtime/rt.h take as `elem`. `t` is the collection.
+pub(super) fn elem_info(types: &[TypeDef], t: IrTy) -> String {
+    let IrTy::Ref(Rt::Array(d) | Rt::List(d) | Rt::Chan(d)) = t else {
+        unreachable!("only a collection has elements");
+    };
+    type_info(types, types[d as usize].fields[0].1)
+}
+
+/// `expr`, a reference of type `t`, as the arguments `object, TypeInfo` of a
+/// runtime function that has to be told what the object is.
+pub(super) fn typed(types: &[TypeDef], expr: &str, t: IrTy) -> String {
+    match t {
+        IrTy::Iface(_) => format!("{expr}.o, {expr}.vt->ty"),
+        _ => format!("{expr}, {}", type_info(types, t)),
+    }
+}
+
+/// The object in `expr`, a reference of type `t`.
+pub(super) fn object(expr: &str, t: IrTy) -> String {
+    match t {
+        IrTy::Iface(_) => format!("{expr}.o"),
+        _ => expr.to_string(),
+    }
+}
+
+/// `stmt`, which needs the object in `expr`, made conditional on there being
+/// one: a value of an enum with a `NULL` variant (`TypeDef::null_variant`)
+/// may have none.
+fn if_any(types: &[TypeDef], expr: &str, t: IrTy, stmt: String) -> String {
+    match t {
+        IrTy::Ref(Rt::User(i)) if types[i as usize].null_variant().is_some() => {
+            format!("if ({expr} != NULL) {stmt}")
+        }
+        _ => stmt,
+    }
+}
+
+/// The statement that takes one more reference to `expr`.
+pub(super) fn retain(types: &[TypeDef], expr: &str, t: IrTy) -> String {
+    let call = match t {
+        IrTy::Ref(Rt::Chan(_)) => format!("rt_chan_retain({expr})"),
+        _ => format!("rc_inc({})", object(expr, t)),
+    };
+    if_any(types, expr, t, call)
+}
+
+/// The statement that gives up a reference to `expr`.
+pub(super) fn release(types: &[TypeDef], expr: &str, t: IrTy) -> String {
+    if_any(types, expr, t, release_object(types, expr, t))
+}
+
+/// `release` where `expr` is known not to be `NULL`.
+fn release_object(types: &[TypeDef], expr: &str, t: IrTy) -> String {
+    match t {
+        IrTy::Ref(Rt::Chan(_)) => format!("rt_chan_release({expr})"),
+        _ => format!("rc_dec({})", typed(types, expr, t)),
+    }
+}
+
 pub(super) fn emit_type_structs(o: &mut String, m: &Module) {
+    // The functions that count, release, walk and copy each name the
+    // TypeInfos of what their type refers to, which may come after them.
+    for (i, t) in m.types.iter().enumerate() {
+        if !t.has_no_object() {
+            writeln!(o, "static const TypeInfo ti_T{i} __attribute__((unused));").unwrap();
+        }
+    }
+
     // Value enums first, and in dependency order: they are plain C structs
     // with no header, they may appear as a FIELD of an ordinary type or as a
     // payload of another value enum, and C needs a complete type for both.
@@ -21,7 +115,7 @@ pub(super) fn emit_type_structs(o: &mut String, m: &Module) {
         if t.is_interface {
             writeln!(
                 o,
-                "/* interface {} -- no layout; values are Obj * */",
+                "/* interface {} -- no layout; values are RtIface */",
                 t.name
             )
             .unwrap();
@@ -31,8 +125,7 @@ pub(super) fn emit_type_structs(o: &mut String, m: &Module) {
         writeln!(o, "typedef struct {{").unwrap();
         writeln!(o, "    Obj hdr;").unwrap();
         if t.is_enum {
-            // The same tag and union a value enum has -- the ONLY difference
-            // between the two is the header above and the heap below.
+            // The same union a value enum has; the tag is in the header.
             emit_enum_body(o, t);
         }
         for (fname, fty) in &t.fields {
@@ -58,6 +151,8 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
         o.push('\n');
     }
 
+    let types = &m.types;
+
     // A drop function only exists for types that hold references or declare
     // a destructor; rc_dec checks for NULL, so types with neither pay a
     // branch instead of a call.
@@ -82,9 +177,8 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
             // under whoever holds it. That is a bug with no safe
             // continuation, so it traps (docs/destructors-decision.md).
             //
-            // Only the count is set (rt_rc_set_count): heap watch's birth
-            // minute and epoch beside it must survive, because the release
-            // that follows reads them. The frozen bit is never set here
+            // Only the count is set (rt_rc_set_count); the flags and the tag
+            // beside it stay as they are. The frozen flag is never set here
             // anyway: a value that owns a resource can never be
             // frozen for good -- the compiler refuses the `const` and
             // rt_snapshot traps on what it cannot see -- and a `const` block
@@ -121,12 +215,15 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
             // thread boundary was TAKEN out of the enum (ir::Inst::EnumTake),
             // which clears the slot so that this release does not run on a
             // value the enum no longer owns.
-            emit_enum_slot_switch(o, t, "if ({p} != NULL) rc_dec({p});");
+            emit_enum_slot_switch(o, t, |p, _, ty| {
+                let gone = release_object(types, p, ty);
+                format!("if ({} != NULL) {gone};", object(p, ty))
+            });
         }
         for (fname, fty) in &t.fields {
-            if *fty == IrTy::Ref {
-                let fname = c_ident(fname);
-                writeln!(o, "    rc_dec(p->f_{fname});").unwrap();
+            if fty.is_managed() {
+                let p = format!("p->f_{}", c_ident(fname));
+                writeln!(o, "    {};", release(types, &p, *fty)).unwrap();
             }
         }
         writeln!(o, "}}").unwrap();
@@ -151,12 +248,19 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
         .unwrap();
         writeln!(o, "    T{i} *p = (T{i} *)o;").unwrap();
         if t.is_enum {
-            emit_enum_slot_switch(o, t, "visit(ctx, {p});");
+            // Null like a drop's: nothing to report, and no table to ask.
+            emit_enum_slot_switch(o, t, |p, _, ty| {
+                format!(
+                    "if ({} != NULL) visit(ctx, {});",
+                    object(p, ty),
+                    typed(types, p, ty)
+                )
+            });
         }
         for (fname, fty) in &t.fields {
-            if *fty == IrTy::Ref {
-                let fname = c_ident(fname);
-                writeln!(o, "    visit(ctx, p->f_{fname});").unwrap();
+            if fty.is_managed() {
+                let p = format!("p->f_{}", c_ident(fname));
+                writeln!(o, "    visit(ctx, {});", typed(types, &p, *fty)).unwrap();
             }
         }
         writeln!(o, "}}").unwrap();
@@ -180,20 +284,35 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
         writeln!(o, "    T{i} *p = (T{i} *)o;").unwrap();
         writeln!(
             o,
-            "    T{i} *n = (T{i} *)rt_alloc(sizeof(T{i}), p->hdr.ty);"
+            "    T{i} *n = (T{i} *)rt_alloc(sizeof(T{i}), RT_HW_COPY_TI(o, ti_T{i}));"
         )
         .unwrap();
         writeln!(o, "    Obj hdr = n->hdr;").unwrap();
+        writeln!(o, "    hdr.tag = p->hdr.tag;").unwrap();
         writeln!(o, "    *n = *p;").unwrap();
         writeln!(o, "    n->hdr = hdr;").unwrap();
         writeln!(o, "    rt_copy_register(ctx, o, (Obj *)n);").unwrap();
         if t.is_enum {
-            emit_enum_slot_switch(o, t, "{n} = rt_copy_child(ctx, {p});");
+            emit_enum_slot_switch(o, t, |p, n, ty| {
+                format!(
+                    "if ({} != NULL) {} = rt_copy_child(ctx, {});",
+                    object(p, ty),
+                    object(n, ty),
+                    typed(types, p, ty)
+                )
+            });
         }
+        // `*n = *p` copied an interface value's table already.
         for (fname, fty) in &t.fields {
-            if *fty == IrTy::Ref {
-                let fname = c_ident(fname);
-                writeln!(o, "    n->f_{fname} = rt_copy_child(ctx, p->f_{fname});").unwrap();
+            if fty.is_managed() {
+                let f = c_ident(fname);
+                writeln!(
+                    o,
+                    "    {} = rt_copy_child(ctx, {});",
+                    object(&format!("n->f_{f}"), *fty),
+                    typed(types, &format!("p->f_{f}"), *fty)
+                )
+                .unwrap();
             }
         }
         // Heap watch: the copy holds references no store put there.
@@ -202,9 +321,18 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
         writeln!(o, "}}").unwrap();
     }
 
-    // One TypeInfo per concrete type: its drop function and its vtable. The
-    // vtable has one slot per distinct interface method name in the program,
-    // so a dispatch index is a compile-time constant.
+    // One TypeInfo per concrete type, and one method table, the other half
+    // of an interface value holding it (runtime/rt.h, RtIface). The table has
+    // one slot per distinct interface method name in the program, so a
+    // dispatch index is a compile-time constant.
+    if !m.iface_slots.is_empty() {
+        writeln!(
+            o,
+            "typedef struct {{ RtVt h; AnyFn fn[{}]; }} ProgVt;",
+            m.iface_slots.len()
+        )
+        .unwrap();
+    }
     for (i, t) in m.types.iter().enumerate() {
         if t.has_no_object() {
             continue;
@@ -244,20 +372,14 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
             format!("hwf_T{i}")
         };
         let tail = format!("{}, {fields}, {nfields}", heapwatch::name_literal(t));
-        let vtable = if m.iface_slots.is_empty() {
-            "NULL".to_string()
-        } else {
-            format!("vt_T{i}")
-        };
-        let body = format!("{drop}, {vtable}, {walk}, copy_T{i}, {resource}, {reserved}");
-        if m.iface_slots.is_empty() {
-            writeln!(
-                o,
-                "static const TypeInfo ti_T{i} __attribute__((unused)) = \
-                 {{ {body}, &ti_T{i}, 0, 0, {tail} }};"
-            )
-            .unwrap();
-        } else {
+        let body = format!("{drop}, {walk}, copy_T{i}, {resource}, {reserved}");
+        writeln!(
+            o,
+            "static const TypeInfo ti_T{i} __attribute__((unused)) = \
+             {{ {body}, &ti_T{i}, 0, 0, {tail} }};"
+        )
+        .unwrap();
+        if !m.iface_slots.is_empty() {
             let entries: Vec<String> = t
                 .vtable
                 .iter()
@@ -268,14 +390,9 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
                 .collect();
             writeln!(
                 o,
-                "static const AnyFn vt_T{i}[] __attribute__((unused)) = {{ {} }};",
+                "static const ProgVt vt_T{i} __attribute__((unused)) = \
+                 {{ {{ &ti_T{i} }}, {{ {} }} }};",
                 entries.join(", ")
-            )
-            .unwrap();
-            writeln!(
-                o,
-                "static const TypeInfo ti_T{i} __attribute__((unused)) = \
-                 {{ {body}, &ti_T{i}, 0, 0, {tail} }};"
             )
             .unwrap();
         }
@@ -334,7 +451,7 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
         // none does nothing (docs/value-enums.md §7). At most one reference
         // per variant, so each arm is one call.
         if t.holds_ref() {
-            for (name, op) in [("inc", "rc_inc"), ("dec", "rc_dec")] {
+            for name in ["inc", "dec"] {
                 writeln!(
                     o,
                     "static inline __attribute__((unused)) void rcv_{name}_T{i}(T{i}v v) {{"
@@ -342,8 +459,13 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
                 .unwrap();
                 writeln!(o, "    switch (v.tag) {{").unwrap();
                 for (tag, var) in t.variants.iter().enumerate() {
-                    if let Some(k) = var.payload.iter().position(|p| *p == IrTy::Ref) {
-                        writeln!(o, "    case {tag}: {op}(v.u.v{tag}.p{k}); break;").unwrap();
+                    if let Some(k) = var.payload.iter().position(|p| p.is_managed()) {
+                        let (p, ty) = (format!("v.u.v{tag}.p{k}"), var.payload[k]);
+                        let op = match name {
+                            "inc" => retain(&m.types, &p, ty),
+                            _ => release(&m.types, &p, ty),
+                        };
+                        writeln!(o, "    case {tag}: {op}; break;").unwrap();
                     }
                 }
                 writeln!(o, "    default: break;").unwrap();
@@ -364,9 +486,27 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
     }
 }
 
-/// An enum's tag and payload union -- the same for a value enum and a boxed
-/// one, which is the point: the only difference between the two is the `Obj`
-/// header a boxed one carries and the heap it lives on.
+/// The C expression for the variant of `obj`, a value of boxed enum `tid`.
+pub(super) fn value_tag(t: &TypeDef, tid: u32, obj: &str) -> String {
+    let tag = boxed_tag(t, &format!("((T{tid} *){obj})"));
+    match t.null_variant() {
+        Some(k) => format!("{obj} == NULL ? {k} : {tag}"),
+        None => tag,
+    }
+}
+
+/// The C expression for the tag of the boxed enum object `obj`, a pointer to
+/// its `T{tid}` struct.
+pub(super) fn boxed_tag(t: &TypeDef, obj: &str) -> String {
+    if t.tag_in_header() {
+        format!("{obj}->hdr.tag")
+    } else {
+        format!("{obj}->tag")
+    }
+}
+
+/// An enum's tag and payload union. A boxed one's tag is in its object header
+/// (`TypeDef::tag_in_header`); the union is the same for both.
 ///
 /// The payload members are TYPED and per variant, rather than the
 /// machine-word slots shared between variants that boxed enums used to have.
@@ -375,7 +515,9 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
 /// drags `Error` back onto the heap with it. It also spares a `float` payload
 /// the `rt_f2i` round trip a shared slot cost.
 pub(super) fn emit_enum_body(o: &mut String, t: &TypeDef) {
-    writeln!(o, "    int64_t tag;").unwrap();
+    if !t.tag_in_header() {
+        writeln!(o, "    int64_t tag;").unwrap();
+    }
     // The OS-errno variant (`TypeDef::os_errno_variant`) contributes no
     // union member at all: its payload lives inside the tag word itself,
     // packed there by `Inst::EnumPack` and read back by `Inst::EnumPayload`.
@@ -423,26 +565,31 @@ pub(super) fn emit_enum_body(o: &mut String, t: &TypeDef) {
 /// The body of an enum's drop or walk: which payload slots hold references
 /// depends on the tag, so both have to switch on it.
 ///
-/// `action` is a template in which `{p}` stands for the payload member being
-/// read out of `p` and `{n}` for the same member of `n`. Only the variants
+/// `action` is given the payload member in `p`, the same member of `n`, and
+/// its type, and returns the statement for it. Only the variants
 /// that actually carry a reference get a case; the rest fall to the default
 /// and do nothing.
-pub(super) fn emit_enum_slot_switch(o: &mut String, t: &TypeDef, action: &str) {
-    let any = t.variants.iter().any(|v| v.payload.contains(&IrTy::Ref));
-    if !any {
+pub(super) fn emit_enum_slot_switch(
+    o: &mut String,
+    t: &TypeDef,
+    action: impl Fn(&str, &str, IrTy) -> String,
+) {
+    if !t.needs_drop() {
         return;
     }
-    writeln!(o, "    switch (p->tag) {{").unwrap();
+    writeln!(o, "    switch ({}) {{", boxed_tag(t, "p")).unwrap();
     for (tag, v) in t.variants.iter().enumerate() {
-        if !v.payload.contains(&IrTy::Ref) {
+        if !v.holds_ref() {
             continue;
         }
         writeln!(o, "    case {tag}:").unwrap();
         for (k, pty) in v.payload.iter().enumerate() {
-            if *pty == IrTy::Ref {
-                let act = action
-                    .replace("{p}", &format!("p->u.v{tag}.p{k}"))
-                    .replace("{n}", &format!("n->u.v{tag}.p{k}"));
+            if pty.is_managed() {
+                let act = action(
+                    &format!("p->u.v{tag}.p{k}"),
+                    &format!("n->u.v{tag}.p{k}"),
+                    *pty,
+                );
                 writeln!(o, "        {act}").unwrap();
             }
         }
@@ -462,9 +609,9 @@ pub(super) fn emit_enum_slot_switch_on(
     t: &TypeDef,
     obj: &Value,
     tid: u32,
-    action: &str,
+    action: impl Fn(&str, &str, IrTy) -> String,
 ) {
-    if !t.variants.iter().any(|v| v.payload.contains(&IrTy::Ref)) {
+    if !t.needs_drop() {
         return;
     }
     writeln!(o, "    {{").unwrap();
@@ -473,15 +620,17 @@ pub(super) fn emit_enum_slot_switch_on(
     writeln!(o, "    }}").unwrap();
 }
 
-/// Put a value into a generic slot -- a collection's element, an enum's
-/// payload -- which is always one machine word.
+/// Put a value into a generic slot -- a collection's element -- which is one
+/// machine word. An interface value, which is two, goes through the runtime's
+/// functions for one and is passed as it is.
 ///
 /// A reference rides as its pointer. A double does NOT fit by conversion,
 /// only by bit pattern, so it goes through rt_f2i; `(int64_t)3.5` would
 /// store 3.
 pub(super) fn to_slot(expr: &str, t: IrTy) -> String {
     match t {
-        IrTy::Ref => format!("(int64_t)(intptr_t){expr}"),
+        IrTy::Ref(_) => format!("(int64_t)(intptr_t){expr}"),
+        IrTy::Iface(_) => expr.to_string(),
         IrTy::F64 => format!("rt_f2i({expr})"),
         IrTy::Simd => unreachable!("a simd8x16 is never stored"),
         // A value enum never reaches a slot: the lowering takes its type back
@@ -496,11 +645,11 @@ pub(super) fn to_slot(expr: &str, t: IrTy) -> String {
 /// Read a value back out of a generic slot, undoing `to_slot`.
 pub(super) fn from_slot(expr: &str, t: IrTy) -> String {
     match t {
-        IrTy::Ref => format!("(Obj *)(intptr_t){expr}"),
+        IrTy::Ref(_) => format!("(Obj *)(intptr_t){expr}"),
         IrTy::F64 => format!("rt_i2f({expr})"),
         IrTy::Simd => unreachable!("a simd8x16 is never stored"),
         IrTy::I1 => format!("(bool){expr}"),
-        IrTy::I64 => expr.to_string(),
+        IrTy::I64 | IrTy::Iface(_) => expr.to_string(),
         // A value enum never reaches a slot: the lowering demotes its type
         // back to a boxed enum first, and `Module::verify` says so.
         IrTy::Val(_) => unreachable!("a value enum has no machine-word slot"),

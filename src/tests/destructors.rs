@@ -21,11 +21,11 @@ fn a_destructor_alone_earns_a_drop_function_but_no_walk() {
         .unwrap_or_else(|| panic!("no drop function calls G.drop:\n{c}"));
     let ti = c
         .lines()
-        .find(|l| l.contains(&format!("TypeInfo ti_T{i} ")))
+        .find(|l| l.contains(&format!("TypeInfo ti_T{i} ")) && l.contains("= {"))
         .unwrap_or_else(|| panic!("no TypeInfo for T{i}:\n{c}"));
     assert!(
         ti.ends_with(&format!(
-            "{{ drop_T{i}, NULL, NULL, copy_T{i}, \"G\", NULL, NULL, NULL, \
+            "{{ drop_T{i}, NULL, copy_T{i}, \"G\", NULL, NULL, NULL, \
              &ti_T{i}, 0, 0, \"G\", NULL, 0 }};"
         )),
         "drop set, walk NULL, copy for a const snapshot, the name the runtime \
@@ -51,7 +51,9 @@ fn a_destructor_runs_before_the_fields_are_released() {
         .find(|b| b.contains("N___drop(o)"))
         .unwrap_or_else(|| panic!("no drop function calls N.drop:\n{c}"));
     let call = body.find("N___drop(o)").unwrap();
-    let release = body.find("rc_dec(p->f_s)").expect("the field is released");
+    let release = body
+        .find("rc_dec(p->f_s, &rt_str_type)")
+        .expect("the field is released");
     assert!(call < release, "destructor must come first:\n{body}");
 }
 
@@ -101,7 +103,7 @@ fn a_type_without_them_leaves_the_typeinfo_slots_null() {
     let c = compile_str("type K { int v; }\nK k = K(1);", "c").expect("compiles");
     let ti = c
         .lines()
-        .find(|l| l.contains("TypeInfo ti_T"))
+        .find(|l| l.contains("TypeInfo ti_T") && l.contains("= {"))
         .unwrap_or_else(|| panic!("no TypeInfo:\n{c}"));
     assert!(ti.contains("NULL, NULL, NULL, &ti_T"), "{ti}");
 }

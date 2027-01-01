@@ -134,6 +134,7 @@ pub fn transparent_funcs(m: &Module) -> HashSet<String> {
                     | Inst::Simd { .. }
                     | Inst::EnumTag { .. }
                     | Inst::EnumPayload { .. }
+                    | Inst::ToIface { .. }
                     | Inst::Site { .. } => true,
                     Inst::Call { func, .. } => {
                         SAFE_CALLS.contains(&func.as_str()) || set.contains(func)
@@ -303,7 +304,7 @@ fn close_over_loads(f: &Func, frozen: &mut HashSet<Value>, region: Option<&Regio
                 }
                 match i {
                     Inst::LoadField { dst, obj, .. }
-                        if frozen.contains(obj) && f.ty_of(*dst) == IrTy::Ref =>
+                        if frozen.contains(obj) && f.ty_of(*dst).is_managed() =>
                     {
                         frozen.insert(*dst);
                     }
@@ -313,7 +314,7 @@ fn close_over_loads(f: &Func, frozen: &mut HashSet<Value>, region: Option<&Regio
                         args,
                     } if func == "rt_index_get"
                         && frozen.contains(&args[0])
-                        && f.ty_of(*d) == IrTy::Ref =>
+                        && f.ty_of(*d).is_managed() =>
                     {
                         frozen.insert(*d);
                     }
@@ -621,7 +622,8 @@ fn try_hoist_loop(
 fn ph_object(f: &mut Func, ph: &mut Vec<Inst>, kin: &HashMap<Value, u32>, o: Value) -> Value {
     match kin.get(&o) {
         Some(&idx) => {
-            let v = crate::middle::loops::new_value(f, IrTy::Ref);
+            let ty = f.ty_of(o);
+            let v = crate::middle::loops::new_value(f, ty);
             ph.push(Inst::KConst { dst: v, idx });
             v
         }

@@ -25,7 +25,7 @@ while (i < 10000) {
 }
 print(total);
 
-// Inside a `const`, private and shared. RC_IMMORTAL is all bits set, so the
+// Inside a `const`, private and shared. A static object is flagged frozen, so the
 // value already reads as frozen and the snapshot walk skips it.
 void frozen() {
   Holder h = Holder(() => 5, 1);

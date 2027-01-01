@@ -2,9 +2,9 @@
 //! conversion, and the small predicates (`is_ref`, `is_list`, ...) the
 //! other seams build on.
 
-use super::{ir_ty, Lowerer};
+use super::{builtin_ir, Lowerer, Val};
 use crate::front::ast::*;
-use crate::middle::ir::IrTy;
+use crate::middle::ir::{Inst, IrTy, Rt};
 
 impl Lowerer {
     /// Find the `Ty` for an already-declared type, by name.
@@ -128,13 +128,46 @@ impl Lowerer {
     /// exactly as its base -- that is the whole point: `distinct int Price`
     /// is an `i64` at runtime, with no object, no header and no refcount.
     pub(super) fn irty(&self, t: Ty) -> IrTy {
-        match self.base_of(t) {
-            Some(b) => self.irty(b),
-            None => match self.value_enum_tid(t) {
-                Some(tid) => IrTy::Val(tid),
-                None => ir_ty(t),
-            },
+        match t {
+            // A name with no declaration is an error somebody else reports.
+            Ty::User(i) => self
+                .type_ir
+                .get(&self.ty_exprs[i as usize].name)
+                .copied()
+                .unwrap_or(IrTy::Ref(Rt::User(u32::MAX))),
+            t => builtin_ir(t),
         }
+    }
+
+    /// `assignable`, and if so make `v` a value of type `to`.
+    pub(super) fn accept(&mut self, v: &mut Val, to: Ty) -> bool {
+        if !self.assignable(v.ty, to) {
+            return false;
+        }
+        *v = self.coerce(*v, to);
+        true
+    }
+
+    /// `v` as a value of type `to`, which it is assignable to. Only a
+    /// concrete type given where an interface is wanted changes: it gets its
+    /// method table beside it. It stays the same reference, so a pending
+    /// release of `v` becomes one of the result.
+    pub(super) fn coerce(&mut self, v: Val, to: Ty) -> Val {
+        if v.ty == to || v.v.is_none() {
+            return v;
+        }
+        let (from, want) = (self.irty(v.ty), self.irty(to));
+        if !matches!(want, IrTy::Iface(_)) || from == want {
+            return v;
+        }
+        let dst = self.new_val(want);
+        self.push(Inst::ToIface { dst, src: v.val() });
+        for t in &mut self.stmt_temps {
+            if *t == v.val() {
+                *t = dst;
+            }
+        }
+        Val::new(dst, to, v.owned)
     }
 
     /// This type's index in the type table if it is a value enum -- an enum

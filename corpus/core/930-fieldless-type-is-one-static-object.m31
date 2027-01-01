@@ -43,7 +43,7 @@ ByX c = clone(a);
 print(c == a);
 print(c.cmp(p, q));
 
-// A const local. rt_snapshot sees RC_IMMORTAL, which is all bits set and so
+// A const local. rt_snapshot sees a static object, which is flagged frozen and so
 // reads as already frozen, and hands the object straight back -- no copy.
 // (A MODULE constant of a user type is still refused, so this is a local:
 // docs/const-decision.md's remaining gap, which Stage 2 only opens the door

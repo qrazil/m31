@@ -93,8 +93,8 @@ impl Lowerer {
         let slots = self.bind_args(key, &params, args, span)?;
         let mut vals = Vec::new();
         for (a, p) in slots.iter().zip(params.iter()) {
-            let v = self.lower_slot(a, p, &module)?;
-            if !self.assignable(v.ty, p.ty) {
+            let mut v = self.lower_slot(a, p, &module)?;
+            if !self.accept(&mut v, p.ty) {
                 return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
             }
             // The method itself is user code (src/middle/lower/hold.rs).
@@ -160,13 +160,13 @@ impl Lowerer {
                 .iter()
                 .position(|x| *x == want)
                 .expect("every interface method has a slot") as u32;
-            let d = self.new_val(IrTy::Ref);
+            let d = self.new_val(IrTy::Ref(Rt::Str));
             self.push(Inst::CallIface {
                 dst: Some(d),
                 slot,
                 name: "to_str".to_string(),
                 args: vec![v.val()],
-                ret: Some(IrTy::Ref),
+                ret: Some(IrTy::Ref(Rt::Str)),
             });
             self.stmt_temps.push(d);
             return Ok(Some(Val::new(d, Ty::Str, true)));
@@ -184,7 +184,7 @@ impl Lowerer {
                 format!("`{key}` must take no arguments and return str to be used here"),
             ));
         }
-        let d = self.new_val(IrTy::Ref);
+        let d = self.new_val(IrTy::Ref(Rt::Str));
         self.push(Inst::Call {
             dst: Some(d),
             func: key,
@@ -392,9 +392,9 @@ impl Lowerer {
             let slots = self.bind_args(&format!("{iname}.{m}"), &decl.params, args, span)?;
             let mut vals = vec![o.val()];
             for (a, p) in slots.iter().zip(decl.params.iter()) {
-                let v = self.lower_expr_as(a, p.ty)?;
+                let mut v = self.lower_expr_as(a, p.ty)?;
                 self.refuse_unfrozen_arg(a, p, v.ty)?;
-                if !self.assignable(v.ty, p.ty) {
+                if !self.accept(&mut v, p.ty) {
                     return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
                 }
                 // The dispatch itself is user code (src/middle/lower/hold.rs).
@@ -458,8 +458,8 @@ impl Lowerer {
         // argument is lowered in the method's own module (`lower_slot`).
         let mut vals = vec![o.val()];
         for (a, p) in slots.iter().zip(params.iter()) {
-            let v = self.lower_slot(a, p, &module)?;
-            if !self.assignable(v.ty, p.ty) {
+            let mut v = self.lower_slot(a, p, &module)?;
+            if !self.accept(&mut v, p.ty) {
                 return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
             }
             // The method itself is user code (src/middle/lower/hold.rs).
@@ -569,8 +569,8 @@ impl Lowerer {
         let r = self
             .lower_expr_as(a, p.ty)
             .and_then(|v| self.refuse_unfrozen_arg(a, p, v.ty).map(|_| v))
-            .and_then(|v| {
-                if self.assignable(v.ty, p.ty) {
+            .and_then(|mut v| {
+                if self.accept(&mut v, p.ty) {
                     Ok(v)
                 } else {
                     Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)))
@@ -795,7 +795,7 @@ impl Lowerer {
             }
             let v = self.lower_expr(&args.pos[0])?;
             if self.seq_elem(v.ty).is_some() {
-                let d = self.new_val(IrTy::Ref);
+                let d = self.new_val(self.irty(v.ty));
                 self.push(Inst::Call {
                     dst: Some(d),
                     func: "rt_seq_clone".to_string(),
@@ -814,7 +814,7 @@ impl Lowerer {
                 // Immutable, so a copy is indistinguishable by value -- but
                 // not by identity, and identity is what a thread boundary
                 // cares about.
-                let d = self.new_val(IrTy::Ref);
+                let d = self.new_val(IrTy::Ref(Rt::Str));
                 self.push(Inst::Call {
                     dst: Some(d),
                     func: "rt_str_clone".to_string(),
@@ -894,7 +894,7 @@ impl Lowerer {
                 if self.typedefs[tid as usize].is_value {
                     return Ok(Val::new(v.val(), v.ty, false));
                 }
-                let d = self.new_val(IrTy::Ref);
+                let d = self.new_val(IrTy::Ref(Rt::User(tid)));
                 self.push(Inst::EnumClone {
                     dst: d,
                     src: v.val(),
@@ -907,7 +907,7 @@ impl Lowerer {
             // Field by field: the copy holds the same references, each
             // retained once more.
             let n = self.typedefs[tid as usize].fields.len();
-            let d = self.new_val(IrTy::Ref);
+            let d = self.new_val(IrTy::Ref(Rt::User(tid)));
             self.push(Inst::Alloc { dst: d, tid });
             for i in 0..n {
                 let (_, fty) = self.typedefs[tid as usize].fields[i].clone();
@@ -918,7 +918,7 @@ impl Lowerer {
                     tid,
                     idx: i as u32,
                 });
-                if fty == IrTy::Ref {
+                if fty.is_managed() {
                     self.rc_inc(cur);
                 }
                 self.push(Inst::StoreField {
@@ -943,7 +943,7 @@ impl Lowerer {
                 return Err(Diag::new(span, "`__forever` takes one argument"));
             }
             let v = self.lower_expr(&args.pos[0])?;
-            if v.v.is_some() && self.irty(v.ty) == IrTy::Ref {
+            if v.v.is_some() && self.irty(v.ty).is_managed() {
                 self.push(Inst::Call {
                     dst: None,
                     func: "rt_hw_forever".to_string(),
@@ -1014,8 +1014,8 @@ impl Lowerer {
 
         let mut vals = Vec::new();
         for (i, (a, p)) in slots.iter().zip(params.iter()).enumerate() {
-            let v = self.lower_slot(a, p, &module)?;
-            if !self.assignable(v.ty, p.ty) {
+            let mut v = self.lower_slot(a, p, &module)?;
+            if !self.accept(&mut v, p.ty) {
                 return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
             }
             // Arguments are borrowed (§5.1): no retain at the call site for

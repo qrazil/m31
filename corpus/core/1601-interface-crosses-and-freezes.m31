@@ -1,0 +1,100 @@
+// An interface value in the places that walk, copy or move a whole graph:
+// a field, an enum's payload, an Option, a channel, a spawned task's
+// argument, a `const` binding and a `const` block. Each has to learn what
+// the object is from the method table that came with it.
+
+interface Shape {
+    int area();
+}
+
+type Sq { int s; }
+int Sq.area() { return s * s; }
+
+type Group { List<Shape> parts; str name; }
+int Group.area() {
+    int sum = 0;
+    for (Shape p in parts) { sum = sum + p.area(); }
+    return sum;
+}
+
+type Holder { Shape first; Shape second; }
+
+enum Cell { Empty; One(Shape); Two(Shape, Shape); }
+
+int cell_area(Cell c) {
+    match (c) {
+        case Empty: { return 0; }
+        case One(Shape s): { return s.area(); }
+        case Two(Shape a, Shape b): { return a.area() + b.area(); }
+    }
+}
+
+Group group(int n) {
+    List<Shape> parts = [];
+    int i = 1;
+    while (i <= n) { parts.push(Sq(i)); i = i + 1; }
+    return Group(parts, "group of " + str(n));
+}
+
+// A field: overwritten, then read back out.
+Holder h = Holder(Sq(3), group(3));
+print(h.first.area() + h.second.area());
+h.first = h.second;
+h.second = Sq(10);
+print(h.first.area() + h.second.area());
+
+// A payload.
+print(cell_area(Cell.Empty) + cell_area(Cell.One(Sq(2))) + cell_area(Cell.Two(group(2), Sq(1))));
+Cell c = Cell.Two(group(4), Sq(2));
+Cell d = clone(c);
+print(cell_area(c) + cell_area(d));
+
+Option<Shape> maybe = Option<Shape>.Some(group(2));
+print(maybe.or(Sq(1)).area());
+Option<Shape> none = Option<Shape>.None;
+print(none.or(Sq(7)).area());
+
+// Across tasks: moved whole, through a channel and as an argument.
+void work(Chan<Shape> from, Chan<int> to, Shape extra) {
+    int i = 0;
+    int sum = extra.area();
+    while (i < 3) { sum = sum + recv(from).area(); i = i + 1; }
+    send(to, sum);
+}
+Chan<Shape> shapes = Chan<Shape>(2);
+Chan<int> sums = Chan<int>(1);
+spawn work(shapes, sums, group(5));
+send(shapes, Sq(4));
+send(shapes, group(2));
+send(shapes, Sq(1));
+print(recv(sums));
+
+// Left in a channel nobody reads: released with it.
+Chan<Shape> unread = Chan<Shape>(4);
+send(unread, group(3));
+send(unread, Sq(9));
+
+// A snapshot: the parts are shared, so this one is a copy.
+void snapshots() {
+    Group g = group(2);
+    Shape inside = g.parts[0];
+    const Group frozen = g;
+    g.parts.push(Sq(100));
+    print(frozen.area());
+    print(g.area());
+    const List<Shape> shapes2 = [g, inside, Sq(6)];
+    g.parts.clear();
+    print(shapes2[0].area() + shapes2[1].area() + shapes2[2].area());
+}
+snapshots();
+
+// Frozen for a block, and thawed after it.
+void block() {
+    List<Shape> xs = [group(1), Sq(2)];
+    const xs {
+        print(xs.size());
+    }
+    xs.push(Sq(3));
+    print(xs.size());
+}
+block();

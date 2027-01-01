@@ -12,9 +12,10 @@ fn interfaces_are_satisfied_structurally() {
 }
 
 #[test]
-fn an_interface_value_is_a_plain_ref() {
-    // No fat pointer: the object knows its own type through the header, so
-    // `ref` stays the only reference shape in the IR.
+fn an_interface_value_is_the_object_and_its_method_table() {
+    // An object does not say what it is, so the table travels beside it. It
+    // is added where the concrete type is given for the interface, and a
+    // method takes the object alone.
     let src = "interface S { int area(); }\ntype Sq { int s; }\nint Sq.area() { return s; }\nvoid use(S x) { print(x.area()); }\nuse(Sq(2));";
     let out = ir(src);
     let use_fn = out
@@ -25,9 +26,14 @@ fn an_interface_value_is_a_plain_ref() {
         .next()
         .unwrap();
     assert!(
-        use_fn.contains("Ref"),
-        "the interface parameter must be a plain ref:\n{use_fn}"
+        use_fn.contains("Iface"),
+        "the interface parameter must be a pair:\n{use_fn}"
     );
+    let main = out.split("func $main").nth(1).unwrap();
+    assert!(main.contains(" = iface "), "made at the call:\n{main}");
+    let c = compile_str(src, "c").expect("compiles");
+    assert!(c.contains("static void fn_use(RtIface v0"), "{c}");
+    assert!(c.contains("static int64_t fn_Sq___area(Obj * v0"), "{c}");
 }
 
 #[test]

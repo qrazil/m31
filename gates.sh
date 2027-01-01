@@ -111,7 +111,7 @@ run "runtime stays separate TU" bash -c '
     fi
     # The free path must stay in rt.c: rc_dec_last defined there, and
     # neither it nor rc_release given a body (or an inline) in rt.h.
-    if ! grep -qE "^void rc_dec_last\(Obj \*o\) \{" runtime/rt.c; then
+    if ! grep -qE "^void rc_dec_last\(Obj \*o, const TypeInfo \*ty\) \{" runtime/rt.c; then
         echo "rc_dec_last (the release path) must be defined out of line in rt.c"
         exit 1
     fi
@@ -126,13 +126,13 @@ run "runtime stays separate TU" bash -c '
     trap "rm -rf $w" EXIT
     cat > "$w/lit.c" <<"PROBE"
 #include "rt.h"
-static Str lit = { { RC_IMMORTAL, &rt_str_type }, 5, "hello" };
+static Str lit = { RT_STATIC_HDR(0, &rt_str_type), 5, "hello" };
 void probe_take(Obj *o);
 void probe(void) {
     rc_inc(&lit.hdr);
     probe_take(&lit.hdr);
-    rc_dec(&lit.hdr);
-    rc_dec(&lit.hdr);
+    rc_dec(&lit.hdr, &rt_str_type);
+    rc_dec(&lit.hdr, &rt_str_type);
 }
 PROBE
     for cc in gcc clang; do
@@ -278,6 +278,7 @@ run "term read_keys escape wait" bash runtime/tests/term_keys_wait_test.sh
 # minute clock, exact and sampled, forever marks by type, site and object,
 # the ledger after `kill -9`, a clean exit leaving nothing, trace, epoch
 # close in each mode, and the count word's fields.
+run "object header" bash runtime/tests/header_test.sh
 run "heap watch" bash runtime/tests/heapwatch_test.sh
 
 # Child processes (docs/proc-decision.md): lib/proc.m31 over the sys layer's

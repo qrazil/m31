@@ -4,7 +4,7 @@
 use super::{a_or_an, Lowerer, Val, BUILTIN_FNS};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{ArithOp, Cmp, Inst, IrTy, Term, Value};
+use crate::middle::ir::{ArithOp, Cmp, Inst, IrTy, Rt, Term, Value};
 use std::collections::HashMap;
 
 mod call;
@@ -81,7 +81,7 @@ impl Lowerer {
                         (self.strings.len() - 1) as u32
                     }
                 };
-                let v = self.new_val(IrTy::Ref);
+                let v = self.new_val(IrTy::Ref(Rt::Str));
                 self.push(Inst::SConst { dst: v, idx });
                 // Immortal: borrowed, never owned. docs/ir-v0.md §5.4
                 Ok(Val::new(v, Ty::Str, false))

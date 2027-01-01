@@ -264,3 +264,177 @@ fn a_result_stored_by_a_caller() {
         assert_eq!(stored, want, "{name}");
     }
 }
+
+const IFACE: &str = "
+interface Num { int get(); }
+int Item.get() { return n; }
+type Nums { List<Num> all; Map<str, Num> named; Num one; Option<Num> maybe; }
+interface Sink { void take(Num x); }
+";
+
+/// Parameter 0 of `f` is an `Item`, used as an interface value; and the same
+/// with the parameter an interface value from the start.
+fn iface(src: &str, want: &str) {
+    for from in ["Item", "Num"] {
+        let src = src.replace("PARAM", &format!("{from} i"));
+        is(&format!("{IFACE}{src}"), want);
+    }
+}
+
+#[test]
+fn an_interface_value_is_the_same_object() {
+    let m = module(&format!(
+        "{IFACE} int f(Item i) {{ Num x = i; return x.get(); }}"
+    ));
+    let converts = |i: &Inst| matches!(i, Inst::ToIface { .. });
+    let f = m.funcs.iter().find(|f| f.name == "f").unwrap();
+    assert!(f.blocks.iter().flat_map(|b| &b.insts).any(converts));
+    iface("int f(PARAM) { Num x = i; return x.get(); }", "[]");
+    iface(
+        "int g(Num x) { return x.get(); } int f(PARAM) { return g(i); }",
+        "[]",
+    );
+}
+
+#[test]
+fn an_interface_value_in_a_list() {
+    iface("void f(PARAM, Nums s) { s.all.push(i); }", KEPT);
+    iface("void f(PARAM, Nums s) { s.all.insert(0, i); }", KEPT);
+    iface("void f(PARAM, Nums s) { s.all[0] = i; }", KEPT);
+    iface("void f(PARAM, Nums s) { s.all = [i]; }", KEPT);
+    iface("void f(PARAM, Nums s) { s.all = [i; 3]; }", KEPT);
+    iface(
+        "void f(PARAM, List<Array<Num>> s) { s.push([i, i]); }",
+        KEPT,
+    );
+    iface(
+        "void f(PARAM, List<Array<Num>> s) { s.push([i; 3]); }",
+        KEPT,
+    );
+    // Through a local list and out again.
+    iface(
+        "void f(PARAM, Nums s) { List<Num> l = [i]; s.all.push(l[0]); }",
+        KEPT,
+    );
+    iface(
+        "void f(PARAM, Nums s) { List<Num> l = [i]; s.all.push(l.pop()); }",
+        KEPT,
+    );
+    iface(
+        "void f(PARAM, Nums s) { List<Num> l = [i]; s.all.push(l.remove_at(0)); }",
+        KEPT,
+    );
+    iface(
+        "void f(PARAM, Nums s) { List<Num> l = [i]; s.all = clone(l); }",
+        KEPT,
+    );
+    iface(
+        "void f(PARAM, Nums s) { List<Num> l = [i]; for (Num x in l) { s.all.push(x); } }",
+        KEPT,
+    );
+    let local = "[stored, stored inside]";
+    iface(
+        "int f(PARAM) { List<Num> l = [i]; return l[0].get(); }",
+        local,
+    );
+    iface(
+        "int f(PARAM) { Array<Num> l = [i; 3]; return l[0].get(); }",
+        local,
+    );
+    is(
+        &format!("{IFACE} int f(List<Num> xs) {{ return xs[0].get(); }}"),
+        "[]",
+    );
+}
+
+#[test]
+fn an_interface_value_in_a_map() {
+    iface("void f(PARAM, Nums s) { s.named.set(\"a\", i); }", KEPT);
+    iface("void f(PARAM, Nums s) { s.named = {\"a\": i}; }", KEPT);
+    iface(
+        "void f(PARAM, Nums s) { Map<str, Num> m = {\"a\": i}; s.all.push(m.get(\"a\").or(Item(1))); }",
+        KEPT,
+    );
+    iface(
+        "void f(PARAM, Nums s) { Map<str, Num> m = {\"a\": i}; s.all = m.values(); }",
+        KEPT,
+    );
+    iface(
+        "int f(PARAM) { Map<str, Num> m = {\"a\": i}; return m.get(\"a\").or(Item(1)).get(); }",
+        "[stored, stored inside]",
+    );
+    is(
+        &format!("{IFACE} int f(Map<str, Num> m) {{ return m.get(\"a\").or(Item(1)).get(); }}"),
+        "[]",
+    );
+}
+
+#[test]
+fn an_interface_value_in_a_field() {
+    iface("void f(PARAM, Nums s) { s.one = i; }", KEPT);
+    iface(
+        "void f(PARAM, Nums s) { s.maybe = Option<Num>.Some(i); }",
+        KEPT,
+    );
+    iface(
+        "void f(PARAM, List<Nums> s) { s.push(Nums([], {}, i, Option<Num>.None)); }",
+        KEPT,
+    );
+    iface(
+        "int f(PARAM) { Nums s = Nums([], {}, i, Option<Num>.None); return s.one.get(); }",
+        "[stored, stored inside]",
+    );
+    is(
+        &format!("{IFACE} int f(Nums s) {{ return s.one.get(); }}"),
+        "[]",
+    );
+    is(
+        &format!("{IFACE} void f(Nums a, Nums s) {{ s.all.push(a.one); }}"),
+        "[kept inside, stored inside]",
+    );
+}
+
+#[test]
+fn an_interface_value_returned() {
+    let out = "[returned, returned inside]";
+    iface("Num f(PARAM) { return i; }", out);
+    iface("Option<Num> f(PARAM) { return Option<Num>.Some(i); }", out);
+    iface(
+        "Num g(PARAM) { return i; } void f(PARAM, Nums s) { s.all.push(g(i)); }",
+        KEPT,
+    );
+    iface(
+        "Num g(PARAM) { return i; } int f(PARAM) { return g(i).get(); }",
+        "[]",
+    );
+}
+
+#[test]
+fn an_interface_value_given_to_an_interface_method() {
+    let reads = "type Reader { int n; } void Reader.take(Num x) { n = x.get(); }";
+    let keeps = "type Keeper { List<Num> all; } void Keeper.take(Num x) { all.push(x); }";
+    let f = "void f(PARAM, Sink u) { u.take(i); }";
+    iface(&format!("{reads}{f}"), "[]");
+    iface(&format!("{reads}{keeps}{f}"), KEPT);
+    // The receiver, kept by its own method.
+    let own = "type Own { int n; List<Own> home; } int Own.get() { home.push(this); return n; }";
+    is(
+        &format!("{IFACE}{own} int f(Num x) {{ return x.get(); }}"),
+        KEPT,
+    );
+    is(
+        &format!("{IFACE}{own} int f(Own o) {{ Num x = o; return x.get(); }}"),
+        KEPT,
+    );
+}
+
+#[test]
+fn an_interface_value_sent() {
+    for how in ["send(c, i);", "spawn g(i);"] {
+        let m = module(&format!(
+            "{IFACE} void g(Num x) {{ print(x.get()); }} \
+             void f(Chan<Num> c) {{ Item i = Item(1); {how} }}"
+        ));
+        assert_eq!(format!("{:?}", first_made(&m, "f").0), KEPT, "{how}");
+    }
+}

@@ -18,7 +18,7 @@
 use super::{Lowerer, Val, BUILTIN_FNS};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{Inst, IrTy, StaticObj, StaticSlot};
+use crate::middle::ir::{Inst, IrTy, Rt, StaticObj, StaticSlot};
 
 /// The most slots one constant collection may have. It is written out in the
 /// emitted C, so this bounds the C file and the compile time rather than
@@ -209,12 +209,12 @@ impl Lowerer {
             }
             CVal::Str(s) => {
                 let idx = self.intern_str(&s);
-                let v = self.new_val(IrTy::Ref);
+                let v = self.new_val(IrTy::Ref(Rt::Str));
                 self.push(Inst::SConst { dst: v, idx });
                 v
             }
             CVal::Obj(idx) => {
-                let v = self.new_val(IrTy::Ref);
+                let v = self.new_val(self.irty(ty));
                 self.push(Inst::KConst { dst: v, idx });
                 v
             }
@@ -1245,7 +1245,6 @@ impl Lowerer {
         slots: Vec<StaticSlot>,
         span: Span,
     ) -> Result<CVal, Diag> {
-        let refs = self.is_ref(elem);
         let obj = if want == Ty::Bytes {
             let mut bs = Vec::new();
             for s in &slots {
@@ -1262,9 +1261,15 @@ impl Lowerer {
             }
             StaticObj::Bytes(bs)
         } else if self.is_list(want) {
-            StaticObj::List { refs, slots }
+            StaticObj::List {
+                elem: self.irty(elem),
+                slots,
+            }
         } else {
-            StaticObj::Array { refs, slots }
+            StaticObj::Array {
+                elem: self.irty(elem),
+                slots,
+            }
         };
         self.static_objs.push(obj);
         Ok(CVal::Obj((self.static_objs.len() - 1) as u32))
@@ -1295,7 +1300,7 @@ impl Lowerer {
         }
         self.static_objs.push(StaticObj::Map {
             key_is_str: kt == Ty::Str,
-            val_is_ref: self.is_ref(vt),
+            val: self.irty(vt),
             len,
             table,
         });

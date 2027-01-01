@@ -28,12 +28,12 @@ fn a_lambda_with_no_captures_never_allocates() {
     // Which T<i> is the lambda: the one whose vtable holds its method.
     let vt = c
         .lines()
-        .find(|l| l.contains("static const AnyFn vt_T") && l.contains("__lam"))
+        .find(|l| l.contains("static const ProgVt vt_T") && l.contains("__lam"))
         .unwrap_or_else(|| panic!("no vtable for a lambda type:\n{c}"));
     let i = vt
         .split("vt_T")
         .nth(1)
-        .and_then(|s| s.split('[').next())
+        .and_then(|s| s.split(' ').next())
         .expect("a type number");
     assert!(
         c.contains(&format!("static T{i} imm_T{i} ")),
@@ -45,7 +45,7 @@ fn a_lambda_with_no_captures_never_allocates() {
     );
     // One `rt_alloc` of this type exists in the file and it is the generated
     // `copy_T`, which every type gets and which this one never reaches: a
-    // snapshot hands a frozen object straight back, and RC_IMMORTAL is all
+    // snapshot hands a frozen object straight back, and RC_F_IMMORTAL is all
     // bits set. Nothing on any path the program runs allocates it.
     assert_eq!(
         c.matches(&format!("rt_alloc(sizeof(T{i})")).count(),

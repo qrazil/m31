@@ -257,6 +257,7 @@ fn rename_dsts(i: &mut Inst, vmap: &HashMap<Value, Value>) {
         | EnumTag { dst, .. }
         | EnumPayload { dst, .. }
         | EnumClone { dst, .. }
+        | ToIface { dst, .. }
         | LoadField { dst, .. } => m(dst),
         Call { dst, .. } | CallIface { dst, .. } => {
             if let Some(d) = dst {

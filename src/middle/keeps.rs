@@ -142,6 +142,15 @@ impl Via {
     }
 }
 
+/// Whether a value of this shape is, or can hold, a reference to an object.
+/// Every shape is named, so a new one cannot be left out unnoticed.
+fn holds_object(t: IrTy) -> bool {
+    match t {
+        IrTy::Ref(_) | IrTy::Iface(_) | IrTy::Val(_) => true,
+        IrTy::I64 | IrTy::F64 | IrTy::I1 | IrTy::Simd => false,
+    }
+}
+
 /// What a runtime function does with the references it is given.
 enum Runtime {
     /// Looks at them during the call. A reference it gives back may be, or
@@ -159,6 +168,10 @@ enum Runtime {
     Keeps,
 }
 
+/// By the name the IR uses. An operation on interface values has the same
+/// name here as on any other; the emitter picks the C function that moves
+/// two words, `rt_list_push2` (src/back/emit_c/inst.rs, `runtime_name`), and
+/// adds the element's type behind the arguments, so no position moves.
 fn runtime(func: &str) -> Runtime {
     match func {
         // A channel is never `Made::Here`: what is sent is kept.
@@ -180,19 +193,55 @@ fn runtime(func: &str) -> Runtime {
         | "rt_map_clear" | "rt_seq_slice" | "rt_seq_reverse" | "rt_seq_contains"
         | "rt_seq_index_of" | "rt_sort_int" | "rt_sort_float" | "rt_sort_str" | "rt_sort_obj"
         | "rt_chan_new" | "rt_chan_close" | "rt_concat" => Runtime::Reads,
-        _ if func.starts_with("rt_str_") || func.starts_with("rt_bytes_") => {
-            // A raw address says nothing about the object it came from.
-            if func.ends_with("_addr") || func.ends_with("_ptr") {
-                Runtime::Keeps
-            } else {
-                Runtime::Reads
-            }
-        }
+        // Text and bytes, one by one: a raw address (`rt_str_data_addr`)
+        // says nothing about the object it came from, and is not here.
+        "rt_str_byte_at"
+        | "rt_str_case"
+        | "rt_str_clone"
+        | "rt_str_ends_with"
+        | "rt_str_eq"
+        | "rt_str_find"
+        | "rt_str_find_from"
+        | "rt_str_join"
+        | "rt_str_parse_int"
+        | "rt_str_repeat"
+        | "rt_str_split"
+        | "rt_str_starts_with"
+        | "rt_str_substr"
+        | "rt_str_to_bytes"
+        | "rt_str_trim"
+        | "rt_str_word_at"
+        | "rt_bytes_case"
+        | "rt_bytes_clear"
+        | "rt_bytes_clone"
+        | "rt_bytes_drop_front"
+        | "rt_bytes_ends_with"
+        | "rt_bytes_eq"
+        | "rt_bytes_extend"
+        | "rt_bytes_extend_str"
+        | "rt_bytes_fill"
+        | "rt_bytes_find"
+        | "rt_bytes_get"
+        | "rt_bytes_hex"
+        | "rt_bytes_join"
+        | "rt_bytes_len"
+        | "rt_bytes_new"
+        | "rt_bytes_pop"
+        | "rt_bytes_push"
+        | "rt_bytes_repeat"
+        | "rt_bytes_set"
+        | "rt_bytes_split"
+        | "rt_bytes_starts_with"
+        | "rt_bytes_substr"
+        | "rt_bytes_trim"
+        | "rt_bytes_truncate"
+        | "rt_bytes_utf8" => Runtime::Reads,
         _ => Runtime::Keeps,
     }
 }
 
-/// Runtime functions that may call a type's own `cmp`, `hash` or `eq`.
+/// Runtime functions that may call a type's own `cmp`, `hash` or `eq`. The
+/// two searches and the map's clone do not today; counting them costs little.
 fn calls_reserved(func: &str) -> bool {
     matches!(
         func,
@@ -349,7 +398,7 @@ impl Keeps {
             let b = base[fi];
             let at = |v: Value| b + v.0 as usize;
             let made = made_here(m, f);
-            let is_ref = |v: &Value| matches!(f.ty_of(*v), IrTy::Ref | IrTy::Val(_));
+            let is_ref = |v: &Value| holds_object(f.ty_of(*v));
             let put = |g: &mut Graph, obj: Value, v: Value| {
                 if !is_ref(&v) {
                     return;
@@ -381,6 +430,8 @@ impl Keeps {
                                 g.edge(at(*dst), at(*obj), Via::ReadFrom);
                             }
                         }
+                        // The same object, with its methods beside it.
+                        Inst::ToIface { dst, src } => g.edge(at(*dst), at(*src), Via::Same),
                         Inst::EnumClone { dst, src, .. } => {
                             g.edge(at(*dst), at(*src), Via::ReadFrom)
                         }

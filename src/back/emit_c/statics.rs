@@ -1,16 +1,17 @@
 //! Static data: immortal singletons, string literals and the constant tables.
 
+use super::types::type_info;
 use super::*;
 
 pub(super) fn emit_immortals(o: &mut String, m: &Module) {
     // One static instance per field-less type, on the same terms as a string
-    // literal: static storage, RC_IMMORTAL, never freed, never counted by
+    // literal: static storage, RC_F_IMMORTAL, never freed, never counted by
     // RC_TRACK_ALLOC. `Inst::Alloc` on such a type yields this object instead
     // of calling rt_alloc -- see TypeDef::is_immortal_singleton for why every
     // value of the type may share one, and which types are excluded.
     //
     // Deliberately NOT `const`: rc_inc and rc_dec take a non-const `Obj *`
-    // and read the count before they see RC_IMMORTAL and return. They never
+    // and read the flags before they see RC_F_IMMORTAL and return. They never
     // write to it, but a const object passed to them would be a const-cast,
     // and a write the compiler thought impossible would be undefined rather
     // than merely wrong. The TypeInfo it points at IS const; that is the part
@@ -28,7 +29,7 @@ pub(super) fn emit_immortals(o: &mut String, m: &Module) {
         writeln!(
             o,
             "static T{i} imm_T{i} __attribute__((unused)) = \
-             {{ {{ RC_IMMORTAL, &ti_T{i} }} }};"
+             {{ RT_STATIC_HDR(0, &ti_T{i}) }};"
         )
         .unwrap();
     }
@@ -58,15 +59,18 @@ pub(super) fn emit_immortals(o: &mut String, m: &Module) {
         })
         .collect();
     for (i, tag) in &immortal_variants {
-        let has_union = m.types[*i].variants.iter().any(|v| !v.payload.is_empty());
-        // Two brace levels: one for the union, one for its first member,
-        // which is itself a per-variant struct -- gcc's `-Wmissing-braces`
-        // (also under `-Wextra`) wants the nesting spelled out explicitly.
-        let u = if has_union { ", { { 0 } }" } else { "" };
+        // Designated: the union stays out and is zero, whatever its first
+        // member is, and neither -Wmissing-braces nor
+        // -Wmissing-field-initializers has anything to say.
+        let (hdr, own) = if m.types[*i].tag_in_header() {
+            (*tag, String::new())
+        } else {
+            (0, format!(", .tag = {tag}"))
+        };
         writeln!(
             o,
             "static T{i} imm_T{i}_v{tag} __attribute__((unused)) = \
-             {{ {{ RC_IMMORTAL, &ti_T{i} }}, {tag}{u} }};"
+             {{ .hdr = RT_STATIC_HDR({hdr}, &ti_T{i}){own} }};"
         )
         .unwrap();
     }
@@ -74,12 +78,12 @@ pub(super) fn emit_immortals(o: &mut String, m: &Module) {
         o.push('\n');
     }
 
-    // String literals are immortal: static storage, RC_IMMORTAL, never freed.
+    // String literals are immortal: static storage, RC_F_IMMORTAL, never freed.
     for (i, s) in m.strings.iter().enumerate() {
         let bytes = s.as_bytes();
         writeln!(
             o,
-            "static Str str{i} = {{ {{ RC_IMMORTAL, &rt_str_type }}, {}, {} }};",
+            "static Str str{i} = {{ RT_STATIC_HDR(0, &rt_str_type), {}, {} }};",
             bytes.len(),
             c_string_literal(bytes)
         )
@@ -101,7 +105,7 @@ fn c_double(x: f64) -> String {
 /// Module constants' collections, as static data -- docs/reference.md §4.4.
 ///
 /// Each is laid out exactly as the runtime lays out the same collection
-/// built at run time, with a count of RC_IMMORTAL, so every read path is the
+/// built at run time, with RC_F_IMMORTAL set, so every read path is the
 /// ordinary one and no initialisation code runs: there is no order in which
 /// constants come into existence, because they all exist before `main`.
 ///
@@ -135,12 +139,13 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
     };
     for (i, k) in m.statics.iter().enumerate() {
         match k {
-            StaticObj::Array { refs, slots } => {
-                let ti = if *refs {
+            StaticObj::Array { elem, slots } => {
+                let ti = if elem.is_managed() {
                     "rt_arr_ref_type"
                 } else {
                     "rt_arr_val_type"
                 };
+                let elem = type_info(&m.types, *elem);
                 // A zero-length array member is not standard C either, so an
                 // empty constant carries one slot it never reads.
                 let cap = slots.len().max(1);
@@ -151,20 +156,21 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                 };
                 writeln!(
                     o,
-                    "static const struct {{ Obj hdr; int64_t len; int64_t data[{cap}]; }} \
-                     k{i} __attribute__((unused)) = {{\n    {{ RC_IMMORTAL, &{ti} }}, {},\n    {{\n{body}\n    }}\n}};",
+                    "static const struct {{ Obj hdr; const TypeInfo *elem; int64_t len; int64_t data[{cap}]; }} \
+                     k{i} __attribute__((unused)) = {{\n    RT_STATIC_HDR(0, &{ti}), {elem}, {},\n    {{\n{body}\n    }}\n}};",
                     slots.len()
                 )
                 .unwrap();
             }
             // The slots in a buffer of their own, as `rt_list_new` keeps
             // them, with `cap` equal to `len`: nothing will ever push.
-            StaticObj::List { refs, slots } => {
-                let ti = if *refs {
+            StaticObj::List { elem, slots } => {
+                let ti = if elem.is_managed() {
                     "rt_lst_ref_type"
                 } else {
                     "rt_lst_val_type"
                 };
+                let elem = type_info(&m.types, *elem);
                 let data = if slots.is_empty() {
                     "NULL".to_string()
                 } else {
@@ -180,7 +186,7 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                 writeln!(
                     o,
                     "static const Lst k{i} __attribute__((unused)) = \
-                     {{ {{ RC_IMMORTAL, &{ti} }}, {n}, {n}, {data} }};",
+                     {{ RT_STATIC_HDR(RT_TAG_LIST, &{ti}), {elem}, {n}, {n}, {data} }};",
                     n = slots.len()
                 )
                 .unwrap();
@@ -203,14 +209,14 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                 writeln!(
                     o,
                     "static const Bytes k{i} __attribute__((unused)) = \
-                     {{ {{ RC_IMMORTAL, &rt_bytes_type }}, {n}, {n}, (uint8_t *)k{i}_data }};",
+                     {{ RT_STATIC_HDR(0, &rt_bytes_type), {n}, {n}, (uint8_t *)k{i}_data }};",
                     n = bs.len()
                 )
                 .unwrap();
             }
             StaticObj::Map {
                 key_is_str,
-                val_is_ref,
+                val,
                 len,
                 table,
             } => {
@@ -222,8 +228,8 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                     let entries: Vec<String> = table
                         .iter()
                         .map(|e| match e {
-                            Some((k, v)) => format!("{{ {}, {}, SLOT_FULL }}", slot(k), slot(v)),
-                            None => "{ 0, 0, SLOT_EMPTY }".to_string(),
+                            Some((k, v)) => format!("{{ {}, {}, SLOT_FULL, 0 }}", slot(k), slot(v)),
+                            None => "{ 0, 0, SLOT_EMPTY, 0 }".to_string(),
                         })
                         .collect();
                     writeln!(
@@ -243,12 +249,12 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                 writeln!(
                     o,
                     "static const Map k{i} __attribute__((unused)) = \
-                     {{ {{ RC_IMMORTAL, &rt_map_type }}, {slots_ref}, {cap}, {len}, {len}, \
-                     {kind}, {ks}, {vr} }};",
+                     {{ RT_STATIC_HDR(0, &rt_map_type), {slots_ref}, {cap}, {len}, {len}, \
+                     {ks}, {vs}, {kind} }};",
                     cap = table.len(),
                     kind = if *key_is_str { "MK_STR" } else { "MK_INT" },
-                    ks = key_is_str,
-                    vr = val_is_ref,
+                    ks = if *key_is_str { "&rt_str_type" } else { "NULL" },
+                    vs = type_info(&m.types, *val),
                 )
                 .unwrap();
             }
@@ -259,15 +265,15 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
             StaticObj::Struct { tid, slots } => {
                 let t = &m.types[*tid as usize];
                 assert_eq!(t.fields.len(), slots.len(), "one slot per field");
-                let mut parts = vec![format!("{{ RC_IMMORTAL, &ti_T{tid} }}")];
+                let mut parts = vec![format!("RT_STATIC_HDR(0, &ti_T{tid})")];
                 for ((_, fty), s) in t.fields.iter().zip(slots) {
                     parts.push(match (fty, s) {
                         (IrTy::F64, StaticSlot::Word(v)) => c_double(f64::from_bits(*v as u64)),
                         (IrTy::I1, StaticSlot::Word(v)) => {
                             (if *v != 0 { "true" } else { "false" }).to_string()
                         }
-                        (IrTy::Ref, StaticSlot::Str(i)) => format!("(Obj *)&str{i}"),
-                        (IrTy::Ref, StaticSlot::Obj(i)) => format!("(Obj *)&k{i}"),
+                        (IrTy::Ref(_), StaticSlot::Str(i)) => format!("(Obj *)&str{i}"),
+                        (IrTy::Ref(_), StaticSlot::Obj(i)) => format!("(Obj *)&k{i}"),
                         (_, s) => slot(s),
                     });
                 }

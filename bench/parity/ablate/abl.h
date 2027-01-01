@@ -9,7 +9,7 @@
  * `#include "rt.h"` in the emitted out.c, so everything rt.h declares is
  * visible here, and the macros below only rename calls that the emitted code
  * makes after this point. rt.h's own static inline helpers keep calling the
- * real functions: an override that must reach into them (rt_index_set calls
+ * real functions: an override that must reach into them (rt_arr_set calls
  * rt_check_mutable) replaces the helper as a whole.
  *
  * One ABL_* macro per knob, set by that knob's ABLATE_CFLAGS. The runtime
@@ -45,25 +45,9 @@ __attribute__((noipa)) static void abl_slowcall(void) { __asm__ volatile(""); }
 #define rt_stack_check() (rt_stack_check(), abl_slowcall(), abl_slowcall())
 #endif
 
-/* inline-rc: the non-atomic retain/release fast path inlined into the
- * caller, the shape F2 proposed. Since F2 landed (bb54db1) this knob
- * duplicates the static inline fast path in runtime/rt.h, and its rc_dec call
- * resolves to that rt.h inline (whose free path is rc_dec_last in rt.c). It
- * is kept so older ablation results stay reproducible. */
-#ifdef ABL_INLINE_RC
-static inline void abl_rc_inc(Obj *o) {
-    if (o->rc == RC_IMMORTAL) return;
-    o->rc++;
-}
-static inline void abl_rc_dec(Obj *o) {
-    long rc = o->rc;
-    if (rc == RC_IMMORTAL) return;
-    if (((rc - 1) & RC_COUNT) != 0) { o->rc = rc - 1; return; }
-    rc_dec(o);
-}
-#define rc_inc(o) abl_rc_inc(o)
-#define rc_dec(o) abl_rc_dec(o)
-#endif
+/* inline-rc: nothing. F2 (bb54db1) made runtime/rt.h's own rc_inc and rc_dec
+ * the inline fast path this knob used to add, so a run with it measures the
+ * same program twice. The knob stays so report.sh can read old results. */
 
 /* inline-strbyte: str.byte_at as an inline accessor in the emitted TU, with
  * the same bounds test and trap text as rt.c's rt_str_byte_at, instead of an
@@ -98,7 +82,7 @@ static inline int64_t abl_irem(int64_t a, int64_t b) {
 #define rt_irem(a, b) abl_irem((a), (b))
 #endif
 
-/* nobounds and nofrozen share the element accessors: rt.h's rt_index_set and
+/* nobounds and nofrozen share the element accessors: rt.h's rt_arr_set and
  * rt_bytes_set check both, so either knob replaces them all, and each knob
  * removes only its own check. nobounds removes the index test of every
  * inline accessor (a[i], bytes b[i], the hoisted *_at forms); it does not
@@ -117,23 +101,22 @@ static inline int64_t abl_irem(int64_t a, int64_t b) {
 #else
 #define ABL_MUT(o) rt_check_mutable(o)
 #endif
-static inline int64_t abl_index_get(Obj *o, int64_t i) {
-    bool is_list = o->ty == &rt_lst_val_type || o->ty == &rt_lst_ref_type;
-    int64_t n = is_list ? ((Lst *)o)->len : ((Arr *)o)->len;
-    (void)n;
-    ABL_BOUND(i, n);
-    int64_t *restrict data = is_list ? ((Lst *)o)->data : ((Arr *)o)->data;
-    return data[i];
-}
-static inline void abl_index_set(Obj *o, int64_t i, int64_t v) {
-    ABL_MUT(o);
-    bool is_list = o->ty == &rt_lst_val_type || o->ty == &rt_lst_ref_type;
-    int64_t n = is_list ? ((Lst *)o)->len : ((Arr *)o)->len;
-    (void)n;
-    ABL_BOUND(i, n);
-    int64_t *restrict data = is_list ? ((Lst *)o)->data : ((Arr *)o)->data;
-    data[i] = v;
-}
+/* The word-sized forms; a collection of interface values (rt_*_get2 and its
+ * family) keeps its checks. */
+#define ABL_SEQ(kind, Seq)                                                \
+    static inline int64_t abl_##kind##_get(Obj *o, int64_t i) {           \
+        ABL_BOUND(i, ((Seq *)o)->len);                                    \
+        int64_t *restrict data = ((Seq *)o)->data;                        \
+        return data[i];                                                   \
+    }                                                                     \
+    static inline void abl_##kind##_set(Obj *o, int64_t i, int64_t v) {   \
+        ABL_MUT(o);                                                       \
+        ABL_BOUND(i, ((Seq *)o)->len);                                    \
+        int64_t *restrict data = ((Seq *)o)->data;                        \
+        data[i] = v;                                                      \
+    }
+ABL_SEQ(arr, Arr)
+ABL_SEQ(lst, Lst)
 static inline int64_t abl_index_get_at(int64_t ptr, int64_t len, int64_t i) {
     (void)len;
     ABL_BOUND(i, len);
@@ -172,8 +155,10 @@ static inline void abl_bytes_set_at(Obj *o, int64_t ptr, int64_t len, int64_t i,
     if (v < 0 || v > 255) rt_trap("byte value out of range 0..255");
     ((uint8_t *)(intptr_t)ptr)[i] = (uint8_t)v;
 }
-#define rt_index_get(o, i) abl_index_get((o), (i))
-#define rt_index_set(o, i, v) abl_index_set((o), (i), (v))
+#define rt_arr_get(o, i) abl_arr_get((o), (i))
+#define rt_lst_get(o, i) abl_lst_get((o), (i))
+#define rt_arr_set(o, i, v) abl_arr_set((o), (i), (v))
+#define rt_lst_set(o, i, v) abl_lst_set((o), (i), (v))
 #define rt_index_get_at(p, n, i) abl_index_get_at((p), (n), (i))
 #define rt_index_set_at(o, p, n, i, v) abl_index_set_at((o), (p), (n), (i), (v))
 #define rt_bytes_get(o, i) abl_bytes_get((o), (i))
