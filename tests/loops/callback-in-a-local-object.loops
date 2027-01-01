@@ -1,0 +1,9 @@
+Box (1 type, 1 lambda)
+  loop:
+    Box.step            -> Option<Step> -> Step = lambda  (callback-in-a-local-object.m31:12)
+    lambda captures box -> Box                            (callback-in-a-local-object.m31:12)
+  built on the heap:
+    Box  callback-in-a-local-object.m31:11, callback-in-a-local-object.m31:12
+    lambda  callback-in-a-local-object.m31:12
+
+1 loop group: 1 type, 1 lambda, built in 3 places

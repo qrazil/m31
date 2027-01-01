@@ -1,0 +1,10 @@
+type Node {
+    int value;
+    List<Node> kids;
+}
+
+Node copy(Node node) {
+    return clone(node);
+}
+
+print(1);

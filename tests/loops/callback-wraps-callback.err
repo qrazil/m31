@@ -1,0 +1,4 @@
+tests/loops/callback-wraps-callback.m31:11:12: this lambda can lead back to itself, so it cannot be built on the heap
+  lambda captures inner -> Step = lambda  (callback-wraps-callback.m31:11)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

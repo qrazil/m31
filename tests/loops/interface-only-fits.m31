@@ -1,0 +1,27 @@
+// App has the method, but no App is ever used as a FrontEnd.
+interface FrontEnd {
+    void redraw();
+}
+
+type Screen {
+    int width;
+}
+
+void Screen.redraw() {
+    print(width);
+}
+
+type Editor {
+    FrontEnd front;
+}
+
+type App {
+    Editor editor;
+}
+
+void App.redraw() {
+    editor.front.redraw();
+}
+
+App app = App(Editor(Screen(80)));
+app.redraw();

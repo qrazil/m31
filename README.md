@@ -350,7 +350,9 @@ refuses to overwrite anything. The layout and its rules are in
 
 ## Finding leaks
 
-A cycle leaks: there is no collector (`docs/closures-decision.md`). Heap
+A cycle leaks: there is no collector (`docs/closures-decision.md`).
+`m31c -loops <source>` lists the types that can form one, and where they are
+built (`docs/reference.md` §7.5). Heap
 watch shows where, while the program runs and after it has crashed
 (`docs/heap-watch-design.md`). Every compiled program counts its objects by
 allocation site in a ledger file, on by default:

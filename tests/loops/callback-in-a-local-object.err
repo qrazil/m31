@@ -1,0 +1,5 @@
+tests/loops/callback-in-a-local-object.m31:11:15: Box can lead back to itself, so it cannot be built on the heap
+  Box.step            -> Option<Step> -> Step = lambda  (callback-in-a-local-object.m31:12)
+  lambda captures box -> Box                            (callback-in-a-local-object.m31:12)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

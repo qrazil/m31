@@ -2652,6 +2652,58 @@ not on the list above: a destructor may change, or let go of, the collection
 it is being released from, because the collection is already in its final
 state by the time it runs (§3.9, §4.4).
 
+### 7.5 Types that lead back to themselves
+
+A type **leads back to itself** when its objects can hold, directly or
+through others, another object of the same type: a tree's node, a child that
+knows its parent, a button whose callback uses the form it sits in. Objects
+of such types can form a circle, which counting references never frees
+(§7.1), or a chain of any length. A later release refuses a program that
+builds one on the heap; a compile does not yet say anything about them.
+`m31c -loops <source>` lists them today, and refuses nothing:
+
+```
+$ m31c -loops app.m31
+Editor, App (2 types)
+  loop:
+    Editor.front -> Option<FrontEnd> -> FrontEnd = App  (app.m31:18)
+    App.editor   -> Editor                              (app.m31:10)
+  built on the heap:
+    Editor  app.m31:17
+    App  app.m31:17
+
+1 loop group: 2 types, built in 2 places
+```
+
+A group is a set of types that all lead to each other. Under it stands a
+shortest loop through each of its types, unless one already shown passes
+through it, and every place that builds one of them. `--links` also prints
+every link between the types of the group. A type nobody builds is not
+listed, and a variant without a payload is never built. Only what the
+program contains is seen: a generic type counts per instantiation, and a
+library module counts when it is imported.
+
+What counts as a link, from a type to another:
+
+  - a field, an embedded type included; the payload of an enum's variant; an
+    element, key or value of a collection; what a `Chan` carries; the base of
+    a distinct type. A `const type` is no exception;
+  - an interface leads to every type that the program uses as that interface
+    somewhere (`FrontEnd = App`, with the first place that does). A type that
+    only has the right methods is not linked;
+  - an interface leads to a lambda written for it, and the lambda to every
+    variable it captured, `this` included -- but only if some object may hold
+    the lambda. One that is only called, or passed on to functions that only
+    call it, is no link. When the compiler cannot tell, it counts.
+
+Three ways to end a loop:
+
+  - pass the object as a parameter, when it is only needed during a call;
+  - keep the objects in a list and refer to them by position;
+  - where a type wraps any value of an interface and has that interface
+    itself (a stream around a stream), a type parameter in place of the
+    interface: `Secure<S>` instead of a field of type `Stream`.
+
 ---
 
 ## 8. Concurrency

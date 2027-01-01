@@ -1,0 +1,5 @@
+tests/loops/interface-wraps-itself.m31:22:24: Secure can lead back to itself, so it cannot be built on the heap
+  Secure.under -> Stream = Secure  (interface-wraps-itself.m31:22)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together
+  fix: use a type parameter in place of the interface Stream

@@ -1,0 +1,18 @@
+pub interface FrontEnd {
+    void redraw();
+}
+
+pub type Editor {
+    pub Option<FrontEnd> front;
+}
+
+pub void Editor.key() {
+    match (front) {
+        case Some(FrontEnd front_end): {
+            front_end.redraw();
+        }
+        case None: {
+            print("no front end");
+        }
+    }
+}

@@ -1,0 +1,11 @@
+Button, Form (2 types, 1 lambda)
+  loop:
+    Button.handlers      -> List<Handler> -> Handler = lambda  (callback-stored.m31:23)
+    lambda captures form -> Form                               (callback-stored.m31:23)
+    Form.button          -> Button                             (callback-stored.m31:14)
+  built on the heap:
+    Button  callback-stored.m31:22
+    Form  callback-stored.m31:22
+    lambda  callback-stored.m31:23
+
+1 loop group: 2 types, 1 lambda, built in 3 places

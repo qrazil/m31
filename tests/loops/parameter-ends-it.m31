@@ -1,0 +1,24 @@
+// The fix the error names first: the host is passed for the call.
+interface Host {
+    void redraw();
+}
+
+type Editor {
+    int edits;
+}
+
+void Editor.type_key(Host host) {
+    edits = edits + 1;
+    host.redraw();
+}
+
+type App {
+    Editor editor;
+}
+
+void App.redraw() {
+    print(editor.edits);
+}
+
+App app = App(Editor(0));
+app.editor.type_key(app);

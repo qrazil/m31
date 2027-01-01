@@ -1,0 +1,20 @@
+// Only lambdas are built here, each of which may hold the one before it.
+interface Step {
+    int next();
+}
+
+type Holder {
+    List<Step> steps;
+}
+
+Step twice(Step inner) {
+    return () => inner.next() * 2;
+}
+
+int one() {
+    return 1;
+}
+
+Holder holder = Holder([]);
+holder.steps.push(twice(twice(() => one())));
+print(holder.steps[0].next());

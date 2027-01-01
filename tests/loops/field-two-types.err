@@ -1,0 +1,5 @@
+tests/loops/field-two-types.m31:9:15: Editor can lead back to itself, so it cannot be built on the heap
+  Editor.owners -> List<App> -> App  (field-two-types.m31:2)
+  App.editor    -> Editor            (field-two-types.m31:6)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

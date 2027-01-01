@@ -1,0 +1,8 @@
+// A value that never changes is still a chain of any length.
+const type Expr {
+    str operator;
+    List<Expr> arguments;
+}
+
+Expr expr = Expr("+", [Expr("1", []), Expr("2", [])]);
+print(expr.arguments.size());

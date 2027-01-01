@@ -1,0 +1,23 @@
+// Every step goes through the interface: a type parameter would end it.
+interface Stream {
+    int read();
+}
+
+type Socket {
+    int handle;
+}
+
+int Socket.read() {
+    return handle;
+}
+
+type Secure {
+    Stream under;
+}
+
+int Secure.read() {
+    return under.read() + 1;
+}
+
+Stream stream = Secure(Secure(Socket(3)));
+print(stream.read());

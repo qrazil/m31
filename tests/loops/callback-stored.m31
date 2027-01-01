@@ -1,0 +1,25 @@
+interface Handler {
+    void run(int key);
+}
+
+type Button {
+    List<Handler> handlers;
+}
+
+void Button.did_hook(Handler handler) {
+    handlers.push(handler);
+}
+
+type Form {
+    Button button;
+    int clicks;
+}
+
+void Form.clicked(int key) {
+    clicks = clicks + key;
+}
+
+Form form = Form(Button([]), 0);
+form.button.did_hook((int key) => form.clicked(key));
+form.button.handlers[0].run(2);
+print(form.clicks);

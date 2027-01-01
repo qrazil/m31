@@ -1,0 +1,6 @@
+type Cell {
+    Array<Option<Cell>> around;
+}
+
+Cell cell = Cell([Option<Cell>.None; 4]);
+print(cell.around.size());

@@ -1,0 +1,14 @@
+enum Tree {
+    Leaf;
+    Branch(Tree, int, Tree);
+}
+
+Tree tree = Tree.Branch(Tree.Leaf, 1, Tree.Leaf);
+match (tree) {
+    case Leaf: {
+        print("leaf");
+    }
+    case Branch(Tree left, int value, Tree right): {
+        print(value);
+    }
+}

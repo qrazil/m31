@@ -1,0 +1,12 @@
+// The third way for a tree: a list, with positions as numbers.
+type Node {
+    int value;
+    List<int> kids;
+}
+
+type Tree {
+    List<Node> nodes;
+}
+
+Tree tree = Tree([Node(1, [1]), Node(2, [])]);
+print(tree.nodes[tree.nodes[0].kids[0]].value);

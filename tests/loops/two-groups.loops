@@ -1,0 +1,15 @@
+Tree (1 type)
+  loop:
+    Tree.kids -> List<Tree> -> Tree  (two-groups.m31:2)
+  built on the heap:
+    Tree  two-groups.m31:13
+
+Order, Customer (2 types)
+  loop:
+    Order.customer  -> Customer              (two-groups.m31:6)
+    Customer.orders -> List<Order> -> Order  (two-groups.m31:10)
+  built on the heap:
+    Order  two-groups.m31:15
+    Customer  two-groups.m31:14
+
+2 loop groups: 3 types, built in 3 places

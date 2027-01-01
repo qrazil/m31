@@ -1,0 +1,7 @@
+Node (1 type)
+  loop:
+    Node.kids -> Kids -> Node  (distinct.m31:2)
+  built on the heap:
+    Node  distinct.m31:7
+
+1 loop group: 1 type, built in 1 place

@@ -1,0 +1,11 @@
+interface Job {
+    void run();
+}
+
+type Worker {
+    Chan<Job> jobs;
+    int done;
+}
+
+Worker worker = Worker(Chan<Job>(1), 0);
+send(worker.jobs, () => print(worker.done));

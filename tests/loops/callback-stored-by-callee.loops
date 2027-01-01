@@ -1,0 +1,9 @@
+Keeper (1 type, 1 lambda)
+  loop:
+    Keeper.kept            -> List<Visit> -> Visit = lambda  (callback-stored-by-callee.m31:37)
+    lambda captures keeper -> Keeper                         (callback-stored-by-callee.m31:37)
+  built on the heap:
+    Keeper  callback-stored-by-callee.m31:35
+    lambda  callback-stored-by-callee.m31:37
+
+1 loop group: 1 type, 1 lambda, built in 2 places

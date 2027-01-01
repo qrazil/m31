@@ -1,0 +1,22 @@
+// `counting` gives the callback back; only its caller stores it.
+interface Step {
+    int next();
+}
+
+type Counter {
+    List<Step> steps;
+    int number;
+}
+
+int Counter.bump() {
+    number = number + 1;
+    return number;
+}
+
+Step counting(Counter counter) {
+    return () => counter.bump();
+}
+
+Counter counter = Counter([], 0);
+counter.steps.push(counting(counter));
+print(counter.steps[0].next());

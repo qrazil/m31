@@ -1,0 +1,7 @@
+ (0 types, 1 lambda)
+  loop:
+    lambda captures inner -> Step = lambda  (callback-wraps-callback.m31:11)
+  built on the heap:
+    lambda  callback-wraps-callback.m31:11
+
+1 loop group: 0 types, 1 lambda, built in 1 place

@@ -1,0 +1,7 @@
+type Node {
+    int value;
+    Option<Node> next;
+}
+
+Node node = Node(1, Option<Node>.None);
+print(node.value);

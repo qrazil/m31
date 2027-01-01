@@ -246,7 +246,11 @@ impl Lowerer {
         if self.typedefs[ft as usize].is_distinct {
             return false;
         }
-        self.missing_method(ft, tt).is_none()
+        let fits = self.missing_method(ft, tt).is_none();
+        if fits {
+            self.loop_converted(ft, tt);
+        }
+        fits
     }
 
     /// "expected X, found Y", plus the reason when Y nearly satisfies an

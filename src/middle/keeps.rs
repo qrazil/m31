@@ -1,0 +1,583 @@
+//! "May the callee keep this?" -- for every parameter and every value of a
+//! lowered program, whether the object may still be referred to once the
+//! function that holds it has returned.
+//!
+//! One answer, used in several places: the loop check asks it about
+//! callbacks (src/middle/lower/loops.rs), and `stack(..)` and `FlatList` ask
+//! it about the objects they hand out. **When unsure, the answer is "may be
+//! kept"**: a wrong yes refuses a program, a wrong no is a use after the end.
+//!
+//! It runs on the IR as the lowering leaves it, BEFORE the loop passes of
+//! `lower_program`: those read a collection through a raw address, and a
+//! value loaded from one could not be traced to the collection any more.
+//! (`rt_seq_data_addr` is unknown here, so the answer after them would be
+//! "may be kept" for every such collection: useless, not wrong.)
+//!
+//! Method: one set of bits per value, and one edge per place where what
+//! happens to one value happens to another (a field read from an object, a
+//! value stored in an object, an argument and the callee's parameter). Bits
+//! are only ever added, so following the edges until nothing changes ends,
+//! recursion included. Order inside a function is ignored.
+
+use std::collections::HashMap;
+
+use super::ir::{Func, Inst, IrTy, Module, Term, TypeDef, Value};
+
+/// What may happen to one object, as seen from the function that holds it.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Fate(u8);
+
+const KEPT: u8 = 1;
+const KEPT_IN: u8 = 2;
+const RET: u8 = 4;
+const RET_IN: u8 = 8;
+const STORED: u8 = 16;
+const STORED_IN: u8 = 32;
+const ALL: u8 = 63;
+
+#[allow(dead_code)] // the loop check needs only some; S1 and F1 the rest
+impl Fate {
+    /// The object itself may be referred to after the function returned, by
+    /// something other than the function's result: stored in an object the
+    /// function did not make, sent, spawned with, given to C.
+    pub fn kept(self) -> bool {
+        self.0 & KEPT != 0
+    }
+
+    /// The same for anything reached through the object (implied by `kept`).
+    /// A `stack(..)` that builds nested objects has to ask this one: a callee
+    /// that stores `p.child` keeps the child and not `p`.
+    pub fn kept_inside(self) -> bool {
+        self.0 & KEPT_IN != 0
+    }
+
+    /// The function's result may be this object, or hold it.
+    pub fn returned(self) -> bool {
+        self.0 & RET != 0
+    }
+
+    /// The result may be, or hold, something reached through this object.
+    pub fn returned_inside(self) -> bool {
+        self.0 & RET_IN != 0
+    }
+
+    /// Some object that can be changed later may refer to it, even one that
+    /// does not outlive the function (implied by `kept`). Being captured by
+    /// a lambda, or wrapped in an enum, counts only when that lambda or enum
+    /// is stored itself: neither can be changed, so neither can be made to
+    /// point at something younger.
+    pub fn stored(self) -> bool {
+        self.0 & STORED != 0
+    }
+
+    fn close(b: u8) -> u8 {
+        let mut b = b;
+        if b & KEPT != 0 {
+            b |= KEPT_IN | STORED;
+        }
+        if b & KEPT_IN != 0 {
+            b |= STORED_IN;
+        }
+        if b & RET != 0 {
+            b |= RET_IN;
+        }
+        if b & STORED != 0 {
+            b |= STORED_IN;
+        }
+        b
+    }
+}
+
+impl std::fmt::Debug for Fate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = [
+            (KEPT, "kept"),
+            (KEPT_IN, "kept inside"),
+            (RET, "returned"),
+            (RET_IN, "returned inside"),
+            (STORED, "stored"),
+            (STORED_IN, "stored inside"),
+        ];
+        let on: Vec<&str> = names
+            .iter()
+            .filter(|(b, _)| self.0 & b != 0)
+            .map(|(_, n)| *n)
+            .collect();
+        write!(f, "[{}]", on.join(", "))
+    }
+}
+
+/// How the bits of one value reach another.
+#[derive(Clone, Copy)]
+enum Via {
+    /// The same object under another name.
+    Same,
+    /// The first was read out of the second: what happens to it happens to
+    /// something inside the second.
+    ReadFrom,
+    /// The second was put into the first (or may be the first).
+    PutIn,
+    /// The first is a callee's parameter, the second the argument. What the
+    /// callee returns is the caller's business: see `Graph::returns`.
+    Argument,
+}
+
+impl Via {
+    fn carry(self, b: u8) -> u8 {
+        let pair = |b: u8, to: u8| {
+            let mut out = 0;
+            for p in [KEPT, RET, STORED] {
+                if b & (p | p << 1) != 0 {
+                    out |= p * to;
+                }
+            }
+            out
+        };
+        match self {
+            Via::Same => b,
+            Via::ReadFrom => pair(b, 2),
+            Via::PutIn => pair(b, 1),
+            Via::Argument => b & !(RET | RET_IN),
+        }
+    }
+}
+
+/// What a runtime function does with the references it is given.
+enum Runtime {
+    /// Looks at them during the call. A reference it gives back may be, or
+    /// point into, one of them (a text that is a piece of another).
+    Reads,
+    /// Gives back something that was inside the first.
+    Takes,
+    /// Gives back a new collection holding what the first holds.
+    Copies,
+    /// Gives back a new collection holding the arguments themselves.
+    Fills,
+    /// Puts the arguments from this position on into the first.
+    Puts(usize),
+    /// Not known.
+    Keeps,
+}
+
+fn runtime(func: &str) -> Runtime {
+    match func {
+        // A channel is never `Made::Here`: what is sent is kept.
+        "rt_list_push" | "rt_map_set" | "rt_chan_send" => Runtime::Puts(1),
+        "rt_list_insert" | "rt_array_put" | "rt_index_set" => Runtime::Puts(2),
+        "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get" | "rt_chan_recv" => {
+            Runtime::Takes
+        }
+        "rt_seq_clone" | "rt_map_clone" | "rt_map_keys" | "rt_map_values" => Runtime::Copies,
+        "rt_array_new" | "rt_list_repeat" => Runtime::Fills,
+        // Copies deeply, or freezes in place and gives back the same object.
+        "rt_snapshot" => Runtime::Reads,
+        // The list of objects `rt_freeze_enter` gives back ends with the
+        // block, on every way out of it.
+        "rt_freeze_enter" | "rt_freeze_leave" | "rt_check_mutable" | "rt_is_mutable"
+        | "rt_check_unique" | "rt_hw_forever" | "rt_hw_send" | "rt_hw_receive" | "rt_panic"
+        | "rt_print_str" | "rt_len" | "rt_len_of" | "rt_list_new" | "rt_array_blank"
+        | "rt_list_clear" | "rt_map_new" | "rt_map_has" | "rt_map_remove" | "rt_map_len"
+        | "rt_map_clear" | "rt_seq_slice" | "rt_seq_reverse" | "rt_seq_contains"
+        | "rt_seq_index_of" | "rt_sort_int" | "rt_sort_float" | "rt_sort_str" | "rt_sort_obj"
+        | "rt_chan_new" | "rt_chan_close" | "rt_concat" => Runtime::Reads,
+        _ if func.starts_with("rt_str_") || func.starts_with("rt_bytes_") => {
+            // A raw address says nothing about the object it came from.
+            if func.ends_with("_addr") || func.ends_with("_ptr") {
+                Runtime::Keeps
+            } else {
+                Runtime::Reads
+            }
+        }
+        _ => Runtime::Keeps,
+    }
+}
+
+/// Runtime functions that may call a type's own `cmp`, `hash` or `eq`.
+fn calls_reserved(func: &str) -> bool {
+    matches!(
+        func,
+        "rt_map_set"
+            | "rt_map_get"
+            | "rt_map_has"
+            | "rt_map_remove"
+            | "rt_map_clone"
+            | "rt_seq_contains"
+            | "rt_seq_index_of"
+            | "rt_sort_obj"
+    )
+}
+
+/// What a value is, where storing into it is concerned.
+#[derive(Clone, Copy, PartialEq)]
+enum Made {
+    /// Not made here: a parameter, something loaded, a call's result.
+    Elsewhere,
+    /// Made in this function, and can be changed.
+    Here,
+    /// A lambda made in this function: filled once.
+    Lambda,
+}
+
+#[derive(Default)]
+struct Graph {
+    bits: Vec<u8>,
+    out: Vec<Vec<(u32, Via)>>,
+    /// Per parameter: (argument, the call's result). If the parameter is
+    /// returned, what happens to the result happens to the argument.
+    returns: Vec<Vec<(u32, u32)>>,
+    todo: Vec<u32>,
+}
+
+impl Graph {
+    fn grow(&mut self, n: usize) -> usize {
+        let base = self.bits.len();
+        self.bits.resize(base + n, 0);
+        self.out.resize_with(base + n, Vec::new);
+        self.returns.resize_with(base + n, Vec::new);
+        base
+    }
+
+    fn add(&mut self, n: usize, b: u8) {
+        let b = Fate::close(self.bits[n] | b);
+        if b != self.bits[n] {
+            self.bits[n] = b;
+            self.todo.push(n as u32);
+        }
+    }
+
+    fn edge(&mut self, from: usize, to: usize, via: Via) {
+        self.out[from].push((to as u32, via));
+        self.add(to, via.carry(self.bits[from]));
+    }
+
+    fn call(&mut self, param: usize, arg: usize, dst: Option<usize>) {
+        self.edge(param, arg, Via::Argument);
+        if let Some(d) = dst {
+            self.returns[param].push((arg as u32, d as u32));
+        }
+    }
+
+    fn pass_result(&mut self, param: usize, arg: usize, dst: usize) {
+        if self.bits[param] & RET != 0 {
+            self.edge(dst, arg, Via::PutIn);
+        } else if self.bits[param] & RET_IN != 0 {
+            self.edge(dst, arg, Via::ReadFrom);
+        }
+    }
+
+    fn settle(&mut self) {
+        // Which returned bits of a parameter its calls have been told about.
+        let mut told = vec![0u8; self.bits.len()];
+        while let Some(n) = self.todo.pop() {
+            let n = n as usize;
+            let b = self.bits[n];
+            for i in 0..self.out[n].len() {
+                let (to, via) = self.out[n][i];
+                self.add(to as usize, via.carry(b));
+            }
+            let ret = b & (RET | RET_IN);
+            if ret != told[n] {
+                told[n] = ret;
+                for i in 0..self.returns[n].len() {
+                    let (arg, dst) = self.returns[n][i];
+                    self.pass_result(n, arg as usize, dst as usize);
+                }
+            }
+        }
+    }
+}
+
+pub struct Keeps {
+    funcs: HashMap<String, usize>,
+    /// First node of each function; node = base + value number.
+    base: Vec<usize>,
+    params: Vec<Vec<Value>>,
+    bits: Vec<u8>,
+    /// Per function: some caller may store what it returns.
+    result_stored: Vec<bool>,
+}
+
+impl Keeps {
+    pub fn of(m: &Module) -> Keeps {
+        let funcs: HashMap<String, usize> = m
+            .funcs
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.name.clone(), i))
+            .collect();
+        let mut g = Graph::default();
+        let base: Vec<usize> = m.funcs.iter().map(|f| g.grow(f.types.len())).collect();
+        let param = |f: usize, i: usize| -> Option<usize> {
+            m.funcs[f].params.get(i).map(|v| base[f] + v.0 as usize)
+        };
+
+        // One node per parameter of each dispatch slot, standing for that
+        // parameter of every method in the slot: all implementations count.
+        let arity = |s: usize| m.iface_slots[s].params.len() + 1;
+        let slots: Vec<usize> = (0..m.iface_slots.len()).map(|s| g.grow(arity(s))).collect();
+        let mut behind: Vec<Vec<usize>> = vec![Vec::new(); slots.len()];
+        // And one for the parameters of every method the runtime may call.
+        let reserved = g.grow(1);
+        for t in &m.types {
+            for (s, f) in t.vtable.iter().enumerate() {
+                let Some(f) = f else { continue };
+                match funcs.get(f) {
+                    Some(&f) => {
+                        behind[s].push(f);
+                        for i in 0..arity(s) {
+                            if let Some(p) = param(f, i) {
+                                g.edge(p, slots[s] + i, Via::Same);
+                            }
+                        }
+                    }
+                    None => (0..arity(s)).for_each(|i| g.add(slots[s] + i, ALL)),
+                }
+            }
+            for f in [&t.cmp, &t.hash, &t.eq].into_iter().flatten() {
+                match funcs.get(f) {
+                    Some(&f) => (0..2)
+                        .filter_map(|i| param(f, i))
+                        .for_each(|p| g.edge(p, reserved, Via::Same)),
+                    None => g.add(reserved, ALL),
+                }
+            }
+        }
+
+        // (callee, caller, the result's node)
+        let mut results: Vec<(usize, usize, usize)> = Vec::new();
+        for (fi, f) in m.funcs.iter().enumerate() {
+            let b = base[fi];
+            let at = |v: Value| b + v.0 as usize;
+            let made = made_here(m, f);
+            let is_ref = |v: &Value| matches!(f.ty_of(*v), IrTy::Ref | IrTy::Val(_));
+            let put = |g: &mut Graph, obj: Value, v: Value| {
+                if !is_ref(&v) {
+                    return;
+                }
+                match made[obj.0 as usize] {
+                    Made::Elsewhere => g.add(at(v), KEPT),
+                    Made::Here => {
+                        g.add(at(v), STORED);
+                        g.edge(at(obj), at(v), Via::PutIn);
+                    }
+                    Made::Lambda => g.edge(at(obj), at(v), Via::PutIn),
+                }
+            };
+            for bl in &f.blocks {
+                for inst in &bl.insts {
+                    match inst {
+                        Inst::Alloc { dst, tid } => {
+                            // The destructor is given the object at its end.
+                            if let Some(d) = &m.types[*tid as usize].destructor {
+                                match funcs.get(d).and_then(|&d| param(d, 0)) {
+                                    Some(p) => g.edge(p, at(*dst), Via::Argument),
+                                    None => g.add(at(*dst), ALL),
+                                }
+                            }
+                        }
+                        Inst::StoreField { obj, val, .. } => put(&mut g, *obj, *val),
+                        Inst::LoadField { dst, obj, .. } | Inst::EnumPayload { dst, obj, .. } => {
+                            if is_ref(dst) {
+                                g.edge(at(*dst), at(*obj), Via::ReadFrom);
+                            }
+                        }
+                        Inst::EnumClone { dst, src, .. } => {
+                            g.edge(at(*dst), at(*src), Via::ReadFrom)
+                        }
+                        // An enum's payload never changes, so it holds as a
+                        // lambda does.
+                        Inst::EnumPack { dst, args, .. } => {
+                            for a in args.iter().filter(|a| is_ref(a)) {
+                                g.edge(at(*dst), at(*a), Via::PutIn);
+                            }
+                        }
+                        Inst::Spawn { args, .. } => {
+                            args.iter().for_each(|a| g.add(at(*a), KEPT));
+                        }
+                        Inst::CallIface {
+                            dst, slot, args, ..
+                        } => {
+                            let s = *slot as usize;
+                            let dst = dst.filter(|d| is_ref(d)).map(at);
+                            for (i, a) in args.iter().enumerate().filter(|(_, a)| is_ref(a)) {
+                                g.call(slots[s] + i, at(*a), dst);
+                            }
+                            if let Some(d) = dst {
+                                results.extend(behind[s].iter().map(|&c| (c, fi, d)));
+                            }
+                        }
+                        Inst::Call { dst, func, args } => {
+                            let dst = dst.filter(|d| is_ref(d)).map(at);
+                            if let Some(&c) = funcs.get(func) {
+                                for (i, a) in args.iter().enumerate().filter(|(_, a)| is_ref(a)) {
+                                    match param(c, i) {
+                                        Some(p) => g.call(p, at(*a), dst),
+                                        None => g.add(at(*a), KEPT),
+                                    }
+                                }
+                                if let Some(d) = dst {
+                                    results.push((c, fi, d));
+                                }
+                                continue;
+                            }
+                            let refs: Vec<Value> =
+                                args.iter().copied().filter(|a| is_ref(a)).collect();
+                            if calls_reserved(func) {
+                                for a in &refs {
+                                    g.edge(reserved, at(*a), Via::Argument);
+                                }
+                            }
+                            let give = |g: &mut Graph, via: Via| {
+                                if let Some(d) = dst {
+                                    refs.iter().for_each(|a| g.edge(d, at(*a), via));
+                                }
+                            };
+                            match runtime(func) {
+                                Runtime::Reads => give(&mut g, Via::PutIn),
+                                Runtime::Takes | Runtime::Copies => give(&mut g, Via::ReadFrom),
+                                Runtime::Fills => {
+                                    refs.iter().for_each(|a| g.add(at(*a), STORED));
+                                    give(&mut g, Via::PutIn);
+                                }
+                                Runtime::Puts(n) => {
+                                    args[n..].iter().for_each(|a| put(&mut g, args[0], *a))
+                                }
+                                Runtime::Keeps => {
+                                    refs.iter().for_each(|a| g.add(at(*a), KEPT));
+                                    give(&mut g, Via::PutIn);
+                                }
+                            }
+                        }
+                        // Nothing here makes a new reference to an object.
+                        Inst::IConst { .. }
+                        | Inst::FConst { .. }
+                        | Inst::BConst { .. }
+                        | Inst::SConst { .. }
+                        | Inst::KConst { .. }
+                        | Inst::Arith { .. }
+                        | Inst::ICmp { .. }
+                        | Inst::Not { .. }
+                        | Inst::BitCount { .. }
+                        | Inst::Simd { .. }
+                        | Inst::ParseInto { .. }
+                        | Inst::EnumTag { .. }
+                        | Inst::EnumTake { .. }
+                        | Inst::RcInc { .. }
+                        | Inst::RcDec { .. }
+                        | Inst::Site { .. } => {}
+                    }
+                }
+                let mut jump = |to, args: &[Value]| {
+                    for (p, a) in f.block(to).params.iter().zip(args) {
+                        if is_ref(a) {
+                            g.edge(at(*p), at(*a), Via::Same);
+                        }
+                    }
+                };
+                match &bl.term {
+                    Term::Jump { to, args } => jump(*to, args),
+                    Term::Brif {
+                        then,
+                        then_args,
+                        els,
+                        els_args,
+                        ..
+                    } => {
+                        jump(*then, then_args);
+                        jump(*els, els_args);
+                    }
+                    Term::Ret { val: Some(v) } if is_ref(v) => g.add(at(*v), RET),
+                    Term::Ret { .. } => {}
+                }
+            }
+        }
+        g.settle();
+
+        let mut result_stored = vec![false; m.funcs.len()];
+        loop {
+            let mut grew = false;
+            for &(callee, caller, d) in &results {
+                let b = g.bits[d];
+                if !result_stored[callee]
+                    && (b & (STORED | STORED_IN) != 0
+                        || (b & (RET | RET_IN) != 0 && result_stored[caller]))
+                {
+                    result_stored[callee] = true;
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        Keeps {
+            funcs,
+            base,
+            params: m.funcs.iter().map(|f| f.params.clone()).collect(),
+            bits: g.bits,
+            result_stored,
+        }
+    }
+
+    /// What `func` may do with its parameter `i` (a method's receiver is 0).
+    /// A function that is not in the program may do anything.
+    #[cfg_attr(not(test), allow(dead_code))] // first used by S1 (`stack`)
+    pub fn param(&self, func: &str, i: usize) -> Fate {
+        match self.funcs.get(func) {
+            Some(&f) if i < self.params[f].len() => self.at(f, self.params[f][i]),
+            _ => Fate(ALL),
+        }
+    }
+
+    /// What may happen to a value of function number `func` of the module:
+    /// by the function itself and by everything it passes the value to.
+    pub fn at(&self, func: usize, v: Value) -> Fate {
+        Fate(self.bits[self.base[func] + v.0 as usize])
+    }
+
+    /// Whether an object made by function number `func` may end up in
+    /// another object anywhere, its callers included.
+    pub fn stored_anywhere(&self, func: usize, v: Value) -> bool {
+        let f = self.at(func, v);
+        f.stored() || (f.returned() && self.result_stored[func])
+    }
+}
+
+/// The synthesised type of a lambda (src/middle/lower/lambda.rs): its fields
+/// are what it captured, written once where it is made.
+pub fn is_lambda(t: &TypeDef) -> bool {
+    t.name.starts_with("__lam$")
+}
+
+/// Which values of `f` are objects this function makes.
+fn made_here(m: &Module, f: &Func) -> Vec<Made> {
+    let mut made = vec![Made::Elsewhere; f.types.len()];
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        match inst {
+            Inst::Alloc { dst, tid } => {
+                made[dst.0 as usize] = if is_lambda(&m.types[*tid as usize]) {
+                    Made::Lambda
+                } else {
+                    Made::Here
+                }
+            }
+            Inst::Call {
+                dst: Some(d), func, ..
+            } if matches!(
+                func.as_str(),
+                "rt_list_new"
+                    | "rt_list_repeat"
+                    | "rt_array_new"
+                    | "rt_array_blank"
+                    | "rt_map_new"
+                    | "rt_map_clone"
+                    | "rt_seq_clone"
+            ) =>
+            {
+                made[d.0 as usize] = Made::Here
+            }
+            _ => {}
+        }
+    }
+    made
+}

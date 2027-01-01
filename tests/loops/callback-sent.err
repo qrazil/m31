@@ -1,0 +1,5 @@
+tests/loops/callback-sent.m31:10:17: Worker can lead back to itself, so it cannot be built on the heap
+  Worker.jobs            -> Chan<Job> -> Job = lambda  (callback-sent.m31:11)
+  lambda captures worker -> Worker                     (callback-sent.m31:11)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

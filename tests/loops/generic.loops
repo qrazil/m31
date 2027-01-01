@@ -1,0 +1,13 @@
+Node<int> (1 type)
+  loop:
+    Node<int>.kids -> List<Node<int>> -> Node<int>  (generic.m31:3)
+  built on the heap:
+    Node<int>  generic.m31:10
+
+Node<str> (1 type)
+  loop:
+    Node<str>.kids -> List<Node<str>> -> Node<str>  (generic.m31:3)
+  built on the heap:
+    Node<str>  generic.m31:11
+
+2 loop groups: 2 types, built in 2 places

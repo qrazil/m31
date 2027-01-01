@@ -4,6 +4,7 @@
 //! is generated from the tables below):
 //!     m31c -emit-c  <source> [--out <out.c>]
 //!     m31c -emit-ir <source> [--out <out.ir>]
+//!     m31c -loops <source> [--links]
 //!     m31c -fmt [--check] [--recursive] <file|dir>...
 //!     m31c -lint <file|dir>... [--allow NAME...] [--strict] [--summary] [--fix]
 //!     m31c -doc <file|dir>...
@@ -25,7 +26,7 @@ mod tools;
 
 use back::emit_c;
 use front::{ast, diag, lexer, parser};
-use middle::{lower, mono};
+use middle::{lower, mono, type_loops};
 use resolve::{modules, stdlib};
 use tools::cli::{Command, Kind, Need, Operand, Opt, Spec};
 use tools::{cli, doc, fmt, heapwatch, init, lint};
@@ -70,6 +71,24 @@ static EMIT_IR: Spec = Spec {
     version: None,
     completions: false,
     epilog: "",
+};
+
+static LOOPS: Spec = Spec {
+    prog: "m31c -loops",
+    summary:
+        "list the types that can lead back to themselves, and where they are built on the heap",
+    opts: &[Opt {
+        long: "links",
+        short: None,
+        kind: Kind::Flag,
+        placeholder: "",
+        help: "also print every link between the types of a group",
+    }],
+    operands: &SOURCE_OPERAND,
+    commands: &[],
+    version: None,
+    completions: false,
+    epilog: "A later release refuses these programs. See docs/reference.md, 7.5.",
 };
 
 static FMT_OPERANDS: [Operand; 2] = [
@@ -126,6 +145,11 @@ static ROOT: Spec = Spec {
             word: "emit-ir",
             short: None,
             spec: &EMIT_IR,
+        },
+        Command {
+            word: "loops",
+            short: None,
+            spec: &LOOPS,
         },
         Command {
             word: "fmt",
@@ -216,6 +240,7 @@ fn real_main() -> ExitCode {
                 let code = match word.as_str() {
                     "emit-c" => emit_main("c", &parsed.operands[0], parsed.value("out")),
                     "emit-ir" => emit_main("ir", &parsed.operands[0], parsed.value("out")),
+                    "loops" => loops_main(&parsed.operands[0], parsed.flag("links")),
                     "fmt" => fmt_main(parsed),
                     "lint" => lint::run(parsed),
                     "doc" => doc::run(parsed),
@@ -258,6 +283,43 @@ fn emit_main(mode: &str, path: &str, output: Option<&str>) -> ExitCode {
         None => print!("{out}"),
     }
     ExitCode::SUCCESS
+}
+
+/// `-loops <source> [--links]`: the types that can lead back to themselves
+/// and are built on the heap (src/middle/type_loops.rs). Exit 0 whenever the
+/// program compiles: this lists, and refuses nothing.
+fn loops_main(path: &str, links: bool) -> ExitCode {
+    if let Err(e) = std::fs::read_to_string(path) {
+        eprintln!("cannot read {path}: {e}");
+        return ExitCode::FAILURE;
+    }
+    let report = modules::load(path).and_then(|loaded| {
+        let files = site_files(path, &loaded.paths);
+        let mut graph = type_loops::Graph::default();
+        lower_stage(loaded.program, Some(&mut graph))
+            .map_err(|d| locate(d, &loaded.paths, path))?;
+        Ok(graph.report(&|at| shown_place(&files, at), links))
+    });
+    match report {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(modules::Located { path: p, diag }) => {
+            let text = modules::read_source(&p);
+            eprintln!("{}", diag.render_with_source(&p, &text));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `ui/form.m31:12`, with the file named as `site_files` names it.
+fn shown_place(
+    files: &std::collections::HashMap<String, String>,
+    (module, span): &type_loops::Place,
+) -> String {
+    let file = files.get(module).unwrap_or(module);
+    format!("{file}:{}", span.line)
 }
 
 /// `-fmt [--check] [--recursive] <file|dir>...`.
@@ -383,19 +445,25 @@ fn compile(entry: &str, mode: &str) -> Result<String, modules::Located> {
     let loaded = modules::load(entry)?;
     let paths = loaded.paths;
     let files = site_files(entry, &paths);
-    finish_in(loaded.program, mode, &files).map_err(|d| {
-        // A diagnostic raised after the merge knows which MODULE it is in,
-        // not which file -- so resolve it here. Without this every type,
-        // name and privacy error was blamed on the entry file, quoting an
-        // innocent line at the same number.
-        let path = d
-            .module
-            .as_ref()
-            .and_then(|m| paths.get(m))
-            .cloned()
-            .unwrap_or_else(|| entry.to_string());
-        modules::Located { path, diag: d }
-    })
+    finish_in(loaded.program, mode, &files).map_err(|d| locate(d, &paths, entry))
+}
+
+/// A diagnostic raised after the merge knows which MODULE it is in, not which
+/// file -- so resolve it here. Without this every type, name and privacy
+/// error was blamed on the entry file, quoting an innocent line at the same
+/// number.
+fn locate(
+    d: diag::Diag,
+    paths: &std::collections::HashMap<String, String>,
+    entry: &str,
+) -> modules::Located {
+    let path = d
+        .module
+        .as_ref()
+        .and_then(|m| paths.get(m))
+        .cloned()
+        .unwrap_or_else(|| entry.to_string());
+    modules::Located { path, diag: d }
 }
 
 /// The file each module's allocation sites are reported in, by heap watch
@@ -442,17 +510,49 @@ fn finish_in(
     mode: &str,
     files: &std::collections::HashMap<String, String>,
 ) -> Result<String, diag::Diag> {
-    // Generics are erased before lowering, which is why the IR has never
-    // needed to know about them. See src/middle/mono/.
-    lower::check_destructor_decls(&prog)?;
-    lower::check_reserved_decls(&prog)?;
-    let prog = mono::Mono::run(prog)?;
-    let mut module = lower::lower_program(&prog)?;
+    // Hidden, for tests, until the loop error is on for everybody (L1e).
+    let refuse = std::env::var_os("M31C_LOOPS").is_some_and(|v| v == "error");
+    let mut graph = type_loops::Graph::default();
+    let mut module = lower_stage(prog, refuse.then_some(&mut graph))?;
+    if let Some(d) = loop_error(&graph, files) {
+        return Err(d);
+    }
     module.name_site_files(files);
     Ok(match mode {
         "ir" => module.to_string(),
         _ => emit_c::emit(&module),
     })
+}
+
+/// From the assembled program to the IR, and the type graph when asked for.
+fn lower_stage(
+    prog: ast::Program,
+    graph: Option<&mut type_loops::Graph>,
+) -> Result<middle::ir::Module, diag::Diag> {
+    // Generics are erased before lowering, which is why the IR has never
+    // needed to know about them. See src/middle/mono/.
+    lower::check_destructor_decls(&prog)?;
+    lower::check_reserved_decls(&prog)?;
+    let prog = mono::Mono::run(prog)?;
+    lower::lower_program(&prog, graph)
+}
+
+/// The refusal of a program that builds a type on the heap that can lead
+/// back to itself: one diagnostic at the first group, with the text of every
+/// group in it.
+fn loop_error(
+    graph: &type_loops::Graph,
+    files: &std::collections::HashMap<String, String>,
+) -> Option<diag::Diag> {
+    let show = |at: &type_loops::Place| shown_place(files, at);
+    let mut groups = graph.groups().into_iter().map(|g| graph.error(&g, &show));
+    let ((module, span), mut text) = groups.next()?;
+    for (at, more) in groups {
+        text.push_str(&format!("\n{}: {more}", show(&at)));
+    }
+    let mut d = diag::Diag::new(span, text).in_module(&module);
+    d.excerpt = false;
+    Some(d)
 }
 
 /// Compile one source string as a single-module program.

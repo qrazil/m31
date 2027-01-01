@@ -878,6 +878,7 @@ impl Lowerer {
                 ));
             }
 
+            self.loop_built(tid, span);
             // An enum has no fields: what it carries is a tag and the
             // payload of whichever variant that tag names. The field loop
             // below would copy nothing and hand back a fresh object with tag

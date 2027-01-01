@@ -1,0 +1,15 @@
+import engine;
+
+type App {
+    engine.Editor editor;
+    int draws;
+}
+
+void App.redraw() {
+    draws = draws + 1;
+}
+
+App app = App(engine.Editor(Option<engine.FrontEnd>.None), 0);
+app.editor.front = Option<engine.FrontEnd>.Some(app);
+app.editor.key();
+print(app.draws);

@@ -342,7 +342,7 @@ impl Lowerer {
 
     /// The field holding the receiver of the method a lambda was written in.
     /// `$` cannot appear in a source identifier, so it collides with nothing.
-    const SELF: &'static str = "$self";
+    pub(super) const SELF: &'static str = "$self";
 
     /// `(Point a, Point b) => a.x - b.x` where a one-method interface is
     /// expected. `Ok(None)` when the expression is not a lambda.

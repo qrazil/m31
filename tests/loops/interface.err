@@ -1,0 +1,5 @@
+tests/loops/interface.m31:17:15: Editor can lead back to itself, so it cannot be built on the heap
+  Editor.front -> Option<FrontEnd> -> FrontEnd = App  (interface.m31:18)
+  App.editor   -> Editor                              (interface.m31:10)
+  fix: pass it as a parameter if it is only needed during a call
+  fix: build it in an arena if all of it is built, used and thrown away together

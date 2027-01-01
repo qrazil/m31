@@ -107,6 +107,10 @@ impl Lowerer {
             vals.push(v.val());
         }
 
+        // A variant without a payload is one static object, never built.
+        if !vals.is_empty() {
+            self.loop_built(tid, span);
+        }
         let d = self.enum_val(tid);
         self.push(Inst::EnumPack {
             dst: d,
