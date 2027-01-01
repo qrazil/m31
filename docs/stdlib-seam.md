@@ -119,6 +119,14 @@ it. Three restrictions keep that containable, and all three are checked:
     buf)` and `__getcwd(buf)` are the ones that use it (§7); the last two
     pass the buffer's whole size as the capacity, which is the range check. A `str` is never written: it is immutable, and
     `__write_str` only reads one.
+  - **Amended 2027-01-01: two prims of `encoding.json` move elements between
+    collections.** `__list_take` and `__map_take` fill an empty list or map in
+    an arena with the last elements of lists on the heap, in one step and with
+    just the room they need: a buffer that is outgrown stays in the arena, and
+    a loop of `push` pays for each element's reference twice. They move
+    references of the program's own types and make none, and trap on a
+    collection that is not empty or not in an arena. They run no system call,
+    so the compiler does not treat them as calls that may block.
 
 ---
 

@@ -1,0 +1,31 @@
+/* A clone of a structure leads to no text in another arena: the text is
+ * copied too, so the other arena ends when it is dropped. */
+
+type Res {
+    str name;
+}
+
+void Res.drop() {
+    print("drop " + name);
+}
+
+type Node {
+    str text;
+    List<Node> next;
+}
+
+Node cloned_part() {
+    Arena arena = Arena();
+    str whole = "first second third";
+    Res held = arena.make(Res("the first arena"));
+    Node top = arena.make(Node(whole.substr(0, 5), [Node(whole.substr(6, 12), [])]));
+    top.next[0].next.push(arena.make(Node(held.name, [])));
+    Node copied = clone(top);
+    top.next.pop();
+    print(top.next.size());
+    return copied;
+}
+
+Node copied = cloned_part();
+print("the first arena has ended");
+print(copied.text + " " + copied.next[0].text + " " + copied.next[0].next[0].text);

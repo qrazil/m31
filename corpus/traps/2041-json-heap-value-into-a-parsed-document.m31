@@ -1,0 +1,13 @@
+import encoding.json;
+
+/* A parsed document is one arena, and only what was made in the same arena
+ * can be added to it. */
+match (json.parse("{\"name\": \"Ada\"}")) {
+    case Ok(json.Value document): {
+        document.members().set("age", json.Value.Int(36));
+        print("not reached");
+    }
+    case Err(json.Error failure): {
+        print(failure.to_str());
+    }
+}

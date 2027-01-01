@@ -1,5 +1,7 @@
 import encoding.json;
 
+Arena arena = Arena();
+
 // Objects built by hand: each is written in the order its own keys were set,
 // whatever the one before it looked like. Records of one shape, of shapes
 // that alternate, of the same keys put in in other orders, keys that need
@@ -18,53 +20,53 @@ void both(json.Value v) {
     }
 }
 
-json.Value record(int n, bool reversed) {
-    OrderedMap<str, json.Value> fields = {};
+json.Value record(Arena arena, int n, bool reversed) {
+    OrderedMap<str, json.Value> fields = arena.make({});
     if (reversed) {
-        fields.set("z", json.Value.Int(n));
-        fields.set("tab\tkey", json.Value.Str("t\"" + str(n)));
+        fields.set("z", arena.make(json.Value.Int(n)));
+        fields.set("tab\tkey", arena.make(json.Value.Str("t\"" + str(n))));
         fields.set("a", json.Value.Null);
     } else {
-        fields.set("a", json.Value.Bool(n % 2 == 0));
-        fields.set("tab\tkey", json.Value.Str("line\n" + str(n)));
-        fields.set("z", json.Value.Float(0.5));
+        fields.set("a", arena.make(json.Value.Bool(n % 2 == 0)));
+        fields.set("tab\tkey", arena.make(json.Value.Str("line\n" + str(n))));
+        fields.set("z", arena.make(json.Value.Float(0.5)));
     }
-    return json.Value.Object(fields);
+    return arena.make(json.Value.Object(fields));
 }
 
-List<json.Value> same = [];
+List<json.Value> same = arena.make([]);
 for (int n in 0 .. 4) {
-    same.push(record(n, false));
+    same.push(record(arena, n, false));
 }
-both(json.Value.Array(same));
-List<json.Value> orders = [];
+both(arena.make(json.Value.Array(same)));
+List<json.Value> orders = arena.make([]);
 for (int n in 0 .. 6) {
-    orders.push(record(n, n % 2 == 1));
+    orders.push(record(arena, n, n % 2 == 1));
 }
-both(json.Value.Array(orders));
+both(arena.make(json.Value.Array(orders)));
 // A shape, another, and the first again.
-List<json.Value> shapes = [];
+List<json.Value> shapes = arena.make([]);
 for (int n in 0 .. 6) {
-    OrderedMap<str, json.Value> fields = {};
+    OrderedMap<str, json.Value> fields = arena.make({});
     if (n % 3 == 2) {
-        fields.set("other", json.Value.Int(n));
+        fields.set("other", arena.make(json.Value.Int(n)));
     } else {
-        fields.set("b", json.Value.Int(n));
-        fields.set("c", json.Value.Array([record(n, false)]));
+        fields.set("b", arena.make(json.Value.Int(n)));
+        fields.set("c", arena.make(json.Value.Array([record(arena, n, false)])));
     }
-    shapes.push(json.Value.Object(fields));
+    shapes.push(arena.make(json.Value.Object(fields)));
 }
-both(json.Value.Array(shapes));
+both(arena.make(json.Value.Array(shapes)));
 // More keys than a small table holds, so the table grows while it is filled.
-List<json.Value> wide = [];
+List<json.Value> wide = arena.make([]);
 for (int n in 0 .. 3) {
-    OrderedMap<str, json.Value> fields = {};
+    OrderedMap<str, json.Value> fields = arena.make({});
     for (int k in 0 .. 40) {
-        fields.set("k" + str((k * 17) % 40), json.Value.Int(k + n));
+        fields.set("k" + str((k * 17) % 40), arena.make(json.Value.Int(k + n)));
     }
-    wide.push(json.Value.Object(fields));
+    wide.push(arena.make(json.Value.Object(fields)));
 }
-both(json.Value.Array(wide));
+both(arena.make(json.Value.Array(wide)));
 // Every C0 control, in a key and in a value, next to the characters around them.
 str controls = "";
 for (int code in 0 .. 32) {
@@ -77,7 +79,7 @@ for (int code in 0 .. 32) {
         }
     }
 }
-OrderedMap<str, json.Value> escaped = {};
-escaped.set(controls + " \"\\/é😀", json.Value.Str("x" + controls + "\"\\" + "\u{7f}"));
-both(json.Value.Object(escaped));
-both(json.Value.Array([json.Value.Object(escaped), json.Value.Object(escaped)]));
+OrderedMap<str, json.Value> escaped = arena.make({});
+escaped.set(controls + " \"\\/é😀", arena.make(json.Value.Str("x" + controls + "\"\\" + "\u{7f}")));
+both(arena.make(json.Value.Object(escaped)));
+both(arena.make(json.Value.Array([json.Value.Object(escaped), json.Value.Object(escaped)])));

@@ -24,6 +24,7 @@ a member of an array is null
 copy changed: {"name":"Cy","langs":["m31",{"deep":[1,2,3]}]}
 original: {"name":"Bo","langs":["m31",{"deep":[1,2]}]}
 scalar copy: 2.5 null
+clone: {"name":"Bo","langs":["m31",{"deep":[1,2]}]}
 sent: {"list":["x",{"y":"z"}]}
 kept: {"list":["x",{"y":"z"}]}
 deep copy: true

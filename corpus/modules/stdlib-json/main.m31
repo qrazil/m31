@@ -164,19 +164,20 @@ match (json.parse(opens + "[]" + closes)) {
 round("[ " + opens + "1" + closes + "]");
 // stringify refuses what JSON cannot spell.
 float zero = 0.0;
-written(json.Value.Float(zero / zero));
-written(json.Value.Float(1.0 / zero));
-written(json.Value.Array([json.Value.Float(-1.0 / zero)]));
+Arena arena = Arena();
+written(arena.make(json.Value.Float(zero / zero)));
+written(arena.make(json.Value.Float(1.0 / zero)));
+written(arena.make(json.Value.Array([json.Value.Float(-1.0 / zero)])));
 // Non-ASCII is written through as it is, in a key too: a `str` is valid
 // UTF-8, so there is nothing to check or escape.
-written(json.Value.Str("ok é 😀"));
-written(json.Value.Object({"é": json.Value.Null}));
-written(json.Value.Float(3.0));
-written(json.Value.Float(-0.0));
-written(json.Value.Float(1.0e300));
+written(arena.make(json.Value.Str("ok é 😀")));
+written(arena.make(json.Value.Object({"é": json.Value.Null})));
+written(arena.make(json.Value.Float(3.0)));
+written(arena.make(json.Value.Float(-0.0)));
+written(arena.make(json.Value.Float(1.0e300)));
 // A value that contains itself is stopped by the depth bound, not the stack.
-List<json.Value> items = [];
-json.Value loop = json.Value.Array(items);
+List<json.Value> items = arena.make([]);
+json.Value loop = arena.make(json.Value.Array(items));
 items.push(loop);
 written(loop);
 items.clear();

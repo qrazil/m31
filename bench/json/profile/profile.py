@@ -189,22 +189,27 @@ def parse_category(f):
             or f.name in ("rc_release_last", "rc_release", "rc_enqueue", "lst_drop_refs", "map_drop")
             or f.name.startswith("drop_T") or not f.lib and "rc_release_last" in f.callers[:2]):
         return "freeing the old tree"
-    if (f.lib and has(f.name, "malloc", "realloc", "calloc") or f.name in ("rt_alloc", "rt_list_new", "rt_map_new")
+    if "arena_end" in f.inlined or "arena_end" in callers:
+        return "freeing the old tree"
+    if (f.lib and has(f.name, "malloc", "realloc", "calloc") or has(f.inlined, "arena_alloc", "arena_bytes", "alloc_in")
+            or f.name in ("rt_alloc", "rt_list_new", "rt_map_new", "rt_list_new_in", "rt_insmap_new_in", "buf_new")
             or f.lib and "mem" in f.name and has(" ".join(f.callers[:1]), "map_rehash", "rt_list_push")):
         return "allocation"
     if has(f.inlined, "rc_inc", "rc_dec"):
         return "reference counting"
-    if (f.name in ("map_probe", "rt_map_set", "map_rehash", "hash_key", "rt_cmp_str")
+    if (f.name in ("map_probe", "rt_map_set", "map_rehash", "hash_key", "rt_cmp_str", "rt_map_take", "insmap_find",
+                   "insmap_put", "map_store", "map_table")
             or f.lib and "map_probe" in callers):
         return "map insert"
-    if (f.name in ("str_new", "rt_str_substr") or has(f.inlined, "fn_json____string", "has_escapes", "escaped")
+    if (f.name in ("str_new", "rt_str_substr", "rt_str_substr_in", "str_piece", "str_piece_in", "arena_hold_text",
+                   "rt_bytes_utf8") or has(f.inlined, "fn_json____string", "has_escapes", "escaped")
             or f.lib and "str_new" in callers):
         return "string build"
     if has(f.inlined, "read_number", "read_digits", "floatfmt", "can_end"):
         return "numbers"
     if "did_index" in f.inlined:
         return "structural index"
-    if f.name == "rt_list_push":
+    if f.name in ("rt_list_push", "rt_list_take"):
         return "list push"
     if f.name == "rt_stack_check":
         return "stack probe"
