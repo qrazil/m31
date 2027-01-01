@@ -3,7 +3,7 @@
  * Included by rt.c. docs/reference.md §7.6 says what an arena is for the
  * program; the layout and the counting are in rt.h, "arenas".
  *
- * Nothing in an arena moves, and nothing in it is freed on its own. When the
+ * No object in an arena moves, and nothing in it is freed on its own. When the
  * last reference from outside goes, all of it ends at once (arena_end).
  *
  * --- pointing out ---------------------------------------------------------
@@ -124,6 +124,12 @@ void rt_arena_outside(Obj *o, int n) {
 #define ARENA_WORD 0
 #endif
 
+/* Have the neighbours of `c` point at it. */
+static void chunk_links(RtChunk *c) {
+    if (c->next != NULL) c->next->prev = c;
+    if (c->prev != NULL) c->prev->next = c;
+}
+
 /* `size` bytes, a multiple of 8, and how far they are from the chunk's
  * start. What does not fit into the next chunk gets one of its own, and the
  * free part of the current one stays in use. */
@@ -142,12 +148,15 @@ static void *arena_bytes(RtArena *a, size_t size, bool buffer, size_t *dist) {
             c = chunk_new(whole);
             c->arena = a;
             c->next = a->chunks->next;
-            a->chunks->next = c;
+            c->prev = a->chunks;
+            chunk_links(c);
             p = (char *)(c + 1);
         } else {
             c = chunk_new(next);
             c->arena = a;
             c->next = a->chunks;
+            c->prev = NULL;
+            chunk_links(c);
 #if RT_HEAPWATCH
             /* Where the objects of the chunk before this one end. */
             if (a->end - a->at >= (ptrdiff_t)ARENA_WORD) *(RtArenaWord *)(void *)a->at = (RtArenaWord){ 0, 0 };
@@ -200,12 +209,33 @@ static Obj *alloc_in(RtPlace at, size_t size, const TypeInfo *ty) {
  *
  * A list, a map or a bytes in an arena has its buffer there too. A larger
  * buffer replaces it and the old one stays until the arena ends: the memory
- * report counts those bytes (RtArena.outgrown). */
+ * report counts those bytes (RtArena.outgrown). Only a buffer that is larger
+ * than any shared chunk, and so alone in its own, grows with it. */
+static size_t buf_round(size_t size) {
+    if (size > SIZE_MAX / 2) rt_trap("out of memory");
+    return (size + 7) & ~(size_t)7;
+}
+
+/* A buffer `p` of `old` bytes that is alone in its chunk, with room for `size`
+ * now. The chunk may move, and no object is in it. It was and stays larger
+ * than any that chunk_free keeps. */
+static void *arena_buf_resize(RtArena *a, void *p, size_t old, size_t size) {
+    if (size <= old) return p;
+    HW_ONLY(hw_arena_grows(a);)
+    RtChunk *c = realloc((char *)p - ARENA_WORD - CHUNK_HEAD, CHUNK_HEAD + ARENA_WORD + size);
+    if (c == NULL) rt_trap("out of memory");
+    chunk_links(c);
+    c->size += size - old;
+    a->bytes += size - old;
+    p = (char *)(c + 1) + ARENA_WORD;
+    HW_ONLY(((RtArenaWord *)p)[-1].words = (uint32_t)(size / 8) | ARENA_BUFFER;)
+    return p;
+}
+
 static void *buf_new(Obj *o, size_t size) {
     void *p;
     if ((o->flags & RC_F_ARENA) != 0) {
-        if (size > SIZE_MAX / 2) rt_trap("out of memory");
-        p = arena_bytes(rt_arena_of(o), (size + 7) & ~(size_t)7, true, NULL);
+        p = arena_bytes(rt_arena_of(o), buf_round(size), true, NULL);
     } else {
         p = rt_buf_alloc(size);
         if (p == NULL) rt_trap("out of memory");
@@ -230,6 +260,10 @@ static void buf_detach(Obj *o, size_t size) {
 static void *buf_grow(Obj *o, void *old, size_t used, size_t size) {
     void *p;
     if (__builtin_expect((o->flags & RC_F_ARENA) != 0, 0)) {
+        size_t had = buf_round(used);
+        if (had > ARENA_LARGEST - CHUNK_HEAD - ARENA_WORD) {
+            return arena_buf_resize(rt_arena_of(o), old, had, buf_round(size));
+        }
         p = buf_new(o, size);
         if (used > 0) memcpy(p, old, used);
         buf_free(o, old, used);
@@ -252,7 +286,7 @@ Obj *rt_arena_new(uint32_t group, const TypeInfo *ty) {
     RtChunk *c = chunk_new(ARENA_FIRST);
     RtArena *a = (RtArena *)(void *)(c + 1);
     c->arena = a;
-    c->next = NULL;
+    c->next = c->prev = NULL;
     *a = (RtArena){ .at = (char *)(a + 1), .end = (char *)c + ARENA_FIRST, .chunks = c,
                     .ty = ty, .bytes = ARENA_FIRST,
                     .rank = __atomic_add_fetch(&last_rank, 1, __ATOMIC_RELAXED) };

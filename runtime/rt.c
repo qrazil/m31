@@ -2075,20 +2075,20 @@ Obj *rt_flat_array_in(RtPlace at, int64_t n, const TypeInfo *elem, size_t size) 
 }
 
 /* A buffer for `cap` items, which has the items there are. With
- * RT_FLAT_MOVES it is always another one, and the old items are gone. */
+ * RT_FLAT_MOVES it is always another one, and the old items are gone. Not for
+ * a large one in an arena: every old one would stay there. */
 static void flat_resize(Flat *l, int64_t cap) {
     size_t old = flat_bytes(l, l->cap), size = flat_bytes(l, cap);
-    size_t used = l->items == NULL ? 0 : flat_bytes(l, l->len);
     char *p;
-#if RT_FLAT_MOVES
-    p = buf_new(&l->hdr, size);
-    if (used > 0) memcpy(p, flat_head(l->items), used);
-    flat_gone(l->items, 0, l->len, l->step);
-    if (l->items != NULL) buf_free(&l->hdr, flat_head(l->items), old);
-#else
-    (void)used;
-    p = buf_grow(&l->hdr, flat_head(l->items), old, size);
-#endif
+    if (RT_FLAT_MOVES && ((l->hdr.flags & RC_F_ARENA) == 0 || size <= ARENA_KEPT_FROM)) {
+        p = buf_new(&l->hdr, size);
+        if (l->len > 0) memcpy(p, flat_head(l->items), flat_bytes(l, l->len));
+        flat_gone(l->items, 0, l->len, l->step);
+        if (l->items != NULL) buf_free(&l->hdr, flat_head(l->items), old);
+    } else {
+        if (size == old) return;
+        p = buf_grow(&l->hdr, flat_head(l->items), old, size);
+    }
     *(Obj **)(void *)p = &l->hdr;
     l->items = p + RT_FLAT_HEAD;
     l->cap = cap;

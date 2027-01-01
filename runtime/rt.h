@@ -512,6 +512,7 @@ typedef struct RtArena RtArena;
 struct RtChunk {
     RtArena *arena;
     RtChunk *next;
+    RtChunk *prev;
     size_t   size;     /* of the whole chunk */
 };
 
