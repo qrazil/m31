@@ -200,7 +200,10 @@ typedef void (*AnyFn)(void);
  *
  * A program's own tables begin with an RtVt and continue with its slots, one
  * per distinct interface method name in the program, NULL where the type has
- * no such method (src/back/emit_c/types.rs). The runtime reads only `ty`. */
+ * no such method (src/back/emit_c/types.rs). The runtime reads only `ty`.
+ * Its own types have no methods, and the tables below (rt_lst_ref_vt ..) no
+ * slots: they are for an interface without methods, which every type
+ * satisfies. */
 typedef struct {
     const TypeInfo *ty;
 } RtVt;
@@ -445,6 +448,25 @@ static inline void rc_dec(Obj *o, const TypeInfo *ty) {
 #else
     if (__builtin_expect(--o->rc == 0, 0)) rc_release_last(o, ty);
 #endif
+}
+
+/* The same for an interface value, which may hold a channel: every type
+ * satisfies an interface without methods. A channel is never counted in its
+ * header, so the test for one is behind that flag and off the usual path. */
+static inline void rt_iface_retain(RtIface v) {
+    if (__builtin_expect((v.o->flags & RC_F_IMMORTAL) != 0, 0) && v.vt->ty == &rt_chan_type) {
+        rt_chan_retain(v.o);
+        return;
+    }
+    rc_inc(v.o);
+}
+
+static inline void rt_iface_release(RtIface v) {
+    if (__builtin_expect((v.o->flags & RC_F_IMMORTAL) != 0, 0) && v.vt->ty == &rt_chan_type) {
+        rt_chan_release(v.o);
+        return;
+    }
+    rc_dec(v.o, v.vt->ty);
 }
 
 /* The queue `rc_dec` releases a graph with, saved across a destructor's body
@@ -940,6 +962,7 @@ extern const TypeInfo rt_lst_val_type;
 extern const TypeInfo rt_lst_ref_type;
 /* Never an object's type: the `elem` of a collection of interface values. */
 extern const TypeInfo rt_iface_type;
+extern const RtVt rt_arr_val_vt, rt_arr_ref_vt, rt_lst_val_vt, rt_lst_ref_vt, rt_map_vt, rt_chan_vt;
 
 /* `fill` is the initial value of every element. There is no null in the
  * language, so an array cannot start with empty slots: the caller must say

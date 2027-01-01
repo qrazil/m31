@@ -1,8 +1,8 @@
 //! Instructions: one IR instruction to C, and the jumps between blocks.
 
 use super::types::{
-    boxed_tag, elem_info, emit_enum_slot_switch_on, from_slot, object, release, retain, to_slot,
-    type_info, typed, value_tag,
+    boxed_tag, elem_info, emit_enum_slot_switch_on, from_slot, method_table, object, release,
+    retain, to_slot, type_info, typed, value_tag,
 };
 use super::*;
 use crate::middle::ir::{BitCount, Rt};
@@ -444,20 +444,22 @@ pub(super) fn emit_inst(
         }
         // The method table of the source's type beside the object.
         Inst::ToIface { dst, src } => {
-            let IrTy::Ref(Rt::User(tid)) = f.ty_of(*src) else {
-                unreachable!("only a declared type has methods");
-            };
+            let from = f.ty_of(*src);
             // An interface value always has an object, whose method may be
             // the first thing asked of it (`TypeDef::null_variant`).
-            match types[tid as usize].null_variant() {
-                Some(k) => writeln!(
+            let null = match from {
+                IrTy::Ref(Rt::User(tid)) => types[tid as usize].null_variant().map(|k| (tid, k)),
+                _ => None,
+            };
+            match null {
+                Some((tid, k)) => writeln!(
                     o,
                     "    {dst}.o = {src} != NULL ? {src} : &imm_T{tid}_v{k}.hdr;"
                 )
                 .unwrap(),
                 None => writeln!(o, "    {dst}.o = {src};").unwrap(),
             }
-            writeln!(o, "    {dst}.vt = &vt_T{tid}.h;").unwrap();
+            writeln!(o, "    {dst}.vt = {};", method_table(types, from)).unwrap();
         }
         Inst::CallIface {
             dst,

@@ -372,6 +372,15 @@ impl Lowerer {
         self.box_named(name, span, why)
     }
 
+    /// `box_it` where nothing stops: lowering goes on, and what it makes is
+    /// thrown away because the type was asked for.
+    pub(super) fn ask_boxed(&self, t: Ty) {
+        if let Ty::User(i) = self.underlying(t) {
+            let name = self.ty_exprs[i as usize].name.clone();
+            self.demote.borrow_mut().insert(name);
+        }
+    }
+
     /// `box_it`, by the type's name.
     fn box_named(&mut self, name: String, span: Span, why: &str) -> Diag {
         self.demote.borrow_mut().insert(name.clone());

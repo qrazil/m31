@@ -1,0 +1,152 @@
+// Every type satisfies an interface without methods, so a list, an array, a
+// map, a channel and any enum can be put where one is wanted. None of them
+// has a method table of its own, and an enum of numbers is not even an object
+// until something asks for one. This program has no interface with a method;
+// 1604 has.
+
+interface Any { }
+
+enum Shape { Dot(int); Line(int, int); }
+enum Mode { Read; Write; }
+enum Tree { Leaf; Node(Tree, str); }
+
+type Empty { }
+type Point { int x; str name; }
+type Holder { Any it; }
+
+// Says when it goes, so that the release is seen to happen.
+type Loud { str name; }
+void Loud.drop() { print("drop " + name); }
+
+int count(List<Any> xs) { return xs.size(); }
+void one(Any a) { Any b = a; }
+
+List<Any> kinds(Chan<Any> c) {
+    List<Any> out = [];
+    List<int> li = [1, 2];
+    List<str> ls = ["a" + str(1)];
+    Array<int> ai = [3, 4];
+    Array<str> sa = ["b" + str(2)];
+    Map<str, int> m = {"k": 1};
+    Map<str, List<str>> mm = {"k": ["v" + str(3)]};
+    out.push(li);
+    out.push(ls);
+    out.push(ai);
+    out.push(sa);
+    out.push(m);
+    out.push(mm);
+    out.push(c);
+    out.push(Shape.Line(1, 2));
+    out.push(Mode.Write);
+    out.push(Tree.Leaf);
+    out.push(Tree.Node(Tree.Leaf, "t" + str(4)));
+    out.push(Option<int>.Some(5));
+    out.push(Option<str>.Some("o" + str(6)));
+    out.push(Option<str>.None);
+    out.push(Empty());
+    out.push(Point(7, "p" + str(7)));
+    li.push(9);
+    print(li.size());
+    return out;
+}
+
+void containers() {
+    Chan<Any> c = Chan<Any>(1);
+    List<Any> all = kinds(c);
+    print(count(all));
+    List<Any> copy = clone(all);
+    Map<int, Any> by = {};
+    int i = 0;
+    for (Any a in all) { by.set(i, a); by.set(i, a); one(a); i = i + 1; }
+    Array<Any> four = [all[0]; 4];
+    four[1] = all[6];
+    four[1] = all[7];
+    Holder h = Holder(all[6]);
+    h.it = all[8];
+    h.it = by;
+    all.clear();
+    print(copy.size() + by.size() + four.size());
+    Any nested = copy;
+    List<Any> deep = [nested, nested];
+    print(deep.size());
+}
+
+void parameters() {
+    one(Shape.Dot(3));
+    one(Mode.Read);
+    List<int> li = [1, 2, 3];
+    one(li);
+    Map<str, Shape> m = {"a": Shape.Dot(1)};
+    one(m);
+    one(Chan<int>(2));
+    one(Option<float>.None);
+    Shape s = Shape.Line(4, 5);
+    one(s);
+    match (s) {
+        case Dot(int x): { print(x); }
+        case Line(int a, int b): { print(a + b); }
+    }
+}
+
+void drops() {
+    List<Loud> ls = [Loud("in a list")];
+    Any a = ls;
+    Chan<Loud> c = Chan<Loud>(1);
+    send(c, Loud("in a channel"));
+    Any b = c;
+    a = Option<Loud>.Some(Loud("in an option"));
+    print("before");
+    ls.clear();
+    print("end");
+}
+
+// Frozen in place, and copied when it is shared.
+void consts() {
+    List<str> made = ["x" + str(1)];
+    const Any own = made;
+    List<str> ls = ["y" + str(2)];
+    Any a = ls;
+    const Any snap = a;
+    ls.push("z");
+    Map<str, Any> m = {"l": ls, "s": Shape.Dot(1), "c": Chan<int>(1)};
+    const Map<str, Any> fixed = m;
+    const m { print(m.size()); }
+    m.set("n", ls);
+    print(m.size() + fixed.size() + ls.size());
+}
+
+// The object crosses; a channel in it may be shared.
+void task(Chan<Any> from, Chan<Any> to, Any first) {
+    one(first);
+    int i = 0;
+    while (i < 5) { send(to, recv(from)); i = i + 1; }
+}
+
+void threads() {
+    Chan<Any> out = Chan<Any>(1);
+    Chan<Any> back = Chan<Any>(1);
+    Chan<int> shared = Chan<int>(1);
+    spawn task(out, back, Shape.Line(1, 1));
+    List<Any> got = [];
+    List<int> li = [1, 2];
+    send(out, li);
+    got.push(recv(back));
+    Map<str, str> ms = {"k": "v" + str(1)};
+    send(out, ms);
+    got.push(recv(back));
+    send(out, shared);
+    got.push(recv(back));
+    send(out, Mode.Write);
+    got.push(recv(back));
+    send(out, Option<str>.Some("s" + str(2)));
+    got.push(recv(back));
+    print(got.size());
+    send(shared, 5);
+    print(recv(shared));
+}
+
+containers();
+parameters();
+drops();
+consts();
+threads();

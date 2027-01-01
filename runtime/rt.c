@@ -1097,24 +1097,30 @@ static inline int64_t elem_slots(const TypeInfo *elem) {
     return elem == &rt_iface_type ? 2 : 1;
 }
 
-static inline void elem_inc(int64_t slot, const TypeInfo *elem) {
+static inline RtIface slot_iface(int64_t slot, int64_t vt) {
+    return (RtIface){ (Obj *)(intptr_t)slot, (const RtVt *)(intptr_t)vt };
+}
+
+/* `vt` is the slot beside it, read only for an interface value. */
+static inline void elem_inc(int64_t slot, int64_t vt, const TypeInfo *elem) {
     Obj *o = (Obj *)(intptr_t)slot;
     if (o == NULL) return;
     if (__builtin_expect(elem == &rt_chan_type, 0)) {
         rt_chan_retain(o);
+    } else if (elem == &rt_iface_type) {
+        rt_iface_retain(slot_iface(slot, vt));
     } else {
         rc_inc(o);
     }
 }
 
-/* `vt` is the slot beside it, read only for an interface value. */
 static inline void elem_dec(int64_t slot, int64_t vt, const TypeInfo *elem) {
     Obj *o = (Obj *)(intptr_t)slot;
     if (o == NULL) return;
     if (__builtin_expect(elem == &rt_chan_type, 0)) {
         rt_chan_release(o);
     } else if (elem == &rt_iface_type) {
-        rc_dec(o, ((const RtVt *)(intptr_t)vt)->ty);
+        rt_iface_release(slot_iface(slot, vt));
     } else {
         rc_dec(o, elem);
     }
@@ -1129,7 +1135,7 @@ static inline void elem_walk(int64_t slot, int64_t vt, const TypeInfo *elem, Vis
 /* `n` elements at `d`. */
 static void slots_inc(const int64_t *d, int64_t n, const TypeInfo *elem) {
     int64_t w = elem_slots(elem);
-    for (int64_t i = 0; i < n; i++) elem_inc(d[i * w], elem);
+    for (int64_t i = 0; i < n; i++) elem_inc(d[i * w], d[i * w + w - 1], elem);
 }
 
 static void slots_dec(const int64_t *d, int64_t n, const TypeInfo *elem) {
@@ -1197,6 +1203,13 @@ const TypeInfo rt_lst_ref_type = { lst_drop_refs, lst_walk_refs, NULL, NULL,
                                    &rt_lst_ref_type, 0, 5, "List", NULL, 0 };
 const TypeInfo rt_iface_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                                  &rt_iface_type, 0, 0, "interface", NULL, 0 };
+
+const RtVt rt_arr_val_vt = { &rt_arr_val_type };
+const RtVt rt_arr_ref_vt = { &rt_arr_ref_type };
+const RtVt rt_lst_val_vt = { &rt_lst_val_type };
+const RtVt rt_lst_ref_vt = { &rt_lst_ref_type };
+const RtVt rt_map_vt = { &rt_map_type };
+const RtVt rt_chan_vt = { &rt_chan_type };
 
 /* Bytes for `n` elements of `per` slots each plus a `head` header, trapping rather than wrapping.
  *
@@ -2255,7 +2268,7 @@ static inline void map_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
         int64_t old = m->slots[i].v;
         int64_t old_vt = m->slots[i].vt;
         const TypeInfo *val_ty = m->val_ty;
-        if (val_ty != NULL) elem_inc(v, val_ty);
+        if (val_ty != NULL) elem_inc(v, vt, val_ty);
         m->slots[i].v = v;
         if (vt != 0) m->slots[i].vt = (uint64_t)vt;
         HW_ONLY(if (val_ty != NULL) {
@@ -2278,8 +2291,8 @@ static inline void map_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
     m->slots[i].v = v;
     if (vt != 0) m->slots[i].vt = (uint64_t)vt;
     m->len++;
-    if (m->key_ty != NULL) elem_inc(k, m->key_ty);
-    if (m->val_ty != NULL) elem_inc(v, m->val_ty);
+    if (m->key_ty != NULL) elem_inc(k, 0, m->key_ty);
+    if (m->val_ty != NULL) elem_inc(v, vt, m->val_ty);
     HW_ONLY(if (hw_watching() && m->key_ty != NULL) hw_hold(o, k, HW_WHERE_KEY);)
     HW_ONLY(if (hw_watching() && m->val_ty != NULL) hw_hold(o, v, HW_WHERE_VALUE);)
     rc_guard_drop(o, RC_F_PROBING, guard);
@@ -2440,8 +2453,8 @@ Obj *rt_map_clone(Obj *o) {
     c->used = m->used;
     for (int64_t i = 0; i < c->cap; i++) {
         if (c->slots[i].state != SLOT_FULL) continue;
-        if (c->key_ty != NULL) elem_inc(c->slots[i].k, c->key_ty);
-        if (c->val_ty != NULL) elem_inc(c->slots[i].v, c->val_ty);
+        if (c->key_ty != NULL) elem_inc(c->slots[i].k, 0, c->key_ty);
+        if (c->val_ty != NULL) elem_inc(c->slots[i].v, c->slots[i].vt, c->val_ty);
     }
     HW_ONLY(if (hw_tracing()) hw_fresh_collection((Obj *)c);)
     return (Obj *)c;
@@ -3153,7 +3166,7 @@ Obj *rt_copy_child(void *ctx, Obj *c, const TypeInfo *ty) {
     if (c == NULL) return NULL;
     /* A channel reads as permanent: its one header flag is immortal. */
     if (rc_permanent(c) || ty == &rt_str_type) {
-        elem_inc((int64_t)(intptr_t)c, ty);
+        elem_inc((int64_t)(intptr_t)c, 0, ty);
         return c;
     }
     if (m->cap > 0) {

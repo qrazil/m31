@@ -78,8 +78,10 @@ and the program still means what it meant, it is just slower again.
      header (`docs/reference.md` §3.4), and a value has no header. Checked by
      method name and arity, which over-approximates: an enum that merely
      looks like it satisfies an interface stays boxed and is only slower,
-     never wrong. This is the same reason §3.4 already gives for a `distinct`
-     type not satisfying one.
+     never wrong. An interface without methods would box every enum this way,
+     so there the conversion itself asks, and the enum is boxed only in a
+     program that really converts it. This is the same reason §3.4 already
+     gives for a `distinct` type not satisfying one.
   3. **Crossing a thread boundary** by `spawn`. `rt_check_unique` walks an
      object graph (`docs/ir-v0.md` §5.6) and there is no object to walk.
      Boxing keeps `spawn f(opt)` behaving exactly as it did — including the
