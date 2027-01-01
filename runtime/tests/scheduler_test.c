@@ -658,7 +658,7 @@ static void test_state_table_transitions(void) {
 /* ========================================================================
  * Failure-mode submode, run by the .sh harness as a separate process
  * because it is meant to abort (SIGABRT, exit 134) -- same convention
- * runtime/tests/greenthread_test.c uses for its `overflow`/`poison` submodes.
+ * runtime/tests/greenthread_test.c uses for its `overflow` submode.
  * ====================================================================== */
 
 /* `./scheduler_test yield_outside`: rt_sched_yield from a context that is
@@ -730,7 +730,115 @@ static void test_queue_grows_in_order(void) {
     unsetenv("LANG_GLOBAL_QUEUE_CAP");
 }
 
+/* ========================================================================
+ * Two green threads woken together while carriers are idle: neither may wait
+ * for the other, which computes without a pause. One carrier used to draw
+ * both, and the second sat in its local buffer until the first was done.
+ * ====================================================================== */
+
+#define PAIR_COMPUTE_NS (100ull * 1000 * 1000)
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+typedef struct {
+    int              rounds;
+    bool             full; /* compute all 100 ms, not only until the other
+                            * thread has started */
+    _Atomic uint32_t id[2];
+    _Atomic uint32_t parking; /* parks begun, by both, over all rounds */
+    _Atomic uint32_t running; /* how many of the two started this round */
+    _Atomic uint32_t done;    /* ... and finished it */
+    _Atomic uint64_t second_ns; /* when the later one started */
+} pair_t;
+
+typedef struct { pair_t *p; int side; } pair_arg_t;
+
+static void pair_worker(void *argp) {
+    pair_arg_t *a = (pair_arg_t *)argp;
+    pair_t *p = a->p;
+    atomic_store(&p->id[a->side], rt_sched_current_green_id());
+    for (int i = 0; i < p->rounds; i++) {
+        atomic_fetch_add(&p->parking, 1);
+        rt_sched_park(RT_GT_PARKED_IO);
+        uint64_t start = now_ns();
+        if (atomic_fetch_add(&p->running, 1) == 0) {
+            while (now_ns() - start < PAIR_COMPUTE_NS &&
+                   (p->full || atomic_load(&p->running) < 2)) { }
+        } else {
+            atomic_store(&p->second_ns, start);
+        }
+        atomic_fetch_add(&p->done, 1);
+    }
+}
+
+static int cmp_u64(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* Returns the longest wait in ms between the wake and the start of the later
+ * thread, over `rounds` rounds. */
+static double woken_pair_worst_ms(int rounds, bool full) {
+    rt_scheduler_t *s = rt_sched_create(4);
+    pair_t p = { .rounds = rounds, .full = full };
+    pair_arg_t args[2] = { { &p, 0 }, { &p, 1 } };
+    for (int i = 0; i < 2; i++) rt_sched_spawn(s, pair_worker, &args[i]);
+
+    uint64_t *wait = malloc(sizeof *wait * (size_t)rounds);
+    if (wait == NULL) rt_trap("test harness: out of memory");
+    int late = 0;
+    for (int i = 0; i < rounds; i++) {
+        bool parked;
+        WAIT_UNTIL(atomic_load(&p.parking) == 2 * ((uint32_t)i + 1), 5000, &parked);
+        if (!parked) rt_trap("woken pair: the two threads did not park");
+        sleep_ms(1); /* let both finish parking and the carriers go idle */
+        atomic_store(&p.running, 0);
+        atomic_store(&p.done, 0);
+        uint64_t woken = now_ns();
+        rt_sched_unpark(s, atomic_load(&p.id[0]));
+        rt_sched_unpark(s, atomic_load(&p.id[1]));
+        bool done;
+        WAIT_UNTIL(atomic_load(&p.done) == 2, 5000, &done);
+        if (!done) rt_trap("woken pair: a woken thread never ran");
+        wait[i] = atomic_load(&p.second_ns) - woken;
+        late += wait[i] > PAIR_COMPUTE_NS / 2;
+    }
+    qsort(wait, (size_t)rounds, sizeof *wait, cmp_u64);
+    double worst = (double)wait[rounds - 1] / 1e6;
+    printf("    [woken pair] %d rounds: later thread started after p50 %.3f, "
+           "p99 %.3f, worst %.3f ms; %d waited for the computing one; "
+           "largest draw %u\n",
+           rounds, (double)wait[rounds / 2] / 1e6,
+           (double)wait[rounds * 99 / 100] / 1e6, worst, late,
+           rt_sched_max_draw_seen(s));
+    free(wait);
+    rt_sched_shutdown(s);
+    rt_sched_destroy(s);
+    return worst;
+}
+
+static void test_woken_pair(void) {
+    /* Half the computation separates "waited for it" from a slow machine;
+     * `scheduler_test woken_pair` measures the real bound. */
+    CHECK(woken_pair_worst_ms(1000, false) < (double)PAIR_COMPUTE_NS / 2e6,
+          "[woken pair] no woken thread waits behind a computing one while "
+          "carriers are idle");
+}
+
+/* `./scheduler_test woken_pair`: 1000 rounds of the whole 100 ms, about two
+ * minutes, for a quiet machine. Exit 1 if any wait was over 2 ms. */
+static int run_woken_pair_submode(void) {
+    return woken_pair_worst_ms(1000, true) <= 2.0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "woken_pair") == 0) {
+        return run_woken_pair_submode();
+    }
     if (argc > 1 && strcmp(argv[1], "yield_outside") == 0) {
         return run_yield_outside_submode();
     }
@@ -743,6 +851,7 @@ int main(int argc, char **argv) {
     test_fuel_size_changes_draw_size(8);
     test_queue_cap_and_backpressure();
     test_queue_grows_in_order();
+    test_woken_pair();
     test_invalid_env_fails_soft();
     test_num_carriers_config();
     test_state_table_transitions();

@@ -1434,7 +1434,18 @@ static void *carrier_main(void *argp) {
 
         pthread_mutex_lock(&c->local_lock);
         if (c->local_len == 0) {
-            uint32_t n = squeue_draw(c->sched, &c->sched->global, c->local, c->local_cap);
+            /* One item while a carrier is idle: nothing takes work out of
+             * this buffer while the green thread in front of it computes
+             * (the monitor does so only for a blocking call), and the push
+             * that queued the rest has woken another carrier for it. A batch
+             * only when every carrier is busy, where it saves queue locking
+             * and no carrier is free to run the rest sooner. The hint may be
+             * stale; that costs a short wait or one more draw, never a lost
+             * item. */
+            uint32_t max_n = atomic_load_explicit(&c->sched->maybe_idle,
+                                                  memory_order_relaxed)
+                                 ? 1 : c->local_cap;
+            uint32_t n = squeue_draw(c->sched, &c->sched->global, c->local, max_n);
             /* DIAGNOSTIC ONLY, not for master -- see diag_draw_calls' own
              * comment (scheduler.h). Counted here, not inside squeue_draw
              * itself, because rt_scheduler_t is still an incomplete type at
@@ -1806,8 +1817,8 @@ static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c, uint64_t since) {
      * second thread type is needed. */
     for (uint32_t i = 0; i < n; i++) {
         squeue_push(&s->global, drained[i]);
+        notify_new_work(s); /* each: an idle carrier draws only one */
     }
-    notify_new_work(s);
 
     atomic_fetch_add_explicit(&s->total_handoffs, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&s->total_handoff_items, n, memory_order_relaxed);
