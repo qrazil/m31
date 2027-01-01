@@ -1,0 +1,9 @@
+// Pushing an object that exists already would copy it silently.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+FlatList<Point> points = [];
+Point here = Point(1, 2);
+points.push(here);

@@ -1,0 +1,4 @@
+corpus/errors/1882-flat-array-set-existing.m31:9:13: an Array holds its items itself, and this is an object that exists already; write `clone(first)` to put a copy in the array
+  |
+9 | points[1] = first;
+  |             ^

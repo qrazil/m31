@@ -26,6 +26,12 @@ pub(super) fn type_info(types: &[TypeDef], t: IrTy) -> String {
         IrTy::Ref(Rt::Bytes) => "&rt_bytes_type".to_string(),
         IrTy::Ref(Rt::Array(d)) => format!("&rt_arr_{}_type", order(d)),
         IrTy::Ref(Rt::List(d)) => format!("&rt_lst_{}_type", order(d)),
+        IrTy::Ref(Rt::FlatList(d)) if types[d as usize].ordered => "&rt_flat_ord_type".to_string(),
+        IrTy::Ref(Rt::FlatList(_)) => "&rt_flat_type".to_string(),
+        IrTy::Ref(Rt::FlatArray(d)) if types[d as usize].ordered => {
+            "&rt_flat_arr_ord_type".to_string()
+        }
+        IrTy::Ref(Rt::FlatArray(_)) => "&rt_flat_arr_type".to_string(),
         IrTy::Ref(Rt::Map(d)) if types[d as usize].ordered => "&rt_map_ord_type".to_string(),
         IrTy::Ref(Rt::Map(_)) => "&rt_map_type".to_string(),
         IrTy::Ref(Rt::OrderedMap(d)) if types[d as usize].ordered => {

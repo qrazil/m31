@@ -1,0 +1,30 @@
+/* A call that ends early takes its mark away: the push after the first two
+ * is fine, and the last one is found. */
+type Point {
+    int xpos;
+    int ypos;
+}
+
+int grow(FlatList<Point> points, int count) {
+    if (count == 0) {
+        return 0;
+    }
+    points.push(Point(count, count));
+    return count;
+}
+
+int look(FlatList<Point> points, int count) {
+    Point here = points[0];
+    int got = grow(points, count);
+    if (got == 0) {
+        return here.xpos;
+    }
+    return here.ypos;
+}
+
+FlatList<Point> points = [Point(1, 2)];
+print(look(points, 0));
+points.push(Point(5, 6));
+print(look(points, 0));
+print(points.size());
+print(look(points, 1));

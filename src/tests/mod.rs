@@ -42,6 +42,7 @@ mod control_flow;
 mod deps;
 mod destructors;
 mod diagnostics;
+mod flat;
 mod generics;
 mod heapwatch;
 mod init;

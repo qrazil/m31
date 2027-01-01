@@ -1,0 +1,4 @@
+corpus/errors/1876-flat-list-item-const.m31:8:30: a `const` keeps what it names as it is now, and this is an item inside a FlatList, which can change; write `const Point here = clone(..)` of it
+  |
+8 |     const Point here = points[0];
+  |                              ^

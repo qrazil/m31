@@ -1,0 +1,6 @@
+// Anybody may keep an object of a const type.
+const type Money {
+    int cents;
+}
+
+FlatList<Money> prices = [];

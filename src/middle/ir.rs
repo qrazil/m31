@@ -46,6 +46,13 @@ pub enum Rt {
     Bytes,
     Array(u32),
     List(u32),
+    /// A list that holds its items themselves, side by side. A `Ref` to an
+    /// item is the address of its place in the list: see
+    /// src/middle/flat.rs.
+    FlatList(u32),
+    /// An array of structs, which holds them the same way. Every other array
+    /// is an `Array`.
+    FlatArray(u32),
     Map(u32),
     /// A map that keeps the order its keys were set in. The IR calls its
     /// operations by the names a Map's have, `rt_map_set`; the emitter picks
@@ -66,6 +73,8 @@ impl IrTy {
             IrTy::Ref(r) => match r {
                 Rt::Array(i)
                 | Rt::List(i)
+                | Rt::FlatList(i)
+                | Rt::FlatArray(i)
                 | Rt::Map(i)
                 | Rt::OrderedMap(i)
                 | Rt::Chan(i)
@@ -457,7 +466,14 @@ impl TypeDef {
         let mut objects = parts.filter(|t| {
             matches!(
                 t,
-                IrTy::Ref(Rt::User(_) | Rt::List(_) | Rt::Map(_) | Rt::OrderedMap(_) | Rt::Bytes)
+                IrTy::Ref(
+                    Rt::User(_)
+                        | Rt::List(_)
+                        | Rt::FlatList(_)
+                        | Rt::Map(_)
+                        | Rt::OrderedMap(_)
+                        | Rt::Bytes
+                )
             )
         });
         let first = objects.next().filter(|_| self.is_value)?;
@@ -867,6 +883,13 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_bytes_drop_front",
         "rt_bytes_extend",
         "rt_bytes_extend_str",
+        "rt_bytes_room",
+        "rt_put_word",
+        "rt_put_text",
+        "rt_map_slots",
+        "rt_has_slot",
+        "rt_key_at",
+        "rt_entry_at",
         "rt_bytes_eq",
         "rt_bytes_find",
         "rt_bytes_starts_with",
@@ -882,10 +905,23 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_str_ends_with",
         "rt_str_parse_int",
         "rt_list_push",
+        "rt_list_room",
         "rt_list_pop",
         "rt_list_insert",
         "rt_list_remove_at",
         "rt_list_clear",
+        "rt_flat_at",
+        "rt_flat_clear",
+        "rt_flat_done",
+        "rt_flat_len",
+        "rt_flat_put",
+        "rt_flat_push",
+        "rt_flat_reserve",
+        "rt_flat_reverse",
+        "rt_flat_set",
+        "rt_flat_sort",
+        "rt_flat_truncate",
+        "rt_flat_use",
         "rt_array_put",
         "rt_map_get",
         "rt_map_has",
@@ -1004,6 +1040,8 @@ pub enum StaticSlot {
 pub enum StaticObj {
     /// An `Arr` of `elem`s.
     Array { elem: IrTy, slots: Vec<StaticSlot> },
+    /// An array of structs: copies of these, each a `Struct` before it.
+    FlatArray { elem: IrTy, items: Vec<u32> },
     /// A `Lst`, whose slots live in a buffer of their own -- a static array
     /// here, never reallocated, because nothing may push to it.
     List { elem: IrTy, slots: Vec<StaticSlot> },
@@ -1169,6 +1207,10 @@ pub struct Source {
     /// of a reference type, for src/middle/stack.rs.
     pub stack: Vec<StackSite>,
     pub assigned: Vec<Assigned>,
+    /// The values that refer to an item of a flat collection, and what the program
+    /// calls them ("`p`"), for src/middle/flat.rs. A later entry for the
+    /// same value counts.
+    pub items: Vec<(Value, String, Span)>,
 }
 
 /// One object built in the frame.
@@ -1180,6 +1222,9 @@ pub struct StackSite {
     pub span: Span,
     /// How deep the block is that it ends with.
     pub depth: usize,
+    /// It is moved into this at once, "a FlatList", and so does not end
+    /// here: `push(f(x))`.
+    pub moved: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -1441,6 +1486,13 @@ impl Module {
                         "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_chan_recv",
                         Rt::Array(t) | Rt::List(t) | Rt::Chan(t),
                     ) => dst.iter().map(|d| (*d, field(t, 0))).collect(),
+                    (
+                        "rt_flat_push" | "rt_flat_put" | "rt_flat_set",
+                        Rt::FlatList(t) | Rt::FlatArray(t),
+                    ) => vec![(*last, field(t, 0))],
+                    ("rt_flat_at" | "rt_flat_pop", Rt::FlatList(t) | Rt::FlatArray(t)) => {
+                        dst.iter().map(|d| (*d, field(t, 0))).collect()
+                    }
                     ("rt_map_set", Rt::Map(t) | Rt::OrderedMap(t)) => {
                         vec![(args[1], field(t, 0)), (args[2], field(t, 1))]
                     }
@@ -1491,6 +1543,8 @@ pub fn arena_call(func: &str) -> Option<&str> {
             | "rt_bytes_fill"
             | "rt_bytes_new"
             | "rt_clone"
+            | "rt_flat_array"
+            | "rt_flat_new"
             | "rt_list_new"
             | "rt_list_repeat"
             | "rt_map_new"
@@ -1514,6 +1568,8 @@ pub fn stack_call(func: &str) -> Option<&str> {
             | "rt_bytes_fill"
             | "rt_bytes_new"
             | "rt_clone"
+            | "rt_flat_array"
+            | "rt_flat_new"
             | "rt_list_new"
             | "rt_list_repeat"
             | "rt_map_new"

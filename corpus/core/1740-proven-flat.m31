@@ -1,0 +1,41 @@
+// Accesses to structs that are held side by side, all of them proven:
+// src/tests/prove.rs looks for a check that is left.
+type Point { int x; int y; }
+
+// A type of its own: what is stored into a field counts for all its objects.
+type Corner { int at; }
+const Array<Corner> CORNERS = [Corner(0), Corner(2), Corner(1)];
+
+int across(Array<Point> points) {
+    int sum = 0;
+    for (int i in 0 .. points.size()) {
+        sum = (sum + points[i].x) & 1023;
+    }
+    return sum;
+}
+
+int along(FlatList<Point> points) {
+    int sum = 0;
+    int i = 0;
+    while (i < points.size()) {
+        points[i].y = i & 7;
+        sum = (sum + points[i].y) & 1023;
+        i = i + 1;
+    }
+    return sum;
+}
+
+int corner(List<int> held, int i) {
+    if (i >= 0 && i < CORNERS.size() && held.size() == 3) {
+        return held[CORNERS[i].at];
+    }
+    return 0 - 1;
+}
+
+Array<Point> made = [Point(3, 4); 5];
+made[4].x = 9;
+print(across(made));
+FlatList<Point> flat = [Point(1, 2), Point(3, 4), Point(5, 6)];
+print(along(flat));
+List<int> held = [7, 8, 9];
+print(corner(held, 1));

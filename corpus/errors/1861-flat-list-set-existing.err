@@ -1,0 +1,4 @@
+corpus/errors/1861-flat-list-set-existing.m31:9:13: a FlatList holds its items itself, and this is an object that exists already; write `clone(here)` to put a copy in the list
+  |
+9 | points[0] = here;
+  |             ^

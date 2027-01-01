@@ -1,0 +1,4 @@
+corpus/errors/1880-flat-array-fill-existing.m31:8:22: an Array holds its items itself, and this is an object that exists already; write `clone(origin)` to put a copy in the array
+  |
+8 | Array<Point> grid = [origin; 100];
+  |                      ^

@@ -32,7 +32,7 @@ impl Mono {
         // it is built.
         if matches!(
             e.name.as_str(),
-            "Chan" | "Array" | "List" | "Map" | "OrderedMap"
+            "Chan" | "Array" | "List" | "FlatList" | "Map" | "OrderedMap"
         ) {
             let is_map = matches!(e.name.as_str(), "Map" | "OrderedMap");
             let want = if is_map { 2 } else { 1 };

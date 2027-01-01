@@ -26,6 +26,7 @@ mod builtins;
 mod consts;
 mod decl;
 mod expr;
+mod flat;
 mod hold;
 mod lambda;
 mod loops;
@@ -368,6 +369,8 @@ pub struct Lowerer {
     place: ir::Place,
     /// What `stack(..)` built in this function so far.
     frame: stack::Frame,
+    /// The items of FlatLists and arrays this function refers to (flat.rs).
+    items: flat::Items,
     /// Set while an expression is lowered that may run never, or again in
     /// the same block: where it is written.
     lazily: Option<&'static str>,
@@ -674,6 +677,18 @@ fn ty_shown(p: &Program, t: Ty) -> String {
     }
 }
 
+/// Whether the declaration of this name is an instance of a collection or a
+/// channel.
+fn is_builtin(name: &str) -> bool {
+    matches!(
+        name.split_once('$'),
+        Some((
+            "Array" | "List" | "FlatList" | "Map" | "OrderedMap" | "Chan",
+            _
+        ))
+    )
+}
+
 /// The representation of a type that is not a declared one.
 fn builtin_ir(t: Ty) -> IrTy {
     match t {
@@ -697,19 +712,37 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
         .enumerate()
         .map(|(i, t)| (t.name.as_str(), i))
         .collect();
-    let of = |i: usize| -> IrTy {
+    let base = |mut i: usize| -> Result<usize, Ty> {
         // A distinct type is represented as its base. A chain of them ends:
         // one that led back to itself was refused before this.
-        let mut i = i;
         while let Some(base) = p.types[i].distinct_base {
             let Ty::User(x) = base else {
-                return builtin_ir(base);
+                return Err(base);
             };
             match ids.get(p.ty_exprs[x as usize].name.as_str()) {
                 Some(j) => i = *j,
                 None => break,
             }
         }
+        Ok(i)
+    };
+    // Whether an array of this type holds the objects themselves. Nobody can
+    // tell in a type whose objects never change, and one without fields is a
+    // single object.
+    let flat = |elem: Ty| {
+        let Ty::User(x) = elem else { return false };
+        let i = ids.get(p.ty_exprs[x as usize].name.as_str());
+        i.and_then(|i| base(*i).ok()).is_some_and(|i| {
+            let t = &p.types[i];
+            let other = t.is_enum || t.is_interface || t.is_const || t.name == ir::ARENA;
+            !other && !t.fields.is_empty() && !is_builtin(&t.name)
+        })
+    };
+    let of = |i: usize| -> IrTy {
+        let i = match base(i) {
+            Ok(i) => i,
+            Err(t) => return builtin_ir(t),
+        };
         let t = &p.types[i];
         let id = i as u32;
         if value_enum.contains_key(&t.name) {
@@ -719,8 +752,10 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
             return IrTy::Iface(id);
         }
         IrTy::Ref(match t.name.split_once('$').map(|(head, _)| head) {
+            Some("Array") if flat(t.fields[0].ty) => Rt::FlatArray(id),
             Some("Array") => Rt::Array(id),
             Some("List") => Rt::List(id),
+            Some("FlatList") => Rt::FlatList(id),
             Some("Map") => Rt::Map(id),
             Some("OrderedMap") => Rt::OrderedMap(id),
             Some("Chan") => Rt::Chan(id),
@@ -836,6 +871,7 @@ pub fn lower_checked(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
         // First, while every instruction still has its line.
         crate::middle::stack_calls::settle(&mut m)?;
         crate::middle::stack::check(&mut m)?;
+        crate::middle::flat::check(&mut m)?;
         if let Err(names) = crate::middle::views::settle(&mut m)? {
             boxed.extend(names);
             continue;
@@ -917,10 +953,7 @@ fn value_enums(p: &Program, forced: &BTreeSet<String>) -> HashMap<String, u32> {
     // Monomorphisation planted the type arguments as the declaration's
     // `$t0`/`$t1` fields (src/middle/mono/, `builtin_decl`).
     for t in &p.types {
-        let container = ["Array$", "List$", "Map$", "OrderedMap$", "Chan$"]
-            .iter()
-            .any(|k| t.name.starts_with(k));
-        if container {
+        if is_builtin(&t.name) {
             for f in &t.fields {
                 if let Some(j) = decl_of(f.ty) {
                     forced.insert(p.types[j].name.clone());
@@ -1138,6 +1171,7 @@ impl Lowerer {
             arenas: false,
             place: ir::Place::Heap,
             frame: stack::Frame::default(),
+            items: flat::Items::default(),
             lazily: None,
             make_want: None,
             arena_made: std::collections::HashSet::new(),
@@ -1260,12 +1294,7 @@ impl Lowerer {
                 is_enum: t.is_enum,
                 is_value: self.value_enum.contains_key(&t.name),
                 is_interface: t.is_interface,
-                is_chan: t.name.starts_with("Chan$")
-                    || t.name.starts_with("Array$")
-                    || t.name.starts_with("List$")
-                    || t.name.starts_with("Map$")
-                    || t.name.starts_with("OrderedMap$")
-                    || t.name == ir::ARENA,
+                is_chan: is_builtin(&t.name) || t.name == ir::ARENA,
                 is_distinct: t.distinct_base.is_some(),
                 is_frozen: t.is_const,
                 vtable: Vec::new(),
@@ -1291,6 +1320,10 @@ impl Lowerer {
             self.field_surface
                 .push(t.fields.iter().map(|f| f.ty).collect());
             self.field_params.push(t.fields.clone());
+        }
+
+        for t in &p.types {
+            self.check_flat_item(t)?;
         }
 
         // A FIELD may not take the name of a module its own file imports
@@ -1660,12 +1693,10 @@ impl Lowerer {
         // A `prim "c"` that may block is wrapped and warned about like any
         // other `prim`; a `nonblocking` one is neither.
         let mut prim_targets = prim_targets;
-        // These two are the runtime's own work on collections, as `rt_list_push`
-        // is (lib/encoding/json.m31): they make no system call, and run once
-        // per container of a document.
-        for own in ["rt_list_take", "rt_map_take"] {
-            prim_targets.remove(own);
-        }
+        // These are the runtime's own work on collections and text, as
+        // `rt_list_push` is (lib/encoding/json.m31, lib/__floatfmt.m31): they
+        // make no system call, and run for every value of a document.
+        prim_targets.retain(|f| !super::keeps::is_own(f));
         for (sym, n) in &natives {
             if n.nonblocking {
                 prim_targets.remove(sym);

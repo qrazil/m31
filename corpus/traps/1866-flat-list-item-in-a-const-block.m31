@@ -1,0 +1,19 @@
+// An item that is reached by another name is as frozen as its list.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+void move(Point here) {
+    here.xpos = 9;
+}
+
+void look(FlatList<Point> points, FlatList<Point> same) {
+    const points {
+        print(points[0].xpos);
+        move(same[0]);
+    }
+}
+
+FlatList<Point> points = [Point(1, 2)];
+look(points, points);

@@ -1,0 +1,94 @@
+// An Array of structs holds the structs themselves, and its length is fixed.
+type Point {
+    int x;
+    int y;
+}
+
+int Point.cmp(Point other) {
+    return x - other.x;
+}
+
+str Point.show() {
+    return x.to_str() + "," + y.to_str();
+}
+
+type Tagged {
+    str name;
+    Point point;
+    List<int> numbers;
+}
+
+interface Shown {
+    str show();
+}
+
+const Array<Point> CORNERS = [Point(0, 0), Point(3, 4), Point(5, 6)];
+const Array<Tagged> TAGS = [Tagged("one", Point(1, 1), [1, 2]); 2];
+
+void show(Array<Point> points) {
+    str line = "";
+    for (Point point in points) {
+        line = line + point.show() + " ";
+    }
+    print(line);
+}
+
+int shown(Shown value) {
+    return value.show().size();
+}
+
+Array<Point> make(int count) {
+    return [Point(count, 1); count];
+}
+
+Point pick(int seed) {
+    return Point(seed, seed * 2);
+}
+
+int frame() {
+    Array<Point> points = stack([Point(1, 2), pick(7)]);
+    Array<Point> more = stack([Point(0, 0); 8]);
+    more[3].x = 9;
+    more[4] = Point(points[1].y, 5);
+    show(more);
+    return more[3].x + points[0].y;
+}
+
+void test() {
+    Array<Point> grid = [Point(0, 0); 5];
+    grid[1].x = 7;
+    grid[2] = Point(3, 3);
+    grid[3] = pick(2);
+    grid[4] = clone(grid[1]);
+    show(grid);
+    grid.sort();
+    show(grid);
+    grid.reverse();
+    show(grid);
+    show(grid.slice(1, 3));
+    Array<Point> copy = clone(grid);
+    copy[0].x = 100;
+    show(grid);
+    show(copy);
+    print(shown(grid[0]));
+    const Array<Point> fixed = grid;
+    show(fixed);
+    show(make(3));
+    print(frame());
+    show(CORNERS);
+    Array<Point> own = clone(CORNERS);
+    own[0].x = 1;
+    show(own);
+    print(TAGS[1].name + TAGS[1].numbers[1].to_str());
+    Array<Tagged> tags = [Tagged("a" + grid.size().to_str(), Point(1, 2), [1]); 3];
+    tags[0].numbers.push(5);
+    tags[1].point.x = 8;
+    tags[2] = Tagged("z", Point(0, 0), []);
+    print(tags[0].numbers.size() + tags[1].numbers.size() * 10 + tags[1].point.x * 100 + tags[0].point.x);
+    Array<Tagged> two = tags.slice(0, 2);
+    print(two[1].name);
+    Array<Point> none = [];
+    print(none.size());
+}
+
+test();

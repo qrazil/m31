@@ -17,7 +17,6 @@
 //! one, and so be locked along with it (src/middle/locks.rs).
 
 use super::ir::{without_arena, Func, Inst, IrTy, Module, Rt, StaticObj, StaticSlot, Term, Value};
-use super::keeps;
 use super::probe::callback_targets;
 use std::collections::HashMap;
 
@@ -217,7 +216,7 @@ impl Classes {
                 _ => self.join(at(d), ELSEWHERE),
             }
         }
-        let first = reads_first(func);
+        let first = KEEPS_FIRST.contains(&func);
         for (k, a) in args.iter().enumerate() {
             if is(a) && !(k == 0 && first) {
                 self.join(at(*a), ELSEWHERE);
@@ -269,19 +268,107 @@ pub fn fresh(func: &str) -> bool {
     )
 }
 
-/// Whether a runtime function only looks at or changes its first argument,
-/// and does not keep it or put in anything but its other arguments.
-fn reads_first(func: &str) -> bool {
-    const METADATA: [&str; 9] = [
-        "rt_index_get_at",
-        "rt_index_set_at",
-        "rt_bytes_get_at",
-        "rt_bytes_set_at",
-        "rt_seq_data_addr",
-        "rt_bytes_data_addr",
-        "rt_freeze_leave",
-        "rt_check_unique",
-        "rt_arena_hold",
-    ];
-    METADATA.contains(&func) || !keeps::unknown(func) && !func.starts_with("rt_chan_")
-}
+/// The functions of the runtime that only look at or change their first
+/// argument: they do not keep it, and put nothing in but their other
+/// arguments. What an `int` one puts in, src/middle/world.rs has to know
+/// (`gives`). With any other function the object is `ELSEWHERE`, and can be
+/// anything from there on.
+pub const KEEPS_FIRST: &[&str] = &[
+    "rt_arena_hold",
+    "rt_arena_unhold",
+    "rt_array_put",
+    "rt_bytes_case",
+    "rt_bytes_clear",
+    "rt_bytes_clone",
+    "rt_bytes_data_addr",
+    "rt_bytes_drop_front",
+    "rt_bytes_ends_with",
+    "rt_bytes_eq",
+    "rt_bytes_extend",
+    "rt_bytes_extend_str",
+    "rt_bytes_find",
+    "rt_bytes_get",
+    "rt_bytes_get_at",
+    "rt_bytes_hex",
+    "rt_bytes_join",
+    "rt_bytes_len",
+    "rt_bytes_pop",
+    "rt_bytes_push",
+    "rt_bytes_repeat",
+    "rt_bytes_room",
+    "rt_bytes_set",
+    "rt_bytes_set_at",
+    "rt_bytes_split",
+    "rt_bytes_starts_with",
+    "rt_bytes_substr",
+    "rt_bytes_to_text",
+    "rt_bytes_trim",
+    "rt_bytes_truncate",
+    "rt_bytes_utf8",
+    "rt_check_mutable",
+    "rt_check_mutable_known_m",
+    "rt_check_unique",
+    "rt_clone",
+    "rt_entry_at",
+    "rt_flat_at",
+    "rt_flat_clear",
+    "rt_flat_done",
+    "rt_flat_len",
+    "rt_flat_pop",
+    "rt_flat_push",
+    "rt_flat_put",
+    "rt_flat_reserve",
+    "rt_flat_reverse",
+    "rt_flat_set",
+    "rt_flat_slice",
+    "rt_flat_sort",
+    "rt_flat_truncate",
+    "rt_flat_use",
+    "rt_freeze_enter",
+    "rt_freeze_leave",
+    "rt_has_slot",
+    "rt_hw_forever",
+    "rt_hw_receive",
+    "rt_hw_send",
+    "rt_index_get",
+    "rt_index_get_at",
+    "rt_index_set",
+    "rt_index_set_at",
+    "rt_is_mutable",
+    "rt_key_at",
+    "rt_len",
+    "rt_len_of",
+    "rt_list_clear",
+    "rt_list_insert",
+    "rt_list_pop",
+    "rt_list_push",
+    "rt_list_remove_at",
+    "rt_list_room",
+    "rt_map_clear",
+    "rt_map_clone",
+    "rt_map_get",
+    "rt_map_has",
+    "rt_map_keys",
+    "rt_map_len",
+    "rt_map_remove",
+    "rt_map_set",
+    "rt_map_slots",
+    "rt_map_values",
+    "rt_put_text",
+    "rt_put_word",
+    "rt_seq_clone",
+    "rt_seq_contains",
+    "rt_seq_data_addr",
+    "rt_seq_index_of",
+    "rt_seq_reverse",
+    "rt_seq_slice",
+    "rt_snapshot",
+    "rt_sort_float",
+    "rt_sort_int",
+    "rt_sort_obj",
+    "rt_sort_str",
+    "rt_stack_drop",
+    "rt_stack_freeze",
+    "rt_stack_room",
+    "rt_view",
+];

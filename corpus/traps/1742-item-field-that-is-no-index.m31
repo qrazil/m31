@@ -1,0 +1,13 @@
+// A field of an item is written in place, behind the list: the one store of
+// 9 counts for every `Slot` of the program.
+type Slot { int at; }
+void move(FlatList<Slot> slots, int to) {
+    slots[0].at = to;
+}
+Array<int> held = [10, 20, 30];
+FlatList<Slot> slots = [Slot(0), Slot(2)];
+print(held[slots[0].at]);
+move(slots, 1);
+print(held[slots[0].at]);
+move(slots, 9);
+print(held[slots[0].at]);

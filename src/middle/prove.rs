@@ -211,9 +211,8 @@ enum Len {
 fn index_of(func: &str) -> Option<(usize, Len)> {
     debug_assert!(known_call(func).is_none(), "{func} is proven already");
     Some(match func {
-        "rt_index_get" | "rt_index_set" | "rt_bytes_get" | "rt_bytes_set" | "rt_str_byte_at" => {
-            (1, Len::Own)
-        }
+        "rt_index_get" | "rt_index_set" | "rt_bytes_get" | "rt_bytes_set" | "rt_str_byte_at"
+        | "rt_flat_at" => (1, Len::Own),
         "rt_index_get_at" | "rt_bytes_get_at" | "rt_str_byte_at_ptr" => (2, Len::At(1)),
         "rt_index_set_at" | "rt_bytes_set_at" => (3, Len::At(2)),
         _ => return None,

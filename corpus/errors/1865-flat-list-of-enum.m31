@@ -1,0 +1,7 @@
+// The variants of an enum differ in size.
+enum Tree {
+    Leaf(int);
+    Empty;
+}
+
+FlatList<Tree> trees = [];

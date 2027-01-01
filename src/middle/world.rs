@@ -17,7 +17,7 @@
 //! `cmp`, the start of a thread -- is taken to be given anything.
 
 use crate::middle::classes::{fresh, Classes};
-use crate::middle::facts::{Facts, Flow, Known, Range};
+use crate::middle::facts::{one_length, Facts, Flow, Known, Range};
 use crate::middle::ir::{
     without_arena, Inst, IrTy, Module, Rt, StaticObj, StaticSlot, Term, Value,
 };
@@ -311,7 +311,7 @@ fn word(w: i64) -> Known {
 
 /// Whether there is something to know of a value of this type.
 fn tracked(t: IrTy) -> bool {
-    matches!(t, IrTy::I64 | IrTy::Ref(Rt::Array(_) | Rt::Str))
+    t == IrTy::I64 || one_length(t)
 }
 
 /// Whether this is a collection of `int`.

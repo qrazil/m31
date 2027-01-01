@@ -1,0 +1,10 @@
+// A push may move the items away from under the reference.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+FlatList<Point> points = [Point(1, 2)];
+Point here = points[0];
+points.push(Point(3, 4));
+print(here.xpos);

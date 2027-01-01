@@ -30,7 +30,7 @@ fn every_object_written_in_the_brackets_is_in_the_frame() {
     assert!(
         !main.replace(" on stack", "").contains("alloc type") || !main.contains("rt_list_new(")
     );
-    for made in ["rt_array_new_on(", "rt_list_new_on("] {
+    for made in ["rt_flat_array_on(", "rt_list_new_on("] {
         assert!(main.contains(made), "{made}\n{main}");
     }
     assert!(!main.contains("rc_inc"), "{main}");

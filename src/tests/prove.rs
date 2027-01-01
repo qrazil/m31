@@ -75,3 +75,108 @@ fn a_store_is_tested_for_a_lock_only_while_there_can_be_one() {
     assert!(!func("before").contains("rt_check_mutable"), "{out}");
     assert!(func("within").contains("call rt_check_mutable("), "{out}");
 }
+
+/// Structs held side by side are like other elements: the address of an item
+/// needs no check where the index is in range.
+#[test]
+fn an_item_of_a_flat_collection_is_proven_in_range() {
+    let out = ir(include_str!("../../corpus/core/1740-proven-flat.m31"));
+    assert!(out.contains("rt_flat_at_known_i("), "{out}");
+    let left = checked(&out);
+    assert!(left.is_empty(), "{left:#?}");
+}
+
+/// What the analysis takes for granted about the runtime. Everything it does
+/// not name may change every length and every field, and may put anything in
+/// what it is given. So a new function needs nothing here to be safe; before
+/// one goes on a list, look at what it does to the object, to its parts and
+/// in the program's own `cmp`, `hash`, `eq` and destructors.
+#[test]
+fn the_runtime_functions_the_analysis_trusts() {
+    // These change no length and no field (src/middle/hoist.rs).
+    let mut quiet = crate::middle::hoist::SAFE_CALLS.to_vec();
+    quiet.sort_unstable();
+    assert_eq!(
+        quiet,
+        [
+            "rt_arena_hold",
+            "rt_arena_unhold",
+            "rt_bytes_data_addr",
+            "rt_bytes_get",
+            "rt_bytes_get_at",
+            "rt_bytes_len",
+            "rt_bytes_set",
+            "rt_bytes_set_at",
+            "rt_check_mutable",
+            "rt_check_mutable_known_m",
+            "rt_flat_at",
+            "rt_flat_len",
+            "rt_index_get",
+            "rt_index_get_at",
+            "rt_index_set",
+            "rt_index_set_at",
+            "rt_is_mutable",
+            "rt_len",
+            "rt_len_of",
+            "rt_seq_data_addr",
+            "rt_str_byte_at",
+            "rt_str_byte_at_ptr",
+            "rt_str_data_addr",
+            "rt_str_word_at",
+        ]
+    );
+    // These change their first argument and do not keep it. All that put an
+    // `int` into it are the ones src/middle/world.rs, `gives`, looks for.
+    let changes: Vec<&str> = (crate::middle::classes::KEEPS_FIRST.iter().copied())
+        .filter(|f| crate::middle::keeps::changes_first(f) && !f.starts_with("rt_bytes_"))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            "rt_array_put",
+            "rt_flat_clear",
+            "rt_flat_pop",
+            "rt_flat_push",
+            "rt_flat_put",
+            "rt_flat_reserve",
+            "rt_flat_reverse",
+            "rt_flat_set",
+            "rt_flat_sort",
+            "rt_flat_truncate",
+            "rt_index_set",
+            "rt_list_clear",
+            "rt_list_insert",
+            "rt_list_pop",
+            "rt_list_push",
+            "rt_list_remove_at",
+            "rt_list_room",
+            "rt_map_clear",
+            "rt_map_remove",
+            "rt_map_set",
+            "rt_put_text",
+            "rt_put_word",
+            "rt_seq_reverse",
+            "rt_sort_float",
+            "rt_sort_int",
+            "rt_sort_obj",
+            "rt_sort_str",
+        ]
+    );
+}
+
+/// `reverse` keeps the length, and nobody told the analysis: a function it
+/// does not know takes everything back that was known before.
+#[test]
+fn an_unknown_function_changes_everything() {
+    let program = |between: &str| {
+        ir(&format!(
+            "int pick(List<int> xs, int i) {{\n\
+                 if (i >= 0 && i < xs.size()) {{ {between} return xs[i]; }}\n\
+                 return 0;\n\
+             }}\n\
+             List<int> xs = [1, 2]; print(pick(xs, xs.size()));"
+        ))
+    };
+    assert!(program("").contains("rt_index_get_known_i("));
+    assert!(!program("xs.reverse();").contains("rt_index_get_known_i("));
+}

@@ -63,6 +63,10 @@ impl Lowerer {
             return self.bytes_literal(e);
         }
 
+        if let Some(item) = self.flat_elem(want) {
+            return self.flat_literal(e, want, item);
+        }
+
         let Some(elem) = self.seq_elem(want) else {
             return Err(Diag::new(
                 span,
@@ -295,7 +299,7 @@ impl Lowerer {
         // base, spelled as the base type the way `int(price)` is. A
         // collection is otherwise never constructed by name, so one argument
         // of a distinct type over exactly this collection is unambiguous.
-        if ["Array$", "List$", "Map$", "OrderedMap$"]
+        if ["Array$", "List$", "FlatList$", "Map$", "OrderedMap$"]
             .iter()
             .any(|p| tname.starts_with(p))
             && !self.building_literal
@@ -344,6 +348,20 @@ impl Lowerer {
         // literal, and having both spellings would be two ways to say one
         // thing. `lower_literal` builds them now; this path is only reached
         // when someone writes the old form.
+        if self.flat_elem(ty).is_some() {
+            return Err(Diag::new(
+                span,
+                format!(
+                    "write {} as a literal: `[a, b]`{} or `[]`",
+                    a_or_an(&self.tyname(ty)),
+                    if self.is_flat_array(ty) {
+                        ", `[x; n]`,"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
+        }
         if (tname.starts_with("Array$") || tname.starts_with("List$")) && !self.building_literal {
             return Err(Diag::new(
                 span,

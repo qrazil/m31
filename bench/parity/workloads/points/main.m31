@@ -1,0 +1,33 @@
+/* points: a million points side by side in a FlatList. Built once, then every
+ * point is changed and read in each of 200 rounds. */
+type Point {
+    int xpos;
+    int ypos;
+}
+
+void move(FlatList<Point> points, int step) {
+    for (int place in 0 .. points.size()) {
+        Point point = points[place];
+        point.xpos = point.xpos + step;
+        point.ypos = point.ypos ^ point.xpos;
+    }
+}
+
+int total(FlatList<Point> points) {
+    int sum = 0;
+    for (Point point in points) {
+        sum = sum + point.xpos - point.ypos;
+    }
+    return sum;
+}
+
+FlatList<Point> points = [];
+for (int index in 0 .. 1000000) {
+    points.push(Point(index, index * 3));
+}
+int sum = 0;
+for (int round in 0 .. 200) {
+    move(points, round);
+    sum = sum + total(points);
+}
+print(sum);

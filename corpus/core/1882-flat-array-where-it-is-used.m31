@@ -1,0 +1,108 @@
+/* An Array of structs in the places an array can stand, and its items where
+ * an object can. What has no one size keeps its slots. */
+interface Shape {
+    int area();
+}
+
+type Square {
+    int side;
+}
+
+int Square.area() {
+    return side * side;
+}
+
+bool Square.eq(Square other) {
+    return side == other.side;
+}
+
+enum Found {
+    Nothing;
+    At(int, str);
+}
+
+const type Mark {
+    int number;
+}
+
+type Board {
+    str name;
+    Array<Square> squares = [Square(2); 3];
+}
+
+distinct Array<Square> Row;
+
+T last<T>(Array<T> items) {
+    return clone(items[items.size() - 1]);
+}
+
+Array<T> turned_round<T>(Array<T> items) {
+    Array<T> out = clone(items);
+    out.reverse();
+    return out;
+}
+
+int measure(Shape shape) {
+    return shape.area();
+}
+
+int total(const Array<Square> squares) {
+    int sum = 0;
+    for (Square square in squares) {
+        sum = sum + measure(square);
+    }
+    return sum;
+}
+
+void worker(Chan<Array<Square>> incoming, Chan<int> answer) {
+    Array<Square> got = recv(incoming);
+    got[0].side = 50;
+    send(answer, got.size() + got[0].side);
+}
+
+int frozen() {
+    const Array<Square> fixed = [Square(3), Square(4)];
+    return total(fixed) + fixed[1].side;
+}
+
+int block() {
+    Array<Square> squares = [Square(3), Square(4)];
+    int sum = 0;
+    const squares {
+        sum = total(squares);
+    }
+    squares[0].side = 1;
+    return sum * 100 + total(squares);
+}
+
+Board board = Board("b");
+Board other = Board("c");
+board.squares[0].side = 5;
+print(total(board.squares) * 100 + total(other.squares));
+Square end = last(board.squares);
+print(end.side);
+Array<Square> turned = turned_round(board.squares);
+print(turned[2].side);
+print(board.squares[1] == other.squares[1]);
+Row row = [Square(1), Square(2)];
+print(row[1].side + row.size() + row.slice(1, 2).size());
+print(frozen());
+print(block());
+Chan<Array<Square>> outgoing = Chan<Array<Square>>(1);
+Chan<int> answer = Chan<int>(1);
+spawn worker(outgoing, answer);
+send(outgoing, [Square(1); 4]);
+print(recv(answer));
+// These keep slots, and may share.
+Array<Found> founds = [Found.Nothing; 2];
+founds[1] = Found.At(3, "x");
+Mark mark = Mark(7);
+Array<Mark> marks = [mark; 2];
+marks[1] = mark;
+print(marks[0].number);
+List<int> numbers = [1];
+Array<List<int>> lists = [numbers; 2];
+lists[0].push(2);
+print(lists[1].size());
+Array<str> names = ["a"; 2];
+print(names[1]);

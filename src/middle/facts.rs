@@ -137,7 +137,16 @@ impl Known {
     }
 }
 
-/// Which instructions can change how long a `List` or `bytes` is.
+/// Whether an object of this type has one length for as long as it lives. An
+/// array of structs gets its items one by one, but before the program has it.
+pub fn one_length(t: IrTy) -> bool {
+    matches!(t, IrTy::Ref(Rt::Array(_) | Rt::FlatArray(_) | Rt::Str))
+}
+
+/// Which instructions can change how long a `List`, a `FlatList` or `bytes`
+/// is, or what a field holds: every one, and every call, that is not known
+/// to change neither. A new function of the runtime counts as one that
+/// changes everything until src/middle/hoist.rs, `SAFE_CALLS`, names it.
 pub struct Lengths<'m> {
     m: &'m Module,
     transparent: HashSet<String>,
@@ -456,7 +465,7 @@ impl Flow {
 
     /// The definitions, and each value in terms of others.
     fn name(&mut self, f: &Func, lengths: &Lengths) {
-        let fixed = |v: Value| matches!(f.ty_of(v), IrTy::Ref(Rt::Array(_) | Rt::Str));
+        let fixed = |v: Value| one_length(f.ty_of(v));
         let changes = lengths.last_changes(f, self, false);
         let stores = lengths.last_changes(f, self, true);
         // Nothing changes what a view leads to.
@@ -482,10 +491,14 @@ impl Flow {
             let mut store = stores[b.id.0 as usize];
             for (k, i) in b.insts.iter().enumerate() {
                 if let Inst::Call { dst, func, args } = i {
-                    let len = matches!(func.as_str(), "rt_len_of" | "rt_bytes_len");
+                    let len = matches!(func.as_str(), "rt_len_of" | "rt_bytes_len" | "rt_flat_len");
                     let access = matches!(
                         func.as_str(),
-                        "rt_index_get" | "rt_index_set" | "rt_bytes_get" | "rt_bytes_set"
+                        "rt_index_get"
+                            | "rt_index_set"
+                            | "rt_bytes_get"
+                            | "rt_bytes_set"
+                            | "rt_flat_at"
                     );
                     if (len || access) && !fixed(args[0]) {
                         let obj = self.root[args[0].0 as usize];
@@ -645,11 +658,14 @@ impl Flow {
         let Inst::Call { dst, func, args } = i else {
             return;
         };
-        if let (Some(d), "rt_array_new" | "rt_list_repeat" | "rt_bytes_fill", [n, ..]) =
-            (dst, plain_call(func), without_arena(func, args).1)
+        if let (
+            Some(d),
+            "rt_array_new" | "rt_list_repeat" | "rt_bytes_fill" | "rt_flat_array",
+            [n, ..],
+        ) = (dst, plain_call(func), without_arena(func, args).1)
         {
             let len = match f.ty_of(*d) {
-                IrTy::Ref(Rt::Array(_)) => Some(self.len_of(*d)),
+                t if one_length(t) => Some(self.len_of(*d)),
                 _ => self.since.get(&(*d, from)).copied(),
             };
             if let Some(len) = len {
@@ -660,9 +676,9 @@ impl Flow {
             return;
         }
         let (index, len) = match func.as_str() {
-            "rt_index_get" | "rt_index_set" => {
+            "rt_index_get" | "rt_index_set" | "rt_flat_at" => {
                 let len = match f.ty_of(args[0]) {
-                    IrTy::Ref(Rt::Array(_)) => Some((self.len_of(args[0]), 0)),
+                    t if one_length(t) => Some((self.len_of(args[0]), 0)),
                     _ => self.len_before(from),
                 };
                 (args[1], len)
@@ -1044,7 +1060,7 @@ impl<'a> Facts<'a> {
     pub fn below_len(&self, i: Value, obj: Value, p: Point) -> bool {
         let i = self.flow.sum[i.0 as usize];
         let len = match self.f.ty_of(obj) {
-            IrTy::Ref(Rt::Array(_) | Rt::Str) => Some((self.flow.len_of(obj), 0)),
+            t if one_length(t) => Some((self.flow.len_of(obj), 0)),
             _ => self.flow.len_before((p.0, p.1 + 1)),
         };
         len.is_some_and(|len| self.related(i, len, -1, p))
@@ -1171,6 +1187,10 @@ impl<'a> Facts<'a> {
                     let n = slots.len() as i64;
                     long(Range::new(n, n))
                 }
+                StaticObj::FlatArray { items, .. } => {
+                    let n = items.len() as i64;
+                    long(Range::new(n, n))
+                }
                 _ => Known::ANY,
             },
             Inst::LoadField { tid, idx, .. } => self.world.field(*tid, *idx),
@@ -1189,15 +1209,15 @@ impl<'a> Facts<'a> {
         }
         let (func, args) = without_arena(func, args);
         match func {
-            "rt_len" | "rt_len_of" => match self.f.ty_of(args[0]) {
-                IrTy::Ref(Rt::Array(_) | Rt::Str) => int(self.len(args[0], p)),
+            "rt_len" | "rt_len_of" | "rt_flat_len" => match self.f.ty_of(args[0]) {
+                t if one_length(t) => int(self.len(args[0], p)),
                 _ => int(Range::LEN),
             },
-            "rt_bytes_len" | "rt_map_len" => int(Range::LEN),
+            "rt_bytes_len" | "rt_map_len" | "rt_map_slots" => int(Range::LEN),
             "rt_str_byte_at" | "rt_str_byte_at_ptr" | "rt_bytes_get" | "rt_bytes_get_at" => {
                 int(Range::new(0, 255))
             }
-            "rt_array_new" | "rt_array_blank" => long(self.range(args[0], p)),
+            "rt_array_new" | "rt_array_blank" | "rt_flat_array" => long(self.range(args[0], p)),
             "rt_view" | "rt_snapshot" | "rt_clone" | "rt_seq_clone"
                 if self.f.ty_of(d) == self.f.ty_of(args[0]) =>
             {

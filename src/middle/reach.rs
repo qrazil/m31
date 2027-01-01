@@ -180,6 +180,8 @@ impl Types {
             IrTy::Ref(
                 Rt::Array(i)
                 | Rt::List(i)
+                | Rt::FlatList(i)
+                | Rt::FlatArray(i)
                 | Rt::Map(i)
                 | Rt::OrderedMap(i)
                 | Rt::Arena(i)
@@ -260,6 +262,8 @@ impl Types {
             IrTy::Ref(
                 Rt::Array(i)
                 | Rt::List(i)
+                | Rt::FlatList(i)
+                | Rt::FlatArray(i)
                 | Rt::Map(i)
                 | Rt::OrderedMap(i)
                 | Rt::Arena(i)

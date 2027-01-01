@@ -2,6 +2,7 @@
 
 pub mod classes;
 pub mod facts;
+pub mod flat;
 pub mod hoist;
 pub mod invert;
 pub mod ir;

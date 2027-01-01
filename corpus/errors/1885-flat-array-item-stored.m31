@@ -1,0 +1,10 @@
+// A list would keep the item.
+type Point {
+    int x;
+    int y;
+}
+
+Array<Point> points = [Point(1, 2), Point(3, 4)];
+List<Point> kept = [];
+kept.push(points[0]);
+print(kept.size());

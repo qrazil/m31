@@ -72,7 +72,9 @@ pub fn settle(m: &mut Module) -> Result<(), Diag> {
         if let Err(not) = maker.callee(&mut inst) {
             let source = &maker.m.sources[fi];
             let name = wanted(&inst).expect("asked for");
-            return Err(Diag::new(source.insts[b][i], not.say(name, source))
+            let site = (source.stack.iter()).find(|s| super::stack::builds(&inst, s.val));
+            let moved = site.and_then(|s| s.moved);
+            return Err(Diag::new(source.insts[b][i], not.say(name, source, moved))
                 .in_module(&source.module.clone()));
         }
         maker.m.funcs[fi].blocks[b].insts[i] = inst;
@@ -90,7 +92,7 @@ fn wanted(i: &Inst) -> Option<&str> {
 }
 
 impl Not {
-    fn say(&self, asked: &str, from: &Source) -> String {
+    fn say(&self, asked: &str, from: &Source, moved: Option<&str>) -> String {
         let of = if self.module == from.module || self.module.is_empty() {
             String::new()
         } else {
@@ -102,10 +104,16 @@ impl Not {
         } else {
             format!("`{asked}` gives back what `{who}` returns, and ")
         };
+        let (why, line) = (&self.why, self.line);
+        if let Some(into) = moved {
+            return format!(
+                "{through}what `{who}` returns cannot be built in {into}: {why} (line \
+                 {line}{of}); put a copy in it with `clone(..)`"
+            );
+        }
         format!(
-            "{through}`{who}` cannot build its result on the stack of the caller: {} (line {}{of}); \
-             leave out `stack`, or build a copy with `stack(clone(..))`",
-            self.why, self.line
+            "{through}`{who}` cannot build its result on the stack of the caller: {why} (line \
+             {line}{of}); leave out `stack`, or build a copy with `stack(clone(..))`"
         )
     }
 }

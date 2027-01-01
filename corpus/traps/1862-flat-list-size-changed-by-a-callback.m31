@@ -1,0 +1,19 @@
+// Nor does the function know what its callback will do.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+interface Visit {
+    void call(Point here);
+}
+
+void each(FlatList<Point> points, Visit visit) {
+    for (Point here in points) {
+        visit.call(here);
+    }
+}
+
+FlatList<Point> points = [Point(1, 2), Point(3, 4)];
+each(points, (Point here) => print(here.xpos));
+each(points, (Point here) => points.clear());

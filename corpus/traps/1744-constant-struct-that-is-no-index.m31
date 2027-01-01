@@ -1,0 +1,12 @@
+// The items of a constant array are data of the program. Nothing else makes
+// a `Slot` with a 5 in it.
+type Slot { int at; }
+const Array<Slot> SLOTS = [Slot(0), Slot(5)];
+int pick(List<int> held, int i) {
+    return held[SLOTS[i & 1].at];
+}
+Slot own = Slot(1);
+List<int> held = [10, 20];
+print(held[own.at]);
+print(pick(held, 0));
+print(pick(held, 1));

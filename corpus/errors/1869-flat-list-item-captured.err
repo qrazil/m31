@@ -1,0 +1,4 @@
+corpus/errors/1869-flat-list-item-captured.m31:13:15: `here` (line 12) is an item inside a FlatList and is captured by this lambda; the list may move or drop it, so keep a copy: `clone(..)`
+   |
+13 | Count count = () => here.xpos;
+   |               ^

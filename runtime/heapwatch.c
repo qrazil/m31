@@ -185,14 +185,14 @@ static const RtHwLoc         *hw_locs;
 static uint32_t               hw_nlocs;
 /* The slots of the runtime's own types, made at run time: one per (line,
  * kind), the kind being the column a runtime type's record names in its
- * `loc` (rt.c: str 1, Array 2 and 3, List 4 and 5, bytes 6, Map 7, OrderedMap 8). 0 until
- * made; HW_NO_SLOT once the slots ran out. */
-#define HW_KINDS 9
+ * `loc` (rt.c: str 1, Array 2 and 3, List 4 and 5, bytes 6, Map 7, OrderedMap 8,
+ * FlatList 9). 0 until made; HW_NO_SLOT once the slots ran out. */
+#define HW_KINDS 10
 #define HW_NO_SLOT UINT32_MAX
 static uint32_t *hw_loc_slots;
 static const char *const hw_kind_names[HW_KINDS] = {
     "?", "str", "Array", "Array", "List", "List", "bytes", "Map",
-    "OrderedMap",
+    "OrderedMap", "FlatList",
 };
 
 /* What is on: the ledger (hw_on), and epoch close with it (hw_epochs_on) --
@@ -2537,6 +2537,10 @@ static int64_t hw_buffer_bytes(const Obj *o, const TypeInfo *ty) {
     if (ty == &rt_lst_val_type || ty == &rt_lst_ref_type) {
         const Lst *l = (const Lst *)o;
         return l->cap * elem_slots(l->elem) * (int64_t)sizeof(int64_t);
+    }
+    if (ty->canon == &rt_flat_type) {
+        const Flat *l = (const Flat *)o;
+        return l->cap == 0 || l->fixed ? 0 : l->cap * (int64_t)l->step + (int64_t)RT_FLAT_HEAD;
     }
     if (ty == &rt_bytes_type) return ((const Bytes *)o)->cap;
     if (ty == &rt_map_type || ty == &rt_insmap_type) {

@@ -411,7 +411,8 @@ impl Lowerer {
                     let i = self.index_of_bytes(idx)?;
                     return Ok(self.rt_value("rt_bytes_get", vec![o.val(), i], Ty::Int));
                 }
-                let Some(elem) = self.seq_elem(o.ty) else {
+                let flat = self.flat_elem(o.ty);
+                let Some(elem) = self.seq_elem(o.ty).or(flat) else {
                     return Err(Diag::new(
                         *span,
                         format!("{} cannot be indexed", self.tyname(o.ty)),
@@ -420,6 +421,9 @@ impl Lowerer {
                 let i = self.lower_expr(idx)?;
                 if self.underlying(i.ty) != Ty::Int {
                     return Err(Diag::new(idx.span(), self.mismatch(Ty::Int, i.ty)));
+                }
+                if flat.is_some() {
+                    return Ok(self.item_at(obj, &o, i.val(), elem, *span));
                 }
                 let d = self.new_val(self.irty(elem));
                 self.push(Inst::Call {

@@ -1,0 +1,4 @@
+corpus/errors/1867-flat-list-item-stored-in-list.m31:9:5: `points[..]` is an item inside a FlatList and is put in a collection here; the list may move or drop it, so keep a copy: `clone(..)`
+  |
+9 | kept.push(points[0]);
+  |     ^

@@ -150,7 +150,11 @@ What a function is given is known too, because the program is complete:
 `src/middle/world.rs` collects what every call, return and store passes on,
 `src/middle/classes.rs` says which names can be one object, and
 `src/middle/locks.rs` which objects can be locked while a function runs.
-Nothing is ever assumed: a check stays wherever the proof is missing. With
+Nothing is ever assumed: a check stays wherever the proof is missing. A
+function of the runtime counts as one that changes every length and every
+field, and as one that may put anything into what it is given, until it is
+named in `SAFE_CALLS` (`src/middle/hoist.rs`) or in `KEEPS_FIRST`
+(`src/middle/classes.rs`). With
 `M31C_KEEP_CHECKS=assert` in the environment of `m31c`, the program makes the
 removed checks too, and one that fires ends it with `internal error: a
 removed check was needed`. That is a bug of the compiler, and the build to
@@ -216,6 +220,22 @@ functions have a fourth name, `rt_list_new_room`. A method called through an
 interface gets one more dispatch slot. The end is written with `r`; where the
 function may have had nothing to build, as for an `Option`, it is
 `rt_stack_drop(r)`, which looks whether anything is there.
+
+`i = rt_flat_at(list, n)` is the address of item `n` inside a `FlatList`. No
+`rc_inc` or `rc_dec` names such a value; where the list could go away the list
+itself is retained (src/middle/lower/flat.rs). A new item is built `on stack`,
+or in a room, and `rt_flat_push(list, v)` or `rt_flat_set(list, n, v)` moves
+what it holds into the list, so it has no end of its own. Before the loop passes
+src/middle/flat.rs checks that no such value is kept, and puts
+`m = rt_flat_use(i, "who")` and `rt_flat_done(i, m)` around each instruction
+that may change the size of a list of that type while `i` is in use.
+
+An `Array` of structs (`Rt::FlatArray`) is the same with a fixed size:
+`a = rt_flat_array(n)` has room for `n` items, and `rt_flat_put(a, v)` moves one
+after the other into it, `n` in all. Nothing changes its size, so there are no
+marks. The items follow the array's own fields in one block of memory, or in the
+frame (`rt_flat_array_on`), and `rt_flat_at` adds a constant to the address of
+the array instead of reading where the items are.
 
 ## 4. Two forms of the IR
 

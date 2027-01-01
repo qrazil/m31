@@ -1,0 +1,7 @@
+# F2 (flat Array<T>), nbody, by hand and not with bench.sh: gcc -O2
+# -ffp-contract=off, user seconds, one after the other under the heavy lock on
+# a warm laptop. before = 373a66a. All three print the same.
+before  0.600  0.590  0.604
+after   0.473  0.479  0.458
+C       0.408  0.425
+# medians: before 0.600, after 0.473; ratio to C 1.44 -> 1.14

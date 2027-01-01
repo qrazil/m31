@@ -15,6 +15,7 @@
 
 use super::classes::Classes;
 use super::ir::{without_arena, Func, Inst, IrTy, Module, Value};
+use super::keeps::calls_reserved;
 use super::probe::callback_targets;
 use super::reach::{Set, Types};
 use std::collections::HashMap;
@@ -73,8 +74,8 @@ impl Locks {
                             l.parts[fi].push((until_leave(f, b.id.0, k), held));
                         }
                         // The runtime marks the collection while it calls
-                        // the program's own `cmp` or `eq`.
-                        "rt_sort_obj" | "rt_seq_contains" | "rt_seq_index_of" => {
+                        // the program's own `cmp`, `eq` or `hash`.
+                        func if calls_reserved(func) => {
                             l.brief_class[class] = true;
                             all.join(&l.types.held(f.ty_of(obj)));
                         }
