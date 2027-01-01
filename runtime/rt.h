@@ -98,9 +98,9 @@
 #define RC_SPARE_ITEM   0x4000u /* an item of a FlatList: always with RC_F_STACK (struct Flat) */
 
 /* A piece of another object: it has no data of its own, points into the
- * object's, and holds a reference to it (struct StrPiece). A str is the only
- * type with pieces so far. Next to the flags every mutation path tests, so
- * that it can join them (RC_F_LOCKED) when a type that can change gets them. */
+ * object's, and holds a reference to it: of a str (struct StrPiece), a bytes
+ * or a List (RtPieces). It is never cleared, and nothing may be changed
+ * through a piece, so it is one of RC_F_LOCKED. */
 #define RC_F_PIECE 0x08u
 
 /* A frozen object: bound to a `const`, so nothing may change it again
@@ -131,9 +131,9 @@
 #define RC_F_PROBING 0x80u
 #define RC_F_BUSY    (RC_F_SORTING | RC_F_PROBING)
 
-/* The bits every mutation path tests: frozen, held by a `const` block, or
- * being sorted or probed. rt_check_mutable traps on any of them. */
-#define RC_F_LOCKED (RC_F_FROZEN | RC_F_HELD | RC_F_BUSY)
+/* The bits every mutation path tests: frozen, held by a `const` block, being
+ * sorted or probed, or a piece. rt_check_mutable traps on any of them. */
+#define RC_F_LOCKED (RC_F_FROZEN | RC_F_HELD | RC_F_BUSY | RC_F_PIECE)
 
 /* Heap watch (docs/heap-watch-design.md) is compiled in only when the
  * program AND the runtime are built with -DRT_HEAPWATCH -- `./build.sh
@@ -1285,6 +1285,36 @@ static inline double rt_i2f(int64_t n) {
  */
 #define RT_TAG_LIST 1
 
+/* --- pieces of a List and of bytes ---------------------------------------
+ *
+ * `xs.slice(a, b)`, `b.substr(a, b)`, `b.trim()` and the parts of
+ * `b.split(..)` copy nothing (docs/reference.md §3.9b). Each is an object of
+ * the same type with RC_F_PIECE set, a `len` of its own and no buffer: it
+ * holds a reference to the object it was cut from, and how far into that
+ * one's buffer it begins. Not the address: the source may grow, and then its
+ * buffer moves. So reading a piece takes one load more, which
+ * src/middle/hoist.rs moves out of a loop with the other two.
+ *
+ * `owner` is never itself a piece: a piece of a piece refers to the first
+ * source. An empty piece refers to nothing (rt.c, no_items), so it neither
+ * keeps its source nor stops it from shrinking.
+ *
+ * The source counts its pieces, and the highest `end` that any of them
+ * reached since there last was none. It may remove nothing below that (rt.c,
+ * pieces_allow): `end` can say more than the pieces that are left need, never
+ * less. A source that is static data has no count and needs none, because it
+ * never changes. */
+typedef struct {
+    union {
+        int64_t count;  /* of a source: its pieces */
+        Obj    *owner;  /* of a piece */
+    };
+    union {
+        int64_t end;    /* of a source: in elements */
+        int64_t off;    /* of a piece: in slots or bytes */
+    };
+} RtPieces;
+
 typedef struct {
     Obj             hdr;
     const TypeInfo *elem;
@@ -1297,7 +1327,8 @@ typedef struct {
     const TypeInfo *elem;
     int64_t  len;
     int64_t  cap;
-    int64_t *data;    /* separate buffer, so it can grow */
+    int64_t *data;    /* separate buffer, so it can grow; a piece has none */
+    RtPieces pieces;
 } Lst;
 
 /* An Array's and a List's two TypeInfos each -- elements that are values,
@@ -1334,6 +1365,10 @@ Obj *rt_map_new_in(RtPlace at, int64_t key, const TypeInfo *key_ty, const TypeIn
 Obj *rt_insmap_new_in(RtPlace at, int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
 Obj *rt_bytes_new_in(RtPlace at, int64_t cap);
 Obj *rt_bytes_fill_in(RtPlace at, int64_t n, int64_t v);
+Obj *rt_list_slice_in(RtPlace at, Obj *o, int64_t from, int64_t to);
+Obj *rt_bytes_substr_in(RtPlace at, Obj *o, int64_t from, int64_t to);
+Obj *rt_bytes_trim_in(RtPlace at, Obj *o);
+Obj *rt_bytes_split_in(RtPlace at, Obj *o, Obj *sep);
 Obj *rt_str_substr_in(RtPlace at, Obj *o, int64_t from, int64_t to);
 Obj *rt_str_trim_in(RtPlace at, Obj *o);
 Obj *rt_str_split_in(RtPlace at, Obj *o, Obj *sep);
@@ -1382,14 +1417,28 @@ __attribute__((cold)) _Noreturn void rt_trap(const char *msg);
  * in the IR, where the object's SSA identity makes the invariance exact
  * rather than inferred -- see its file comment for the measurement (~13%, on
  * top of inlining this accessor in the first place). */
+RT_ACCESSOR int64_t *rt_arr_slots(Obj *o) {
+    return ((Arr *)o)->data;
+}
+
+/* The elements of a List, or of a piece of one. What changes a list has asked
+ * rt_check_mutable before, so it is no piece and uses `data` itself. */
+RT_ACCESSOR int64_t *rt_lst_slots(Obj *o) {
+    const Lst *l = (const Lst *)o;
+    if (__builtin_expect((o->flags & RC_F_PIECE) != 0, 0)) {
+        return ((const Lst *)l->pieces.owner)->data + l->pieces.off;
+    }
+    return l->data;
+}
+
 #define RT_SEQ_ACCESSORS(kind, Seq)                                              \
     RT_ACCESSOR int64_t rt_##kind##_len(Obj *o) { return ((Seq *)o)->len; }      \
     RT_ACCESSOR int64_t rt_##kind##_data_addr(Obj *o) {                          \
-        return (int64_t)(intptr_t)((Seq *)o)->data;                              \
+        return (int64_t)(intptr_t)rt_##kind##_slots(o);                          \
     }                                                                            \
     RT_ACCESSOR int64_t rt_##kind##_get(Obj *o, int64_t i) {                     \
         if (i < 0 || i >= ((Seq *)o)->len) rt_trap("index out of range");        \
-        int64_t *restrict data = ((Seq *)o)->data;                               \
+        int64_t *restrict data = rt_##kind##_slots(o);                           \
         return data[i];                                                          \
     }                                                                            \
     RT_ACCESSOR void rt_##kind##_set(Obj *o, int64_t i, int64_t v) {             \
@@ -1400,7 +1449,7 @@ __attribute__((cold)) _Noreturn void rt_trap(const char *msg);
     }                                                                            \
     RT_ACCESSOR RtIface rt_##kind##_get2(Obj *o, int64_t i) {                    \
         if (i < 0 || i >= ((Seq *)o)->len) rt_trap("index out of range");        \
-        return rt_pair_get(((Seq *)o)->data + 2 * i);                            \
+        return rt_pair_get(rt_##kind##_slots(o) + 2 * i);                        \
     }                                                                            \
     RT_ACCESSOR void rt_##kind##_set2(Obj *o, int64_t i, RtIface v) {            \
         rt_check_mutable(o);                                                     \
@@ -1467,7 +1516,8 @@ RT_ACCESSOR void rt_list_push(Obj *o, int64_t v) {
     }
 }
 Obj    *rt_seq_clone(Obj *o);         /* shallow copy of an array or list */
-Obj    *rt_seq_slice(Obj *o, int64_t from, int64_t to);  /* the same, of a range */
+Obj    *rt_seq_slice(Obj *o, int64_t from, int64_t to);  /* the same, of a range of an Array */
+Obj    *rt_list_slice(Obj *o, int64_t from, int64_t to); /* a piece of a List */
 Obj    *rt_str_clone(Obj *o);         /* a str copy with its own refcount */
 Obj    *rt_str_substr(Obj *o, int64_t from, int64_t to);
 int64_t rt_str_find(Obj *o, Obj *needle);
@@ -1651,7 +1701,8 @@ typedef struct {
     Obj      hdr;
     int64_t  len;
     int64_t  cap;
-    uint8_t *data;    /* separate buffer, so it can grow; never NULL */
+    uint8_t *data;    /* separate buffer, so it can grow; NULL only in a piece */
+    RtPieces pieces;
 } Bytes;
 
 /* Exported for a module constant's bytes, as rt_arr_val_type is. */
@@ -1667,6 +1718,15 @@ RT_ACCESSOR int64_t rt_bytes_len(Obj *o) {
     return ((Bytes *)o)->len;
 }
 
+/* As rt_lst_slots. */
+RT_ACCESSOR uint8_t *rt_bytes_ptr(const Obj *o) {
+    const Bytes *b = (const Bytes *)o;
+    if (__builtin_expect((o->flags & RC_F_PIECE) != 0, 0)) {
+        return ((const Bytes *)b->pieces.owner)->data + b->pieces.off;
+    }
+    return b->data;
+}
+
 RT_ACCESSOR int64_t rt_bytes_get(Obj *o, int64_t i) {
     Bytes *b = (Bytes *)o;
     int64_t n = b->len;
@@ -1676,7 +1736,7 @@ RT_ACCESSOR int64_t rt_bytes_get(Obj *o, int64_t i) {
      * opposite of what hoisting needs -- without this, a write through
      * ANOTHER bytes' data could look, to gcc, like it might be the write
      * that changes THIS bytes' `len`. */
-    uint8_t *restrict data = b->data;
+    uint8_t *restrict data = rt_bytes_ptr(o);
     return data[i];
 }
 
@@ -1696,7 +1756,7 @@ RT_ACCESSOR void rt_bytes_set(Obj *o, int64_t i, int64_t v) {
  * rt_arr_data_addr/rt_index_get_at/rt_index_set_at above, same idea, one
  * octet at a time instead of one word. */
 RT_ACCESSOR int64_t rt_bytes_data_addr(Obj *o) {
-    return (int64_t)(intptr_t)((Bytes *)o)->data;
+    return (int64_t)(intptr_t)rt_bytes_ptr(o);
 }
 
 RT_ACCESSOR int64_t rt_bytes_get_at(int64_t ptr, int64_t len, int64_t i) {
@@ -1875,7 +1935,7 @@ RT_ACCESSOR Obj *rt_key_at(Obj *o, int64_t i) {
 RT_ACCESSOR Obj *rt_entry_at(Obj *items, Obj *members, int64_t i) {
     const Lst *l = (const Lst *)items;
     const Map *m = (const Map *)members;
-    if (i >= 0 && i < l->len) return (Obj *)(intptr_t)l->data[i];
+    if (i >= 0 && i < l->len) return (Obj *)(intptr_t)rt_lst_slots(items)[i];
     if (i < 0 || i >= m->used) rt_trap("index out of range");
     return (Obj *)(intptr_t)m->slots[i].v;
 }

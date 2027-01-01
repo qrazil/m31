@@ -1,4 +1,4 @@
-corpus/errors/1687-view-returned.m31:18:5: `s` is a `const` parameter, a deep read-only view, and this returns it, or a part of it, to a caller that could change it; return a copy
+corpus/errors/1687-view-returned.m31:18:5: `s` is a `const` parameter, a deep read-only view, and this returns it, or a part of it, to a caller that could change it; return a `clone`
    |
 18 |     return best;
    |     ^

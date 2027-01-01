@@ -262,8 +262,9 @@ fn runtime(func: &str) -> Runtime {
         "rt_seq_clone" | "rt_map_clone" | "rt_clone" | "rt_map_keys" | "rt_map_values"
         | "rt_flat_slice" => Runtime::Copies,
         "rt_array_new" | "rt_list_repeat" => Runtime::Fills,
-        // A piece of a str holds the str it was cut from (rt.h, StrPiece).
+        // A piece holds what it was cut from (rt.h, StrPiece and RtPieces).
         "rt_str_substr" | "rt_str_split" | "rt_str_trim" => Runtime::Fills,
+        _ if makes_piece(func) => Runtime::Fills,
         // Copies deeply, or freezes in place and gives back the same object.
         // `rt_view` gives the same object back, and stands only where nothing
         // changes, keeps or returns it (src/middle/views.rs, `view_locals`).
@@ -322,14 +323,20 @@ fn runtime(func: &str) -> Runtime {
         | "rt_bytes_push"
         | "rt_bytes_repeat"
         | "rt_bytes_set"
-        | "rt_bytes_split"
         | "rt_bytes_starts_with"
-        | "rt_bytes_substr"
-        | "rt_bytes_trim"
         | "rt_bytes_truncate"
         | "rt_bytes_utf8" => Runtime::Reads,
         _ => Runtime::Keeps,
     }
+}
+
+/// Whether a runtime function gives back a piece of its first argument, or a
+/// list of them, and the argument is something that can change.
+pub fn makes_piece(func: &str) -> bool {
+    matches!(
+        func,
+        "rt_list_slice" | "rt_bytes_substr" | "rt_bytes_trim" | "rt_bytes_split"
+    )
 }
 
 /// A `prim` that is work of the runtime on collections and text, and not a

@@ -167,7 +167,7 @@ pub(super) fn emit_native_call(
         } else {
             (
                 format!("((Bytes *){obj})->len"),
-                format!("((Bytes *){obj})->data"),
+                format!("rt_bytes_ptr({obj})"),
                 "uint8_t",
             )
         };

@@ -548,8 +548,17 @@ impl Lowerer {
         self.resource_walk(ty, &mut seen)
     }
 
+    /// The same of the type with this index.
+    pub(super) fn resource_of_type(&self, tid: u32) -> Option<u32> {
+        let mut seen = vec![false; self.typedefs.len()];
+        self.resource_walk_from(tid, &mut seen)
+    }
+
     fn resource_walk(&self, ty: Ty, seen: &mut [bool]) -> Option<u32> {
-        let tid = self.tdef_of(self.underlying(ty))?;
+        self.resource_walk_from(self.tdef_of(self.underlying(ty))?, seen)
+    }
+
+    fn resource_walk_from(&self, tid: u32, seen: &mut [bool]) -> Option<u32> {
         // Types are recursive (a list node holds a node), so each is looked
         // at once.
         if std::mem::replace(&mut seen[tid as usize], true) {

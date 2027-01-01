@@ -289,15 +289,19 @@ pub(super) fn emit_prelude_if_used(o: &mut String, m: &Module) {
 pub(super) fn emit_inst(o: &mut String, dst: Value, op: SimdOp, args: &[Value]) {
     let mut c: Vec<String> = args.iter().map(Value::to_string).collect();
     if let SimdOp::Load { bytes } | SimdOp::LoadPadded { bytes } = op {
-        let ty = if bytes { "Bytes" } else { "Str" };
-        let obj = format!("(const {ty} *){}", c[0]);
-        c.splice(
-            0..1,
+        let obj = &c[0];
+        let span = if bytes {
             [
-                format!("(const uint8_t *)(({obj})->data)"),
-                format!("({obj})->len"),
-            ],
-        );
+                format!("rt_bytes_ptr({obj})"),
+                format!("rt_bytes_len({obj})"),
+            ]
+        } else {
+            [
+                format!("(const uint8_t *)((const Str *){obj})->data"),
+                format!("rt_len({obj})"),
+            ]
+        };
+        c.splice(0..1, span);
     }
     writeln!(
         o,
