@@ -299,6 +299,10 @@ struct TypeInfo {
     const char  *name;
     const RtField *fields;
     uint32_t     nfields;
+    /* Releasing such an object may run a destructor, its own or one of
+     * something it holds: it goes through the queue, which keeps the order
+     * (rt.c, "releasing a graph"; src/middle/ordered.rs). */
+    bool         ordered;
 };
 
 /* Every heap object starts with this: the header word described at
@@ -466,6 +470,48 @@ static inline void rc_dec(Obj *o, const TypeInfo *ty) {
 #endif
 }
 
+/* How deep objects free each other directly before the rest goes to the
+ * queue. Data decides how long a chain is, and everything here has to fit in
+ * the guard below a green thread's stack (runtime/greenthread.h,
+ * RT_STACK_GUARD): a release checks no stack. One level is at most a
+ * collection's drop function and two helpers. */
+#define RT_FREE_DEPTH 16
+extern _Thread_local int rt_free_depth;
+
+/* Give back the memory of `o`, which holds nothing any more (rt.c). */
+void rc_free(Obj *o);
+/* Release `o`, whose count is zero, in its turn (rt.c). */
+void rc_release_queued(Obj *o, const TypeInfo *ty);
+
+/* Around the drop function of an object that is freed directly. When the
+ * first says false, the queue has taken the object. */
+static inline bool rt_free_enter(Obj *o, const TypeInfo *ty) {
+    if (__builtin_expect(rt_free_depth >= RT_FREE_DEPTH, 0)) {
+        rc_release_queued(o, ty);
+        return false;
+    }
+    rt_free_depth++;
+    return true;
+}
+
+static inline void rt_free_leave(Obj *o) {
+    rt_free_depth--;
+    rc_free(o);
+}
+
+/* rc_dec for a type of the program that is not `ordered`: `release` is the
+ * type's own function, called directly instead of through the TypeInfo. */
+static inline void rc_dec_to(Obj *o, const TypeInfo *ty, void (*release)(Obj *)) {
+    RT_COUNT_RC(true);
+    RT_CHECK_TY(o, ty);
+    (void)ty;
+    if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) return;
+#ifdef RC_DEBUG
+    if (o->rc == 0) rc_dec_last(o, ty); /* says what is wrong */
+#endif
+    if (__builtin_expect(--o->rc == 0, 0)) release(o);
+}
+
 /* The same for an interface value, which may hold a channel: every type
  * satisfies an interface without methods. A channel is never counted in its
  * header, so the test for one is behind that flag and off the usual path. */
@@ -495,6 +541,7 @@ typedef struct {
     size_t head;
     size_t tail;
     bool   releasing;
+    int    depth;
 } RcDrain;
 
 /* Around the call to a user `drop` body, and nothing else. Between them the
@@ -976,9 +1023,14 @@ extern const TypeInfo rt_arr_val_type;
 extern const TypeInfo rt_arr_ref_type;
 extern const TypeInfo rt_lst_val_type;
 extern const TypeInfo rt_lst_ref_type;
+/* The same for a collection of an `ordered` type. A collection is made as
+ * one of the two above and these differ in nothing else, so what has to
+ * recognise a collection compares `canon`. */
+extern const TypeInfo rt_arr_ord_type, rt_lst_ord_type, rt_map_ord_type;
 /* Never an object's type: the `elem` of a collection of interface values. */
 extern const TypeInfo rt_iface_type;
 extern const RtVt rt_arr_val_vt, rt_arr_ref_vt, rt_lst_val_vt, rt_lst_ref_vt, rt_map_vt, rt_chan_vt;
+extern const RtVt rt_arr_ord_vt, rt_lst_ord_vt, rt_map_ord_vt;
 
 /* `fill` is the initial value of every element. There is no null in the
  * language, so an array cannot start with empty slots: the caller must say

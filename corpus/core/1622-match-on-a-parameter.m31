@@ -1,0 +1,77 @@
+// `match` on a parameter or on `this` takes no reference of its own: the
+// caller holds the value for the whole call. Everything an arm can do to
+// shorten a life is tried here -- replacing the place the argument was read
+// from, assigning to the parameter, clearing the list it came from.
+
+enum Tree { Leaf(str); Node(Tree, Tree); }
+type Holder { Tree tree; }
+type Loud { str name; }
+void Loud.drop() { print("drop " + name); }
+
+int Tree.size() {
+    match (this) {
+        case Leaf(str s): { return s.size(); }
+        case Node(Tree a, Tree b): { return a.size() + b.size(); }
+    }
+}
+
+Tree leaf(str s) { return Tree.Leaf(s + "!"); }
+
+str replaced(Tree t, Holder from) {
+    match (t) {
+        case Leaf(str s): {
+            from.tree = leaf("new");
+            return s;
+        }
+        case Node(Tree a, Tree b): {
+            from.tree = leaf("new");
+            return replaced(a, from) + replaced(b, from);
+        }
+    }
+}
+
+str assigned(Tree t) {
+    str out = "";
+    for (int i in 0 .. 3) {
+        match (t) {
+            case Leaf(str s): {
+                t = Tree.Node(leaf(s), leaf("x"));
+                out = out + s;
+            }
+            case Node(Tree a, Tree b): {
+                t = a;
+                out = out + "/" + str(b.size());
+            }
+        }
+    }
+    return out;
+}
+
+str cleared(Option<Loud> it, List<Option<Loud>> from) {
+    match (it) {
+        case Some(Loud l): {
+            from.clear();
+            print("cleared");
+            return l.name;
+        }
+        case None: { return "none"; }
+    }
+}
+
+Tree given(Tree t) {
+    match (t) {
+        case Leaf(str s): { return t; }
+        case Node(Tree a, Tree b): { return a; }
+    }
+}
+
+Holder h = Holder(Tree.Node(leaf("a"), leaf("bc")));
+print(h.tree.size());
+print(replaced(h.tree, h));
+print(replaced(h.tree, h));
+print(assigned(leaf("q")));
+List<Option<Loud>> louds = [Option<Loud>.Some(Loud("one")), Option<Loud>.Some(Loud("two"))];
+print(cleared(louds[0], louds));
+print(cleared(Option<Loud>.Some(Loud("three")), louds));
+Tree g = given(given(Tree.Node(leaf("kept"), leaf("gone"))));
+print(g.size());
