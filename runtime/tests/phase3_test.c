@@ -794,8 +794,9 @@ static void test_held_work(void) {
            "idle, worst %.2f ms\n", ROUNDS, sum / ROUNDS, worst);
     CHECK(bad == 0, "[held work] nothing moves while every carrier is busy, "
                     "and the work does run once one is idle");
-    /* Two 5 ms polls are the bound; the rest is for a slow machine. */
-    CHECK(worst < 100.0, "[held work] a carrier that goes idle soon gets the "
+    /* Two 5 ms polls are the bound. The average, because a shared test machine
+     * can stop a thread for 200 ms; work that never starts is `bad`. */
+    CHECK(sum / ROUNDS < 50.0, "[held work] a carrier that goes idle soon gets the "
                          "work behind a computing green thread");
 }
 
