@@ -1,4 +1,5 @@
-//! `m31c -fmt --fix`: write `const` before the parameters that could say it.
+//! `m31c -fmt --fix`: write `const` before the parameters and methods that could
+//! say it.
 //!
 //! A parameter could say `const` when the function never changes what it
 //! leads to, does not keep it and does not return it (src/middle/views.rs,
@@ -15,7 +16,7 @@ use crate::front::diag::Span;
 use crate::middle::views::{missing, Missing};
 use crate::resolve::{modules, stdlib};
 
-/// The parameters of each file that could say `const`. A file that is not
+/// The parameters and methods of each file that could say `const`. A file that is not
 /// part of any program that compiles gives an error.
 pub type Found = BTreeMap<PathBuf, Vec<Missing>>;
 

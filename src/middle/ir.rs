@@ -239,6 +239,42 @@ pub enum ArithOp {
     WrapMul,
     /// The high 64 bits of the unsigned 128-bit product.
     UMulHigh,
+    /// An operation above that src/middle/prove.rs showed cannot trap.
+    Plain(PlainOp),
+}
+
+/// An operation without its check. `UDiv` and `URem` are `/` and `%` of two
+/// numbers that are never negative, which C divides faster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlainOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    UDiv,
+    URem,
+    Shl,
+    Shr,
+}
+
+impl PlainOp {
+    /// `op` without its check, if it has one; `positive` says that neither
+    /// operand is ever negative.
+    pub fn of(op: ArithOp, positive: bool) -> Option<PlainOp> {
+        Some(match op {
+            ArithOp::Add => PlainOp::Add,
+            ArithOp::Sub => PlainOp::Sub,
+            ArithOp::Mul => PlainOp::Mul,
+            ArithOp::Div if positive => PlainOp::UDiv,
+            ArithOp::Div => PlainOp::Div,
+            ArithOp::Rem if positive => PlainOp::URem,
+            ArithOp::Rem => PlainOp::Rem,
+            ArithOp::Shl => PlainOp::Shl,
+            ArithOp::Shr => PlainOp::Shr,
+            _ => return None,
+        })
+    }
 }
 
 impl ArithOp {
@@ -260,6 +296,7 @@ impl ArithOp {
             ArithOp::WrapAdd | ArithOp::WrapSub | ArithOp::WrapMul | ArithOp::UMulHigh => {
                 unreachable!("wrapping operations have no float form")
             }
+            ArithOp::Plain(_) => unreachable!("only an int operation has a check to lose"),
         }
     }
 
@@ -279,6 +316,17 @@ impl ArithOp {
             ArithOp::WrapSub => "rt_wrapping_sub",
             ArithOp::WrapMul => "rt_wrapping_mul",
             ArithOp::UMulHigh => "rt_unsigned_mul_high",
+            ArithOp::Plain(p) => match p {
+                PlainOp::Add => "rt_plain_add",
+                PlainOp::Sub => "rt_plain_sub",
+                PlainOp::Mul => "rt_plain_mul",
+                PlainOp::Div => "rt_plain_div",
+                PlainOp::Rem => "rt_plain_rem",
+                PlainOp::UDiv => "rt_plain_udiv",
+                PlainOp::URem => "rt_plain_urem",
+                PlainOp::Shl => "rt_plain_shl",
+                PlainOp::Shr => "rt_plain_shr",
+            },
         }
     }
 }
@@ -849,7 +897,6 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_str_eq",
         "rt_str_byte_at",
         "rt_str_byte_at_ptr",
-        "rt_str_byte_at_raw",
         "rt_str_word_at",
         "rt_str_data_addr",
         "rt_str_find",
@@ -968,6 +1015,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_term_arm",
         "rt_term_disarm",
     ];
+    let func = known_call(func).map_or(func, |(base, _)| base);
     func.starts_with("rt_") && !NEVER.contains(&func)
 }
 
@@ -1142,6 +1190,8 @@ pub struct Module {
     pub sources: Vec<Source>,
     /// The locks src/middle/views.rs put around calls, for `-v`.
     pub locks: Vec<super::views::Lock>,
+    /// The checks src/middle/prove.rs had to leave in loops, if asked for.
+    pub kept: super::kept::Kept,
 }
 
 /// Where a function, its parameters and its instructions are written.
@@ -1191,6 +1241,8 @@ pub struct ParamSource {
     /// As a diagnostic names it: "`xs` is a `const` parameter".
     pub name: String,
     pub span: Span,
+    /// The object a method is called for: `const` belongs before the method.
+    pub is_receiver: bool,
     /// The parameter does not say `const` and could: it is written in a
     /// function that is not generic, its type can change and owns no
     /// resource, and the body never assigns it. Whether the body changes
@@ -1425,7 +1477,8 @@ impl Module {
                 let IrTy::Ref(rt) = f.ty_of(*seq) else {
                     return Vec::new();
                 };
-                match (func.as_str(), rt) {
+                let func = known_call(func).map_or(func.as_str(), |(base, _)| base);
+                match (func, rt) {
                     (
                         "rt_index_set" | "rt_index_set_at" | "rt_list_push" | "rt_list_insert"
                         | "rt_array_put" | "rt_chan_send",
@@ -1552,6 +1605,21 @@ pub fn without_arena<'a>(func: &'a str, args: &'a [Value]) -> (&'a str, &'a [Val
         Some(base) => (base, &args[1..]),
         None => (plain_call(func), args),
     }
+}
+
+/// A call of an accessor that src/middle/prove.rs showed some checks of to be
+/// unnecessary: `rt_bytes_set_at_known_iv` is `rt_bytes_set_at` with an index
+/// known to be in range (`i`) and a value known to be a byte (`v`); `m` is an
+/// object known not to be locked. The accessor and the letters.
+pub fn known_call(func: &str) -> Option<(&str, &str)> {
+    func.split_once("_known_")
+        .filter(|(base, _)| base.starts_with("rt_"))
+}
+
+/// Whether the emitted program makes the checks the compiler removed all the
+/// same, each as an assertion about the compiler (runtime/rt.h, RT_PROVEN).
+pub fn keep_checks() -> bool {
+    std::env::var_os("M31C_KEEP_CHECKS").is_some_and(|v| v == "assert")
 }
 
 // ---- textual form, for -emit-ir and for debugging -----------------------
@@ -1689,6 +1757,17 @@ fn show_inst(i: &Inst) -> String {
                 ArithOp::WrapSub => "wsub",
                 ArithOp::WrapMul => "wmul",
                 ArithOp::UMulHigh => "umulh",
+                ArithOp::Plain(p) => match p {
+                    PlainOp::Add => "iadd.plain",
+                    PlainOp::Sub => "isub.plain",
+                    PlainOp::Mul => "imul.plain",
+                    PlainOp::Div => "idiv.plain",
+                    PlainOp::Rem => "irem.plain",
+                    PlainOp::UDiv => "udiv.plain",
+                    PlainOp::URem => "urem.plain",
+                    PlainOp::Shl => "ishl.plain",
+                    PlainOp::Shr => "ishr.plain",
+                },
             };
             format!("{dst} = {name} {lhs}, {rhs}")
         }

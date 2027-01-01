@@ -1,0 +1,10 @@
+# ab c3 direct: before vs after m31 binaries, interleaved ABBA
+# date: 2027-01-01T16:52:20-06:00; base: 88defc412bf287491a73f1347a50c009f8251ae0; patch: c3.patch (5eda3662f236)
+# pinned to core 11 with taskset; rounds: 7 plus one untimed run each
+# load average at start: 1.62 1.83 1.94
+# time = median user+sys CPU seconds; delta% = after/before - 1; spread% = max IQR/median; NOISY when spread% > 10
+# workload            before     after   delta%  spread% load
+spectral              1.1618    0.4383    -62.3      8.8 1.53
+fannkuch              0.7103    0.5398    -24.0      1.0 1.61
+sha256                1.5873    1.1086    -30.2      1.2 1.40
+# load average at end: 1.40 1.74 1.90

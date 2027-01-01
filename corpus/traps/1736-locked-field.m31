@@ -1,0 +1,15 @@
+// The same as 1735 for a field of an object in the list.
+type Row { int uses = 0; }
+void use(Row row) {
+    row.uses = row.uses + 1;
+}
+void hold(List<Row> rows, Row row) {
+    const rows {
+        print(rows[0].uses);
+        use(row);
+    }
+}
+Row row = Row();
+use(row);
+List<Row> rows = [row];
+hold(rows, row);

@@ -1199,7 +1199,10 @@ fn drop_checks(m: &mut Module, types: &Types, keeps: Option<&Keeps>) {
                         && *free
                             .entry(obj)
                             .or_insert_with(|| private(f, obj, keeps, &index)));
-                if drop {
+                let Inst::Call { func, .. } = &mut f.blocks[bi].insts[k] else {
+                    unreachable!("this is the check");
+                };
+                if drop && !super::prove::unneeded(func) {
                     f.blocks[bi].insts.remove(k);
                 } else {
                     k += 1;
@@ -1209,13 +1212,16 @@ fn drop_checks(m: &mut Module, types: &Types, keeps: Option<&Keeps>) {
     }
 }
 
-/// A parameter that could say `const` and does not.
+/// A parameter or a method that could say `const` and does not.
 #[derive(Debug, Clone)]
 pub struct Missing {
     pub module: String,
-    /// Where `const` belongs: the start of the parameter's type.
+    /// Where `const` belongs: the start of the parameter's type, or of the
+    /// method's result type.
     pub span: Span,
+    /// The parameter, or the method whose receiver it is.
     pub name: String,
+    pub is_receiver: bool,
 }
 
 /// Every parameter of the program that could say `const`, in the order of
@@ -1239,6 +1245,7 @@ pub fn missing(m: &Module) -> Vec<Missing> {
                     module: src.module.clone(),
                     span: p.span,
                     name: p.name.split('`').nth(1).unwrap_or_default().to_string(),
+                    is_receiver: p.is_receiver,
                 });
             }
         }

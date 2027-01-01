@@ -1,0 +1,11 @@
+// Counting down, and not stopping at zero.
+int down(List<int> xs) {
+    int total = 0;
+    int j = xs.size() - 1;
+    while (j >= 0 - 1) {
+        total = total ^ xs[j];
+        j = j - 1;
+    }
+    return total;
+}
+print(down([1, 2, 3]));

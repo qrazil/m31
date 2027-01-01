@@ -1,0 +1,12 @@
+// An array of `count - 1` elements, and a loop up to `count`.
+int fill(int count) {
+    Array<int> xs = [0; count - 1];
+    int i = 0;
+    while (i < count) {
+        xs[i] = i;
+        i = i + 1;
+    }
+    return xs[0];
+}
+List<int> three = [1, 2, 3];
+print(fill(three.size()));

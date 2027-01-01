@@ -1,0 +1,23 @@
+// The array is not locked by its own name, but as a part of what a list
+// holds.
+type Row { Array<int> cells; int uses = 0; }
+void fill(Row row) {
+    for (int i in 0 .. row.cells.size()) {
+        row.cells[i] = i;
+    }
+}
+void use(Row row) {
+    row.uses = row.uses + 1;
+}
+void hold(List<Row> rows, Row row) {
+    const rows {
+        print(rows.size());
+        fill(row);
+    }
+}
+Row row = Row([0; 4]);
+fill(row);
+use(row);
+print(row.cells[3] + row.uses);
+List<Row> rows = [row];
+hold(rows, row);

@@ -1350,6 +1350,58 @@ void rt_array_put2(Obj *o, int64_t i, RtIface v);
  * because `a[i]` traps above that point in the file. */
 __attribute__((cold)) _Noreturn void rt_trap(const char *msg);
 
+/* What a removed check showed. The compiler removes a check only where it has
+ * proved that the check cannot fire (src/middle/prove.rs). In a program built
+ * with M31C_KEEP_CHECKS=assert in the compiler's environment every removed
+ * check is still made, and one that would have fired is a bug of the
+ * compiler, so it ends the program under a message of its own. */
+#ifdef RT_KEEP_CHECKS
+#define RT_PROVEN(ok, what)                                                      \
+    do {                                                                         \
+        if (!(ok)) rt_trap("internal error: a removed check was needed: " what); \
+    } while (0)
+#else
+#define RT_PROVEN(ok, what) ((void)0)
+#endif
+
+/* A store to a field of an object that nothing ever locks. */
+RT_ACCESSOR void rt_check_mutable_known(Obj *o, unsigned known) {
+    (void)o;
+    (void)known;
+    RT_PROVEN(rt_is_mutable(o), "const");
+}
+
+/* The checks of an access, without the ones that are `known` to hold. */
+#define RT_KNOWN_INDEX   1u
+#define RT_KNOWN_BYTE    2u
+#define RT_KNOWN_MUTABLE 4u
+
+RT_ACCESSOR void rt_index_ok(unsigned known, int64_t len, int64_t i) {
+    bool ok = i >= 0 && i < len;
+    if (known & RT_KNOWN_INDEX) {
+        RT_PROVEN(ok, "index");
+    } else if (!ok) {
+        rt_trap("index out of range");
+    }
+}
+
+RT_ACCESSOR void rt_byte_ok(unsigned known, int64_t v) {
+    bool ok = v >= 0 && v <= 255;
+    if (known & RT_KNOWN_BYTE) {
+        RT_PROVEN(ok, "byte value");
+    } else if (!ok) {
+        rt_trap("byte value out of range 0..255");
+    }
+}
+
+RT_ACCESSOR void rt_mutable_ok(unsigned known, Obj *o) {
+    if (known & RT_KNOWN_MUTABLE) {
+        RT_PROVEN(rt_is_mutable(o), "const");
+    } else {
+        rt_check_mutable(o);
+    }
+}
+
 /* `a[i]` read, write, and `.size()` -- docs/perf-board.md item 1, measured in
  * apps/git/FRICTION.md §5: `static inline`, like the checked arithmetic
  * further down and for the same reason. This header is included by the
@@ -1420,6 +1472,34 @@ RT_ACCESSOR void rt_pair_set(int64_t *p, RtIface v) {
 
 RT_SEQ_ACCESSORS(arr, Arr)
 RT_SEQ_ACCESSORS(lst, Lst)
+
+/* The same accesses when some of their checks are known to hold. */
+#define RT_SEQ_KNOWN(kind, Seq)                                                  \
+    RT_ACCESSOR int64_t rt_##kind##_get_known(Obj *o, int64_t i, unsigned known) { \
+        rt_index_ok(known, ((Seq *)o)->len, i);                                  \
+        int64_t *restrict data = ((Seq *)o)->data;                               \
+        return data[i];                                                          \
+    }                                                                            \
+    RT_ACCESSOR void rt_##kind##_set_known(Obj *o, int64_t i, int64_t v,         \
+                                           unsigned known) {                     \
+        rt_mutable_ok(known, o);                                                 \
+        rt_index_ok(known, ((Seq *)o)->len, i);                                  \
+        int64_t *restrict data = ((Seq *)o)->data;                               \
+        data[i] = v;                                                             \
+    }                                                                            \
+    RT_ACCESSOR RtIface rt_##kind##_get2_known(Obj *o, int64_t i, unsigned known) { \
+        rt_index_ok(known, ((Seq *)o)->len, i);                                  \
+        return rt_pair_get(((Seq *)o)->data + 2 * i);                            \
+    }                                                                            \
+    RT_ACCESSOR void rt_##kind##_set2_known(Obj *o, int64_t i, RtIface v,        \
+                                            unsigned known) {                    \
+        rt_mutable_ok(known, o);                                                 \
+        rt_index_ok(known, ((Seq *)o)->len, i);                                  \
+        rt_pair_set(((Seq *)o)->data + 2 * i, v);                                \
+    }
+
+RT_SEQ_KNOWN(arr, Arr)
+RT_SEQ_KNOWN(lst, Lst)
 
 /* The other half of "hoist the metadata" (src/middle/hoist.rs): a fixed pointer and
  * length, read ONCE outside a loop the pass proved safe, rather than
@@ -1572,17 +1652,25 @@ static inline void rt_flat_done(Obj *item, int64_t before) {
 
 RT_ACCESSOR int64_t rt_flat_len(Obj *o) { return ((Flat *)o)->len; }
 
-RT_ACCESSOR Obj *rt_flat_at(Obj *o, int64_t i, size_t size) {
+RT_ACCESSOR Obj *rt_flat_at_known(Obj *o, int64_t i, unsigned known, size_t size) {
     Flat *l = (Flat *)o;
-    if (i < 0 || i >= l->len) rt_trap("index out of range");
+    rt_index_ok(known, l->len, i);
     return (Obj *)(void *)(l->items + (size_t)i * RT_FLAT_STEP(size));
 }
 
 /* The same of an Array, whose items are at a fixed distance. */
-RT_ACCESSOR Obj *rt_flat_array_at(Obj *o, int64_t i, size_t size) {
+RT_ACCESSOR Obj *rt_flat_array_at_known(Obj *o, int64_t i, unsigned known, size_t size) {
     Flat *l = (Flat *)o;
-    if (i < 0 || i >= l->len) rt_trap("index out of range");
+    rt_index_ok(known, l->len, i);
     return (Obj *)(void *)((char *)(l + 1) + RT_FLAT_HEAD + (size_t)i * RT_FLAT_STEP(size));
+}
+
+RT_ACCESSOR Obj *rt_flat_at(Obj *o, int64_t i, size_t size) {
+    return rt_flat_at_known(o, i, 0, size);
+}
+
+RT_ACCESSOR Obj *rt_flat_array_at(Obj *o, int64_t i, size_t size) {
+    return rt_flat_array_at_known(o, i, 0, size);
 }
 
 /* The bytes behind the `hdr` of an Array of `n` structs in a frame. */
@@ -1656,6 +1744,32 @@ typedef struct {
 
 /* Exported for a module constant's bytes, as rt_arr_val_type is. */
 extern const TypeInfo rt_bytes_type;
+
+RT_ACCESSOR int64_t rt_index_get_at_known(int64_t ptr, int64_t len, int64_t i,
+                                          unsigned known) {
+    rt_index_ok(known, len, i);
+    return ((int64_t *)(intptr_t)ptr)[i];
+}
+
+RT_ACCESSOR void rt_index_set_at_known(Obj *o, int64_t ptr, int64_t len, int64_t i, int64_t v,
+                                       unsigned known) {
+    rt_mutable_ok(known, o);
+    rt_index_ok(known, len, i);
+    ((int64_t *)(intptr_t)ptr)[i] = v;
+}
+
+RT_ACCESSOR RtIface rt_index_get_at2_known(int64_t ptr, int64_t len, int64_t i,
+                                           unsigned known) {
+    rt_index_ok(known, len, i);
+    return rt_pair_get((int64_t *)(intptr_t)ptr + 2 * i);
+}
+
+RT_ACCESSOR void rt_index_set_at2_known(Obj *o, int64_t ptr, int64_t len, int64_t i, RtIface v,
+                                        unsigned known) {
+    rt_mutable_ok(known, o);
+    rt_index_ok(known, len, i);
+    rt_pair_set((int64_t *)(intptr_t)ptr + 2 * i, v);
+}
 
 Obj    *rt_bytes_new(int64_t cap);              /* empty, room for `cap` */
 Obj    *rt_bytes_fill(int64_t n, int64_t v);    /* `[v; n]` */
@@ -1736,18 +1850,54 @@ RT_ACCESSOR int64_t rt_str_byte_at_ptr(int64_t ptr, int64_t len, int64_t i) {
     return ((const unsigned char *)(intptr_t)ptr)[i];
 }
 
-/* rt_str_byte_at_ptr with the bounds check proven away: src/middle/prove.rs
- * emits it only where the program's own comparisons already show
- * 0 <= i < len on every execution. */
-RT_ACCESSOR int64_t rt_str_byte_at_raw(int64_t ptr, int64_t i) {
-    return ((const unsigned char *)(intptr_t)ptr)[i];
-}
-
 RT_ACCESSOR void rt_bytes_set_at(Obj *o, int64_t ptr, int64_t len, int64_t i, int64_t v) {
     rt_check_mutable(o);
     if (i < 0 || i >= len) rt_trap("index out of range");
     if (v < 0 || v > 255) rt_trap("byte value out of range 0..255");
     ((uint8_t *)(intptr_t)ptr)[i] = (uint8_t)v;
+}
+
+/* The accesses above when some of their checks are known to hold. */
+RT_ACCESSOR int64_t rt_bytes_get_known(Obj *o, int64_t i, unsigned known) {
+    Bytes *b = (Bytes *)o;
+    rt_index_ok(known, b->len, i);
+    uint8_t *restrict data = b->data;
+    return data[i];
+}
+
+RT_ACCESSOR void rt_bytes_set_known(Obj *o, int64_t i, int64_t v, unsigned known) {
+    rt_mutable_ok(known, o);
+    Bytes *b = (Bytes *)o;
+    rt_index_ok(known, b->len, i);
+    rt_byte_ok(known, v);
+    uint8_t *restrict data = b->data;
+    data[i] = (uint8_t)v;
+}
+
+RT_ACCESSOR int64_t rt_bytes_get_at_known(int64_t ptr, int64_t len, int64_t i, unsigned known) {
+    rt_index_ok(known, len, i);
+    return ((uint8_t *)(intptr_t)ptr)[i];
+}
+
+RT_ACCESSOR void rt_bytes_set_at_known(Obj *o, int64_t ptr, int64_t len, int64_t i, int64_t v,
+                                       unsigned known) {
+    rt_mutable_ok(known, o);
+    rt_index_ok(known, len, i);
+    rt_byte_ok(known, v);
+    ((uint8_t *)(intptr_t)ptr)[i] = (uint8_t)v;
+}
+
+/* The index is the only check these make, so it is the one that is known. */
+RT_ACCESSOR int64_t rt_str_byte_at_known(Obj *o, int64_t i, unsigned known) {
+    const Str *s = (const Str *)o;
+    rt_index_ok(known, s->len, i);
+    return (unsigned char)s->data[i];
+}
+
+RT_ACCESSOR int64_t rt_str_byte_at_ptr_known(int64_t ptr, int64_t len, int64_t i,
+                                             unsigned known) {
+    rt_index_ok(known, len, i);
+    return ((const unsigned char *)(intptr_t)ptr)[i];
 }
 
 void    rt_bytes_push(Obj *o, int64_t v);
@@ -2216,6 +2366,59 @@ static inline int64_t rt_irem(int64_t a, int64_t b) {
     return a % b;
 }
 
+/* The same where the compiler has proved that nothing can go wrong: the C
+ * operator. Signed on purpose, src/middle/prove.rs says why; the unsigned
+ * divisions are for two operands that are never negative. */
+static inline bool rt_add_fits(int64_t a, int64_t b) {
+    int64_t r;
+    return !__builtin_add_overflow(a, b, &r);
+}
+
+static inline bool rt_sub_fits(int64_t a, int64_t b) {
+    int64_t r;
+    return !__builtin_sub_overflow(a, b, &r);
+}
+
+static inline bool rt_mul_fits(int64_t a, int64_t b) {
+    int64_t r;
+    return !__builtin_mul_overflow(a, b, &r);
+}
+
+static inline int64_t rt_plain_add(int64_t a, int64_t b) {
+    RT_PROVEN(rt_add_fits(a, b), "overflow in +");
+    return a + b;
+}
+
+static inline int64_t rt_plain_sub(int64_t a, int64_t b) {
+    RT_PROVEN(rt_sub_fits(a, b), "overflow in -");
+    return a - b;
+}
+
+static inline int64_t rt_plain_mul(int64_t a, int64_t b) {
+    RT_PROVEN(rt_mul_fits(a, b), "overflow in *");
+    return a * b;
+}
+
+static inline int64_t rt_plain_div(int64_t a, int64_t b) {
+    RT_PROVEN(b != 0 && (a != INT64_MIN || b != -1), "divisor in /");
+    return a / b;
+}
+
+static inline int64_t rt_plain_rem(int64_t a, int64_t b) {
+    RT_PROVEN(b != 0 && (a != INT64_MIN || b != -1), "divisor in %");
+    return a % b;
+}
+
+static inline int64_t rt_plain_udiv(int64_t a, int64_t b) {
+    RT_PROVEN(a >= 0 && b > 0, "sign in /");
+    return (int64_t)((uint64_t)a / (uint64_t)b);
+}
+
+static inline int64_t rt_plain_urem(int64_t a, int64_t b) {
+    RT_PROVEN(a >= 0 && b > 0, "sign in %");
+    return (int64_t)((uint64_t)a % (uint64_t)b);
+}
+
 /* Bit operations -- reference §6.1. They are operations on the 64-bit
  * pattern, not on the number, so none of them traps on "overflow"; only a
  * shift count outside 0..63 traps, because C leaves that undefined and the
@@ -2237,9 +2440,14 @@ static inline int64_t rt_iand(int64_t a, int64_t b) { return a & b; }
 static inline int64_t rt_ior(int64_t a, int64_t b)  { return a | b; }
 static inline int64_t rt_ixor(int64_t a, int64_t b) { return a ^ b; }
 
+static inline int64_t rt_plain_shl(int64_t a, int64_t n) {
+    RT_PROVEN(n >= 0 && n <= 63, "shift count in <<");
+    return rt_u2i((uint64_t)a << n);
+}
+
 static inline int64_t rt_ishl(int64_t a, int64_t n) {
     if (n < 0 || n > 63) rt_trap("shift count out of range in <<");
-    return rt_u2i((uint64_t)a << n);
+    return rt_plain_shl(a, n);
 }
 
 /* Shifting a negative value right is implementation-defined in C, so the
@@ -2266,14 +2474,19 @@ static inline int64_t rt_ishl(int64_t a, int64_t n) {
  * The only branch left is the bounds check on `n` above, and `n` -- a shift
  * count -- is structural (fixed by the algorithm: "rotate by 6", "shift by
  * 26") in every real use, never itself secret data. */
-static inline int64_t rt_ishr(int64_t a, int64_t n) {
-    if (n < 0 || n > 63) rt_trap("shift count out of range in >>");
+static inline int64_t rt_plain_shr(int64_t a, int64_t n) {
+    RT_PROVEN(n >= 0 && n <= 63, "shift count in >>");
     uint64_t ua;
     __builtin_memcpy(&ua, &a, sizeof ua);
     uint64_t logical   = ua >> n;
     uint64_t sign_mask = (uint64_t)0 - (ua >> 63);
     uint64_t fill      = (sign_mask << (63 - n)) << 1;
     return rt_u2i(logical | fill);
+}
+
+static inline int64_t rt_ishr(int64_t a, int64_t n) {
+    if (n < 0 || n > 63) rt_trap("shift count out of range in >>");
+    return rt_plain_shr(a, n);
 }
 
 /* Wrapping arithmetic, for hashes and PRNGs, which are defined modulo 2^64.

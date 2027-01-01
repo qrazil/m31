@@ -1,0 +1,15 @@
+// `fill` of corpus/core/1730 with an array that a `const` block holds.
+void fill(Array<int> out) {
+    for (int i in 0 .. out.size()) {
+        out[i] = i;
+    }
+}
+void hold(Array<int> xs) {
+    const xs {
+        fill(xs);
+    }
+}
+Array<int> xs = [0; 4];
+fill(xs);
+print(xs[3]);
+hold(xs);

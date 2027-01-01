@@ -55,6 +55,7 @@ mod math_builtins;
 mod methods;
 mod native;
 mod parser;
+mod prove;
 mod refcount;
 mod simd;
 mod stack;
