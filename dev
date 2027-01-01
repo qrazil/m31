@@ -11,7 +11,7 @@
 #   DEV_TMPDIR       TMPDIR for the job (default: target/tmp in this tree)
 #   HEAVY            the heavy runner (default: ~/mine/ai-kit/toolkit/bin/heavy;
 #                    when missing the job runs under the lock alone)
-#   M31_JSON_SCRATCH scratch dir for json-bench (corpus/, refs/, base/)
+#   M31_JSON_SCRATCH scratch dir for json-bench (corpus/, refs/, base/); json-profile reads corpus/
 #   LOAD_SCRATCH     base checkouts and builds for `load --base` (default tmp/load/build)
 #   M31_NEO_READER   neo_reader checkout for g6 and nr-build
 set -euo pipefail
@@ -39,6 +39,10 @@ usage: ./dev <verb> [args...]
   json-bench ARGS      JSON benchmark: bench/json/run.py --scratch $M31_JSON_SCRATCH
                        [--check|--verify] [--variant simd|scalar] [--m31-env K=V]
                        then: python3 -I bench/json/table.py [--bars] RESULTS
+  json-profile FILE... where encoding.json spends its time: sampled shares per
+                       category (bench/json/profile/profile.py); FILE is a path,
+                       a name in $M31_JSON_SCRATCH/corpus, or `all`
+                       [--op stringify|parse|both] [--seconds S] [--top N]
   simd-equiv [ARGS]    vector-op equivalence across lowerings: tests/simd/equiv.sh
   ab OUT A B RUNS [P]  program-wide A/B of two m31 roots: bench/ab/ab.sh
                        (trees valenum-result valenum-option zlib sha1 sha256 scan)
@@ -115,6 +119,9 @@ case $verb in
     json-bench)
         : "${M31_JSON_SCRATCH:?json-bench needs M31_JSON_SCRATCH (corpus/, refs/, base/)}"
         heavy_run 2G python3 -I bench/json/run.py --scratch "$M31_JSON_SCRATCH" "$@"
+        ;;
+    json-profile)
+        heavy_run 2G python3 -I bench/json/profile/profile.py "$@"
         ;;
     simd-equiv)
         if [ ! -f tests/simd/equiv.sh ]; then

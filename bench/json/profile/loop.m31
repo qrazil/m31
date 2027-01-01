@@ -1,0 +1,73 @@
+/* The loop json-profile samples: parse FILE once, then stringify the document
+ * (or parse the text again, which also frees the old tree) ITERS times.
+ *
+ *     loop FILE stringify|parse ITERS */
+import os;
+import io;
+import timer;
+import encoding.json;
+
+str decode(bytes data) {
+    match (data.utf8()) {
+        case Some(str text): {
+            return text;
+        }
+        case None: {
+            trap("not UTF-8");
+        }
+    }
+}
+
+json.Value parsed(str text) {
+    match (json.parse(text)) {
+        case Ok(json.Value document): {
+            return document;
+        }
+        case Err(json.Error error): {
+            trap("parse failed: " + error.to_str());
+        }
+    }
+}
+
+str written(json.Value document) {
+    match (json.stringify(document)) {
+        case Ok(str out): {
+            return out;
+        }
+        case Err(json.Error error): {
+            trap("stringify failed: " + error.to_str());
+        }
+    }
+}
+
+List<str> arguments = os.arguments();
+match (io.read_bytes(arguments[1])) {
+    case Ok(bytes data): {
+        str mode = arguments[2];
+        match (arguments[3].parse_int()) {
+            case Some(int iters): {
+                str text = decode(data);
+                json.Value document = parsed(text);
+                int sink = 0;
+                List<int> samples = [];
+                for (int i in 0 .. iters) {
+                    int start = timer.monotonic_ns();
+                    if (mode == "stringify") {
+                        sink = sink + written(document).size();
+                    } else {
+                        document = parsed(text);
+                    }
+                    samples.push(timer.monotonic_ns() - start);
+                }
+                samples.sort();
+                print("MEDIAN_NS " + samples[samples.size() / 2].to_str() + " MIN_NS " + samples[0].to_str() + " BYTES " + data.size().to_str() + " SINK " + sink.to_str());
+            }
+            case None: {
+                trap("iters");
+            }
+        }
+    }
+    case Err(io.Error error): {
+        trap(error.to_str());
+    }
+}

@@ -13,6 +13,7 @@ sonic-rs on the same documents, with the same protocol in every driver.
 | `run.py` | builds `bench.m31`, runs everything, writes the results JSON and prints the tables |
 | `table.py results.json...` | the markdown tables; several files give one `m31-<variant>` column each |
 | `table.py --bars results.json` | PASS/FAIL per definition-of-done bar and file (see its docstring) |
+| `profile/` | `./dev json-profile FILE`: the sampling profiler (`profile.py`, `sampler.c`) and the loop it samples (`loop.m31`) |
 | `results/baseline.md` | the tables of the pre-change (145cf9b) baseline run |
 
 ## Protocol

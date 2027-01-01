@@ -24,6 +24,7 @@ same outputs.
 | `json-suite` | `tests/json/suite.sh` | `--simd=scalar`, `--doc`, `--pin` |
 | `json-diff` | `tests/json/diff.py` | `--build OUT ... [--simd=scalar]`, `--old/--new [--doc]`, `--oracle python` |
 | `json-bench` | `bench/json/run.py --scratch $M31_JSON_SCRATCH` | `--check`, `--verify`, `--variant simd\|scalar`, `--m31-env K=V` |
+| `json-profile` | `bench/json/profile/profile.py FILE...` | sampled shares per category for stringify and parse (`--op`); FILE is a path, a document name in `$M31_JSON_SCRATCH/corpus`, or `all`; `--top N` lists the hottest functions; warns when over 5 % of the time is in functions it does not know; needs a release build; x86-64 Linux |
 | `simd-equiv` | `tests/simd/equiv.sh [--arch A]` | every simd lowering against the reference; `CASES=n` (default 1e6); missing qemu/clang/lld is skipped |
 | `ab` | `bench/ab/ab.sh OUT A_ROOT B_ROOT RUNS [PROGRAM...]` | program-wide A/B; each side built as its root's build.sh builds (placement flags from its runtime/arch.sh); `XCFLAGS` adds to both; outputs compared; prints B/A medians and the scan probe's ns/byte |
 | `load` | `bench/load/run.sh` | the runtime load suite (docs/load-testing.md): quick by default, `--full`, `--scenario A,B`, `--base REV`, `--ref go`, `--rounds N`, `--soak MIN`; results in `tmp/load/<date>-<time>/` |
@@ -47,6 +48,15 @@ A verb whose script does not exist yet prints `not yet` and exits 2.
 | `counters` | `bench/parity/counters.sh <file.m31\|dir\|workload> [args...]` | `-O2 -DRC_DEBUG -DRT_COUNT_OPS` build; prints `__rt_rc_inc=` `__rt_rc_dec=` `__rt_alloc=` `__rt_free=` `__rt_stack_check=` `__rc_live=` (runtime/rc_debug.h); counting build, never time it |
 | `parity-check` | `scripts/parity-check.sh [-n N] [-c core] [--selftest]` | regression guard: `cargo build --release`, then `run.sh -n 5 --all` into `tmp/parity-check/` (`-n N` or `PARITY_ROUNDS` for more rounds); exits 1 if any output is wrong or any m31/C ratio is above its line in `bench/parity/thresholds.txt` (max(median x 1.10, worst x 1.02) over six `-n 5` tip runs, rounded up; a workload without a line fails too), naming each `REGRESSED`/`WRONG` workload; a workload over its line is rerun once (`run.sh -n N <those>`, label `check-confirm`) and fails only if it is over again (fib drifted 3.42-3.85 on the unchanged tip against the earlier three-run line of 3.80; the six-run line is 4.07), those that clear are printed as noise; prints its own `elapsed` time (lock and heavy wait excluded); `--selftest` builds with knob `slowcall2` (two extra `noipa` calls per function; `PARITY_ABLATE` overrides) and exits 0 only if at least `PARITY_SELFTEST_MIN` (default 2: fib and stdlib_math are the only workloads it moves well past their lines) workloads are `REGRESSED` in both runs and every output is right; `PARITY_ABLATE=<knob>` alone passes `--ablate` and reports like a normal check; `PARITY_NO_BUILD=1`, `PARITY_THRESHOLDS`, `PARITY_RESULTS`, `PARITY_WORKLOADS` override; about 4m-4m45s at -n 5, plus about the rerun workloads' share when one is rerun (its own `elapsed` line); heavy 2G; not wired into gates.sh |
 | `parity-thresholds` | `bench/parity/thresholds.sh [-m margin] [-f floor] <results.txt>...` | prints a complete `bench/parity/thresholds.txt`: per workload max(median m31/C ratio x margin (default 1.10), worst ratio x floor (default 1.02)) over the given run.sh results files, rounded up to two decimals, with the files, git shas and m31c hash in the header; exits 1 on rows whose output is not OK or on files from different m31c builds, warns on files from a dirty tree; re-baseline with six `./dev parity-run -n 5 -l <label> --all` runs of the clean tip (three missed fib's drift); not heavy |
+
+## Phase 2
+
+New corpus cases take their number from the milestone's block in
+`corpus/README.md`.
+
+Run the gates as `GATE_LOAD_BASE=origin/master ./dev gates-quick` (or
+`gates`). The load gate compares with the merge base of `master`, and a local
+`master` older than 0.16.0 cannot build the load server, so the gate fails.
 
 ## Scripts
 
@@ -82,6 +92,7 @@ A verb whose script does not exist yet prints `not yet` and exits 2.
     M31_JSON_SCRATCH=S ./dev json-bench --variant simd --reps 7 --pin 2 --out S/results/x.json
     python3 -I bench/json/table.py --bars S/results/x.json
     python3 -I bench/json/table.py S/results/baseline.json S/results/x.json S/results/y.json
+    M31_JSON_SCRATCH=S ./dev json-profile twitter --op stringify --top 20
     ./dev ab target/tmp/ab S/new/jf1-5 . 11            # A root, B root, runs
     M31_NEO_READER=~/homelab/repo-extractions/neo_reader ./dev nr-build --rev 1979e79 base=../neo-reader-libs head=.
     ./dev parity-run -n 11 --all
