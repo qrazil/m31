@@ -1,0 +1,4 @@
+corpus/errors/1829-stack-stored-in-an-arena.m31:14:29: cannot store the `Point` built on the stack at line 13 in an object that may live longer: it ends with its block; store `clone(..)` of it, or build it without `stack`
+   |
+14 |     Node count = arena.make(Node(point));
+   |                             ^

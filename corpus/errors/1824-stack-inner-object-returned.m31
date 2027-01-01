@@ -1,0 +1,17 @@
+// An object written inside another ends with the same block.
+type Point {
+    int x;
+    int y;
+}
+
+type Line {
+    Point first;
+    Point second;
+}
+
+Point work() {
+    Line line = stack(Line(Point(0, 0), Point(1, 1)));
+    return line.first;
+}
+
+print(work().x);

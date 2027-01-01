@@ -445,7 +445,7 @@ impl Lowerer {
             // is an expression lowered here, at each construction, so a
             // literal default builds a fresh collection for every object
             // rather than one shared by all of them.
-            let mut v = self.lower_slot(e, f, &module, self.make_arena)?;
+            let mut v = self.lower_slot(e, f, &module, self.place)?;
             if !self.accept(&mut v, f.ty) {
                 return Err(Diag::new(
                     e.span(),
@@ -465,7 +465,7 @@ impl Lowerer {
         self.push(Inst::Alloc {
             dst: obj,
             tid,
-            arena: None,
+            place: Place::Heap,
         });
         self.loop_built(tid, span);
         for (i, g) in given.into_iter().enumerate() {
@@ -485,7 +485,7 @@ impl Lowerer {
                 idx: i as u32,
                 val: v.val(),
             });
-            if self.make_arena.is_some() {
+            if self.place.arena().is_some() {
                 self.arena_hold(obj, v.val());
             }
         }
@@ -494,7 +494,9 @@ impl Lowerer {
         // fresh graph is frozen in place and one with a part held elsewhere
         // -- `Money(c, rates)` while `rates` is still a mutable local -- is
         // deep-copied and the copy frozen. It takes the +1 and returns one.
-        if self.is_const_type(ty) {
+        if self.is_const_type(ty) && self.on_stack(obj) {
+            self.freeze_here(obj, span)?;
+        } else if self.is_const_type(ty) {
             let d = self.new_val(IrTy::Ref(Rt::User(tid)));
             self.push(Inst::Call {
                 dst: Some(d),

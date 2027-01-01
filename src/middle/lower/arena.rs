@@ -4,7 +4,7 @@
 //! That is every object WRITTEN there, at any depth. A variable stays what
 //! and where it is, and what a function returns stays where the function put
 //! it: its body was lowered without an arena. So the rule needs no analysis.
-//! While the brackets are lowered `make_arena` is set, and `push`, which
+//! While the brackets are lowered `place` says so, and `push`, which
 //! every instruction goes through, sends each construction there.
 //!
 //! The runtime counts a reference between two objects of one arena in
@@ -16,7 +16,7 @@
 use super::{Lowerer, Val};
 use crate::front::ast::{Args, Expr, Ty};
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{self, Inst, IrTy, Value};
+use crate::middle::ir::{self, Inst, IrTy, Place, Value};
 
 impl Lowerer {
     pub(super) fn is_arena(&self, t: Ty) -> bool {
@@ -45,14 +45,14 @@ impl Lowerer {
                 "`make` takes one argument: the object to build in the arena",
             ));
         };
-        let outer = self.make_arena.replace(arena.val());
+        let outer = std::mem::replace(&mut self.place, Place::Arena(arena.val()));
         // A variable may name what an earlier `make` built.
         let earlier = std::mem::take(&mut self.arena_made);
         let v = match want {
             Some(t) => self.lower_expr_as(e, t),
             None => self.lower_expr(e),
         };
-        self.make_arena = outer;
+        self.place = outer;
         let made = std::mem::replace(&mut self.arena_made, earlier);
         let v = v?;
         // Whether a variant is an object, a static one or a plain value is
@@ -78,8 +78,8 @@ impl Lowerer {
     /// Turn `i` into the same construction in `arena`, if it is one.
     pub(super) fn build_in(&mut self, arena: Value, i: &mut Inst) {
         let made = match i {
-            Inst::Alloc { dst, arena: at, .. } => {
-                *at = Some(arena);
+            Inst::Alloc { dst, place, .. } => {
+                *place = Place::Arena(arena);
                 *dst
             }
             // A variant without a payload is one static object, and a value
@@ -88,10 +88,10 @@ impl Lowerer {
                 dst,
                 tid,
                 args,
-                arena: at,
+                place,
                 ..
             } if !args.is_empty() && !self.typedefs[*tid as usize].is_value => {
-                *at = Some(arena);
+                *place = Place::Arena(arena);
                 *dst
             }
             Inst::Call {

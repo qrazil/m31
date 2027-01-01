@@ -56,6 +56,7 @@ mod native;
 mod parser;
 mod refcount;
 mod simd;
+mod stack;
 mod text;
 mod types;
 mod views;

@@ -1009,6 +1009,13 @@ impl Lowerer {
     }
 
     fn not_constant(&self, e: &Expr) -> Diag {
+        if matches!(e, Expr::Call(n, ..) if n == "stack") {
+            return Diag::new(
+                e.span(),
+                "a module constant lives as long as the program, and `stack` is for an object \
+                 that ends with its block; leave out `stack`",
+            );
+        }
         Diag::new(
             e.span(),
             "not a constant expression: a constant's value is computed by the \

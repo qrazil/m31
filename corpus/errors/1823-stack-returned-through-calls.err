@@ -1,0 +1,4 @@
+corpus/errors/1823-stack-returned-through-calls.m31:17:5: cannot return the `Point` built on the stack at line 15: it ends with its block; return `clone(..)` of it, or build it without `stack`
+   |
+17 |     return picked;
+   |     ^

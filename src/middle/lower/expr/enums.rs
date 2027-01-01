@@ -117,7 +117,7 @@ impl Lowerer {
             tid,
             tag: tag as u32,
             args: vals.clone(),
-            arena: None,
+            place: Place::Heap,
         });
         if self.arena_made.contains(&d) {
             for v in vals {

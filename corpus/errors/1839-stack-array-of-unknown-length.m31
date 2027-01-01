@@ -1,0 +1,7 @@
+// The size of a frame is known when the program is compiled.
+void work(int count) {
+    Array<int> other = stack([0; count]);
+    print(other[0]);
+}
+
+work(3);

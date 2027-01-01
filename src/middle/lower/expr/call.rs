@@ -93,7 +93,7 @@ impl Lowerer {
         let slots = self.bind_args(key, &params, args, span)?;
         let mut vals = Vec::new();
         for (a, p) in slots.iter().zip(params.iter()) {
-            let mut v = self.lower_slot(a, p, &module, None)?;
+            let mut v = self.lower_slot(a, p, &module, Place::Heap)?;
             if !self.accept(&mut v, p.ty) {
                 return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
             }
@@ -457,7 +457,7 @@ impl Lowerer {
         // argument is lowered in the method's own module (`lower_slot`).
         let mut vals = vec![o.val()];
         for (a, p) in slots.iter().zip(params.iter()) {
-            let mut v = self.lower_slot(a, p, &module, None)?;
+            let mut v = self.lower_slot(a, p, &module, Place::Heap)?;
             if !self.accept(&mut v, p.ty) {
                 return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
             }
@@ -544,7 +544,7 @@ impl Lowerer {
     /// default resolved against the caller's module, and a default naming
     /// `y` read whatever the caller happened to call `y`.
     ///
-    /// `arena` is where a default builds. A field's is part of the
+    /// `place` is where a default builds. A field's is part of the
     /// construction and goes where that does; a parameter's is the
     /// function's own and builds on the heap.
     pub(in crate::middle::lower) fn lower_slot(
@@ -552,7 +552,7 @@ impl Lowerer {
         a: &Expr,
         p: &Param,
         module: &str,
-        arena: Option<Value>,
+        place: Place,
     ) -> Result<Val, Diag> {
         let is_default = p.default.as_ref().is_some_and(|d| std::ptr::eq(d, a));
         if !is_default {
@@ -566,7 +566,9 @@ impl Lowerer {
         let saved_module = std::mem::replace(&mut self.cur_module, module.clone());
         let saved_scopes = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
         let saved_recv = self.recv.take();
-        let saved_arena = std::mem::replace(&mut self.make_arena, arena);
+        let saved_place = std::mem::replace(&mut self.place, place);
+        let saved_lazy = self.lazily;
+        self.lazily = saved_lazy.or(Some(super::super::stack::DEFAULT));
         let r = self.lower_expr_as(a, p.ty).and_then(|mut v| {
             if self.accept(&mut v, p.ty) {
                 Ok(v)
@@ -577,7 +579,8 @@ impl Lowerer {
         self.cur_module = saved_module;
         self.scopes = saved_scopes;
         self.recv = saved_recv;
-        self.make_arena = saved_arena;
+        self.place = saved_place;
+        self.lazily = saved_lazy;
         // Its span is a line of the declaring file, so the error is too.
         r.map_err(|d| d.in_module(&module))
     }
@@ -788,6 +791,10 @@ impl Lowerer {
         // aliases; this is the explicit way to get a second object. Shallow
         // because a deep copy would have to decide what copying each field
         // means, which is a question only the program can answer.
+        if name == "stack" {
+            return self.lower_stack(args, None, span);
+        }
+
         if name == "clone" {
             if args.pos.len() != 1 || !args.named.is_empty() {
                 return Err(Diag::new(span, "`clone` takes one argument"));
@@ -797,7 +804,21 @@ impl Lowerer {
             let builtin = self.seq_elem(v.ty).is_some()
                 || self.map_kv(v.ty).is_some()
                 || matches!(self.underlying(v.ty), Ty::Str | Ty::Bytes);
-            if builtin && self.make_arena.is_some() {
+            if self.arenas && self.place == Place::Stack {
+                let tid = self.irty(v.ty).type_id();
+                if tid.is_some_and(|t| self.may_link(t)) {
+                    return Err(Diag::new(
+                        span,
+                        format!(
+                            "a copy of {} cannot be built on the stack in a program with \
+                             arenas: in an arena, `clone` copies what the object is linked to \
+                             as well",
+                            self.a_ty(v.ty)
+                        ),
+                    ));
+                }
+            }
+            if builtin && self.place != Place::Heap {
                 return Ok(self.rt_value("rt_clone", vec![v.val()], v.ty));
             }
             if self.seq_elem(v.ty).is_some() {
@@ -888,7 +909,7 @@ impl Lowerer {
             // what it is linked to inside its loop group along, into a new
             // arena. What is not is copied as below, so its loops have been
             // reported where the original was built.
-            if self.arenas && !self.typedefs[tid as usize].is_value {
+            if self.arenas && self.place != Place::Stack && !self.typedefs[tid as usize].is_value {
                 return Ok(self.rt_value("rt_clone", vec![v.val()], v.ty));
             }
             self.loop_built(tid, span);
@@ -912,6 +933,7 @@ impl Lowerer {
                     dst: d,
                     src: v.val(),
                     tid,
+                    place: Place::Heap,
                 });
                 self.stmt_temps.push(d);
                 return Ok(Val::new(d, v.ty, true));
@@ -924,7 +946,7 @@ impl Lowerer {
             self.push(Inst::Alloc {
                 dst: d,
                 tid,
-                arena: None,
+                place: Place::Heap,
             });
             for i in 0..n {
                 let (_, fty) = self.typedefs[tid as usize].fields[i].clone();
@@ -1031,7 +1053,7 @@ impl Lowerer {
 
         let mut vals = Vec::new();
         for (i, (a, p)) in slots.iter().zip(params.iter()).enumerate() {
-            let mut v = self.lower_slot(a, p, &module, None)?;
+            let mut v = self.lower_slot(a, p, &module, Place::Heap)?;
             if !self.accept(&mut v, p.ty) {
                 return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
             }

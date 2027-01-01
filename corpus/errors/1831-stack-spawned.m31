@@ -1,0 +1,13 @@
+// A new thread may run longer than the block.
+type Point {
+    int x;
+    int y;
+}
+
+void show(List<Point> point) {
+    print(point.size());
+}
+
+Point point = stack(Point(1, 2));
+List<Point> points = [point];
+spawn show(points);

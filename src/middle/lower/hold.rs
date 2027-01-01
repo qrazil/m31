@@ -61,7 +61,13 @@ impl Lowerer {
     pub(super) fn hold(&mut self, e: &Expr, v: Val, later: bool) -> Val {
         // `is_managed`, not `is_ref`: a value enum is a copy, so there is no
         // place for it to be borrowed FROM and nothing to hold.
-        if !later || v.owned || v.v.is_none() || !self.is_managed(v.ty) || self.stable(e) {
+        if !later
+            || v.owned
+            || v.v.is_none()
+            || !self.is_managed(v.ty)
+            || self.stable(e)
+            || self.on_stack(v.val())
+        {
             return v;
         }
         let val = v.val();

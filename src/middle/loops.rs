@@ -223,6 +223,7 @@ pub fn inst_dsts(i: &Inst) -> Vec<Value> {
         | Spawn { .. }
         | RcInc { .. }
         | RcDec { .. }
+        | StackEnd { .. }
         | Site { .. } => {
             vec![]
         }
@@ -239,20 +240,22 @@ pub fn inst_uses_mut(i: &mut Inst, mut g: impl FnMut(&mut Value)) {
         | SConst { .. }
         | KConst { .. }
         | Site { .. } => {}
-        Alloc { arena, .. } => arena.iter_mut().for_each(g),
+        Alloc { place, .. } => place.arena_mut().into_iter().for_each(g),
         Arith { lhs, rhs, .. } | ICmp { lhs, rhs, .. } => {
             g(lhs);
             g(rhs);
         }
-        Not { src, .. }
-        | BitCount { src, .. }
-        | EnumClone { src, .. }
-        | ToIface { src, .. }
-        | ParseInto { src, .. } => g(src),
+        Not { src, .. } | BitCount { src, .. } | ToIface { src, .. } | ParseInto { src, .. } => {
+            g(src)
+        }
         Call { args, .. } | CallIface { args, .. } | Spawn { args, .. } | Simd { args, .. } => {
             args.iter_mut().for_each(g)
         }
-        EnumPack { args, arena, .. } => args.iter_mut().chain(arena).for_each(g),
+        EnumClone { src, place, .. } => {
+            g(src);
+            place.arena_mut().into_iter().for_each(g);
+        }
+        EnumPack { args, place, .. } => args.iter_mut().chain(place.arena_mut()).for_each(g),
         EnumTag { obj, .. }
         | EnumPayload { obj, .. }
         | EnumTake { obj, .. }
@@ -262,6 +265,7 @@ pub fn inst_uses_mut(i: &mut Inst, mut g: impl FnMut(&mut Value)) {
             g(val);
         }
         RcInc { val } | RcDec { val } => g(val),
+        StackEnd { vals, .. } => vals.iter_mut().for_each(g),
     }
 }
 

@@ -1,0 +1,12 @@
+// A function cannot return what it built in its own frame.
+type Point {
+    int x;
+    int y;
+}
+
+Point make_one() {
+    Point point = stack(Point(1, 2));
+    return point;
+}
+
+print(make_one().x);

@@ -180,6 +180,17 @@ comes with `rt_arena_hold(object, value)`, and each reference taken out of one
 with `rt_arena_unhold(object, value)` (src/middle/lower/arena.rs,
 runtime/arena.c).
 
+The same constructions may say `on stack`, and the runtime functions have a
+third name, `rt_list_new_on`: the object is in the frame of the function, in a
+place that the emitter declares for each such instruction. Its references are
+not counted; `rc_inc` and `rc_dec` do nothing when they meet one. Its end is
+written out, on each way out of the block: a call of its destructor,
+`stack_dying v`, the release of what it holds (`rt_stack_drop(v)` where only
+the runtime knows), and after all locals of the block `stack_dead v..`. Between
+the two nothing but releases may use it, after the second nothing at all. That
+is checked before the loop passes (src/middle/stack.rs), for every value that
+may be the object or lead to it.
+
 ## 4. Two forms of the IR
 
 The IR is valid in two states, and the distinction matters:

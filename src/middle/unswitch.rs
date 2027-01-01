@@ -273,6 +273,7 @@ fn rename_dsts(i: &mut Inst, vmap: &HashMap<Value, Value>) {
         | Spawn { .. }
         | RcInc { .. }
         | RcDec { .. }
+        | StackEnd { .. }
         | Site { .. } => {}
     }
 }

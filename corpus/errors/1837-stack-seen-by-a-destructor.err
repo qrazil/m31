@@ -1,0 +1,4 @@
+corpus/errors/1837-stack-seen-by-a-destructor.m31:19:25: a destructor that runs at the end of the block may look at this `Node` after it was released; declare what refers to it after it, or build it without `stack`
+   |
+19 |     Node second = stack(Node("b"));
+   |                         ^

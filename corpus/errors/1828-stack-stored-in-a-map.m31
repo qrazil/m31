@@ -1,0 +1,12 @@
+// So does a map the caller gave.
+type Point {
+    int x;
+    int y;
+}
+
+void fill(Map<str, Point> points) {
+    Point point = stack(Point(1, 2));
+    points.set("a", point);
+}
+
+fill({});

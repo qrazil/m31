@@ -1,0 +1,13 @@
+// Nor something that leads to it, past a `?`.
+type Node {
+    int x;
+    Option<Node> next = Option<Node>.None;
+}
+
+Option<Node> find(Option<int> given) {
+    Node node = stack(Node(1));
+    int got = given?;
+    return Option<Node>.Some(node);
+}
+
+print(find(Option<int>.None).is_some());

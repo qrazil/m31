@@ -138,9 +138,12 @@ It also keeps `ref` as the only managed type in the IR, which is already the
 design.
 
 **The cost, stated plainly:** a two-field `Point` becomes a heap allocation,
-where Go or C would put it in a register or on the stack. The answer is
-compiler unboxing for provably non-escaping values — an optimisation, not a
-language feature, and therefore addable after the freeze.
+where Go or C would put it in a register or on the stack. The answer is to
+say so where it matters: `stack(Point(1, 2))` builds the object in the frame,
+and the compiler checks that nothing refers to it after its block
+(reference §7.7). It is the same type, used in the same way. An optimisation
+that moves objects there on its own was considered and rejected: whether it
+applies would depend on details of a callee, and nobody could see it.
 
 Value structs were considered and **rejected**: they are a second concept, a
 second set of rules for assignment and argument passing, and eventually a

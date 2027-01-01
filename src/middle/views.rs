@@ -418,7 +418,7 @@ fn edges(t: &Term) -> Vec<(super::ir::BlockId, &Vec<Value>)> {
 
 /// A function as a reader calls it: `f` for `lib#f`, `Box.get` for
 /// `lib#Box.get`, and without the types of an instantiation.
-fn called(func: &str) -> String {
+pub fn called(func: &str) -> String {
     let plain = |s: &str| s.split('$').next().unwrap_or(s).to_string();
     match func.split_once('.') {
         Some((t, name)) => format!("{}.{}", plain(bare(t)), plain(name)),
@@ -713,9 +713,11 @@ fn private(f: &Func, v: Value, keeps: Option<&Keeps>, index: &HashMap<&str, usiz
     let lent = |x: Fate| !(x.stored() || x.returned());
     let ok = |i: &Inst| match i {
         _ if fresh(i) => true,
-        Inst::LoadField { .. } | Inst::RcInc { .. } | Inst::RcDec { .. } | Inst::Site { .. } => {
-            true
-        }
+        Inst::LoadField { .. }
+        | Inst::RcInc { .. }
+        | Inst::RcDec { .. }
+        | Inst::StackEnd { .. }
+        | Inst::Site { .. } => true,
         Inst::StoreField { val, .. } => *val != v,
         Inst::CallIface { slot, args, .. } => args
             .iter()
@@ -845,6 +847,7 @@ fn front(m: &mut Module, types: &Types) {
                     insts: vec![vec![at]],
                     terms: vec![at],
                     params: old.params.clone(),
+                    ..Source::default()
                 };
                 fronts.push((front, source));
                 name
@@ -1150,7 +1153,7 @@ fn drop_checks(m: &mut Module, types: &Types, keeps: Option<&Keeps>) {
                 }
                 Inst::Call { func, args, .. } => {
                     let (func, args) = without_arena(func, args);
-                    if func != "rt_freeze_enter" && func != "rt_snapshot" {
+                    if !matches!(func, "rt_freeze_enter" | "rt_snapshot" | "rt_stack_freeze") {
                         continue;
                     }
                     locked.join(&types.reach(f.ty_of(args[0])));

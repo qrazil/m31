@@ -5,7 +5,7 @@ use super::Val;
 use super::{stmt_span, Binding, Frozen, LoopCtx, Lowerer, PayloadBind};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{ArithOp, BlockId, Cmp, Inst, IrTy, Term, Value};
+use crate::middle::ir::{ArithOp, BlockId, Cmp, Inst, IrTy, Place, Term, Value};
 use std::collections::HashMap;
 
 impl Lowerer {
@@ -44,7 +44,7 @@ impl Lowerer {
                     return Err(Diag::new(init.span(), self.mismatch(*ty, val.ty)));
                 }
                 self.check_shadow(name, *span)?;
-                let snapshot = *is_const && self.const_snapshots(*ty);
+                let mut snapshot = *is_const && self.const_snapshots(*ty);
                 if snapshot {
                     self.refuse_const_resource(*ty, *span)?;
                     // A value enum holding a reference has no object for
@@ -52,6 +52,18 @@ impl Lowerer {
                     if self.is_counted_value(*ty) {
                         return Err(self.box_it(*ty, *span, "be bound by `const`"));
                     }
+                }
+                if snapshot
+                    && matches!(init, Expr::Call(n, ..) if n == "stack")
+                    && self.on_stack(val.val())
+                {
+                    // New, and nothing else can change it: frozen in place.
+                    self.freeze_here(val.val(), init.span())?;
+                    self.snapshots.push(val.val());
+                    snapshot = false;
+                }
+                if *is_const && self.underlying(*ty) == Ty::Int {
+                    self.note_const(val.val());
                 }
                 // The local must hold a +1. A borrowed source needs one added;
                 // an owned temp is handed straight over, so drop it from the
@@ -85,6 +97,7 @@ impl Lowerer {
                     .last_mut()
                     .unwrap()
                     .insert(name.clone(), (*ty, bound, *is_const));
+                self.note_assigned(name, bound, *span);
                 self.flush_temps();
                 Ok(())
             }
@@ -219,6 +232,7 @@ impl Lowerer {
                     }
                 }
                 self.rebind(name, val.val());
+                self.note_assigned(name, val.val(), *span);
                 self.flush_temps();
                 Ok(())
             }
@@ -433,7 +447,7 @@ impl Lowerer {
                 let mut vals = Vec::new();
                 for (a, p) in slots.iter().zip(params.iter()) {
                     let mark = self.stmt_temps.len();
-                    let v = self.lower_slot(a, p, &module, None)?;
+                    let v = self.lower_slot(a, p, &module, Place::Heap)?;
                     self.refuse_simd_outside_locals(v.ty, a.span(), "a spawn argument")?;
                     self.refuse_borrowed_spawn_arg(a, p)?;
                     if !self.assignable(v.ty, p.ty) {
@@ -1086,7 +1100,10 @@ impl Lowerer {
             self.rebind(name, *p);
         }
 
-        let c = self.lower_expr(cond)?;
+        let lazy = self.lazily.replace("the condition of a `while`");
+        let c = self.lower_expr(cond);
+        self.lazily = lazy;
+        let c = c?;
         if c.ty != Ty::Bool {
             return Err(Diag::new(
                 cond.span(),

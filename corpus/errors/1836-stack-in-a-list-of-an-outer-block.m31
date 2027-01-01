@@ -1,0 +1,16 @@
+// So would a list of an outer block.
+type Point {
+    int x;
+    int y;
+}
+
+void work() {
+    List<Point> all = [];
+    for (int round in 0 .. 3) {
+        Point point = stack(Point(round, 1));
+        all.push(point);
+    }
+    print(all.size());
+}
+
+work();

@@ -1,0 +1,4 @@
+corpus/errors/1825-stack-array-element-returned.m31:9:5: cannot return the `Point` built on the stack at line 8: it ends with its block; return `clone(..)` of it, or build it without `stack`
+  |
+9 |     return points[1];
+  |     ^

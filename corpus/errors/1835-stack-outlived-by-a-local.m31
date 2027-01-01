@@ -1,0 +1,18 @@
+// A local of an outer block would refer to an iteration that is over.
+type Point {
+    int x;
+    int y;
+}
+
+void work() {
+    Point best = Point(0, 0);
+    for (int round in 0 .. 3) {
+        Point point = stack(Point(round, 1));
+        if (point.x > best.x) {
+            best = point;
+        }
+    }
+    print(best.x);
+}
+
+work();

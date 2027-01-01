@@ -4,7 +4,7 @@
 use super::{a_or_an, Lowerer, Val, BUILTIN_FNS};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{ArithOp, Cmp, Inst, IrTy, Rt, Term, Value};
+use crate::middle::ir::{ArithOp, Cmp, Inst, IrTy, Place, Rt, Term, Value};
 use std::collections::HashMap;
 
 mod call;
@@ -42,20 +42,32 @@ impl Lowerer {
                 self.make_want = Some(want);
                 self.lower_expr(e)
             }
+            // As a literal in its brackets, one in `stack(..)`.
+            Expr::Call(name, args, span) if name == "stack" => {
+                let at = self.stand_at(*span);
+                let v = self.lower_stack(args, Some(want), *span);
+                (self.cur_line, self.cur_span) = at;
+                v
+            }
             _ => self.lower_expr(e),
         }
+    }
+
+    /// What is lowered now is written at `span`; where it was before.
+    fn stand_at(&mut self, span: Span) -> (u32, Span) {
+        let saved = (self.cur_line, self.cur_span);
+        if span.line > 0 {
+            self.cur_line = span.line;
+            self.cur_span = span;
+        }
+        saved
     }
 
     pub(super) fn lower_expr(&mut self, e: &Expr) -> Result<Val, Diag> {
         // Heap watch counts an allocation against the line of the
         // expression that makes it (`Lowerer::push`); a sub-expression on a
         // line of its own does not move its parent's.
-        let saved = (self.cur_line, self.cur_span);
-        let span = e.span();
-        if span.line > 0 {
-            self.cur_line = span.line;
-            self.cur_span = span;
-        }
+        let saved = self.stand_at(e.span());
         let r = self.lower_expr_here(e);
         (self.cur_line, self.cur_span) = saved;
         r

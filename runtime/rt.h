@@ -79,8 +79,13 @@
 #define RC_ARENA_MARK (UINT32_C(1) << 31)
 #define RC_ARENA_NOTED (UINT32_C(1) << 30)
 #define RC_ARENA_GROUP (RC_ARENA_NOTED - 1)
-/* Reserved: the object is in a stack frame or a flat list: not counted. */
+/* The object is in a stack frame (`stack(..)`, docs/reference.md §7.7) or,
+ * later, in a flat list. Nobody counts its references: the compiler has
+ * checked that none outlives it, and writes its end out (rt_stack_drop). Its
+ * `rc` is RC_STACK_LIVE, so that it never reads as 1, and 0 once its block
+ * has ended in a -DRC_DEBUG build (rt_stack_dead). */
 #define RC_F_STACK 0x04u
+#define RC_STACK_LIVE (UINT32_C(1) << 31)
 #define RC_F_UNCOUNTED (RC_F_IMMORTAL | RC_F_ARENA | RC_F_STACK)
 
 /* `spare` of an object on the heap is two fields, and whoever reads one of
@@ -364,6 +369,13 @@ static inline const TypeInfo *rt_hw_ty(const Obj *o) {
 #define RT_STATIC_HDR(tag, ti) { 0, RC_F_IMMORTAL | RC_F_FROZEN, (tag), 0 }
 #endif
 
+/* The header of an object in a stack frame. */
+#if RT_HEAPWATCH
+#define RT_STACK_HDR(ti) ((Obj){ .rc = RC_STACK_LIVE, .flags = RC_F_STACK, .hw = (uint64_t)(uintptr_t)(ti) })
+#else
+#define RT_STACK_HDR(ti) ((Obj){ .rc = RC_STACK_LIVE, .flags = RC_F_STACK })
+#endif
+
 /* `o` really is a `type`: the check that emitted code and the runtime pass
  * the right record around, in a build that has both of them to compare. */
 #if RT_HEAPWATCH && defined(RC_DEBUG)
@@ -530,7 +542,7 @@ struct RtArena {
 typedef struct {
     Obj     *arena;
     uint32_t group;
-} RtPlace;
+} RtPlace; /* or `arena` is an object's own place in a frame, its header written */
 #define RT_HEAP ((RtPlace){ NULL, 0 })
 
 extern const TypeInfo rt_arena_type, rt_arena_ord_type;
@@ -634,9 +646,20 @@ static inline void rt_arena_unhold(Obj *h, Obj *c) {
 }
 #endif
 
+#ifdef RC_DEBUG
+__attribute__((cold)) _Noreturn void rt_stack_gone_trap(void);
+#define RT_STACK_ALIVE(o)                                                          \
+    do {                                                                           \
+        if (((o)->flags & RC_F_STACK) != 0 && (o)->rc == 0) rt_stack_gone_trap();  \
+    } while (0)
+#else
+#define RT_STACK_ALIVE(o) ((void)0)
+#endif
+
 static inline void rc_inc(Obj *o) {
     RT_COUNT_RC(false);
     if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
+        RT_STACK_ALIVE(o);
         RT_ARENA_RETAIN(o);
         return;
     }
@@ -647,6 +670,7 @@ static inline void rc_dec(Obj *o, const TypeInfo *ty) {
     RT_COUNT_RC(true);
     RT_CHECK_TY(o, ty);
     if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
+        RT_STACK_ALIVE(o);
         RT_ARENA_RELEASE(o);
         return;
     }
@@ -660,6 +684,25 @@ static inline void rc_dec(Obj *o, const TypeInfo *ty) {
     if (__builtin_expect(--o->rc == 0, 0)) rc_release_last(o, ty);
 #endif
 }
+
+/* The end of an object in a stack frame: what it holds is released, in the
+ * order rc_dec would have released it. Its own memory goes with the frame.
+ * For a collection and a copied enum; what a struct holds the compiler
+ * releases itself. */
+void rt_stack_drop(Obj *o, const TypeInfo *ty);
+
+/* An object in a stack frame that is not to change any more. */
+static inline void rt_stack_freeze(Obj *o) {
+    o->flags |= RC_F_FROZEN;
+}
+
+/* The block of an object in a frame has ended. Nothing looks at its `size`
+ * bytes again; a -DRC_DEBUG build makes sure that somebody who does is found. */
+#ifdef RC_DEBUG
+void rt_stack_dead(Obj *o, size_t size);
+#else
+#define rt_stack_dead(o, size) ((void)(o), (void)(size))
+#endif
 
 /* How deep objects free each other directly before the rest goes to the
  * queue. Data decides how long a chain is, and everything here has to fit in
@@ -697,6 +740,7 @@ static inline void rc_dec_to(Obj *o, const TypeInfo *ty, void (*release)(Obj *))
     RT_CHECK_TY(o, ty);
     (void)ty;
     if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
+        RT_STACK_ALIVE(o);
         RT_ARENA_RELEASE(o);
         return;
     }
@@ -1792,6 +1836,12 @@ extern _Thread_local uintptr_t rt_stack_limit;
  * requirement explicitly and survives a future build-flag change that this
  * comment might not get read before. */
 __attribute__((noinline)) void rt_stack_check(void);
+
+/* The same with `size` bytes more: what a function asks that is about to
+ * call one with a frame that could reach past the guard zone. The probe of
+ * that one would come too late, when the call to it has already written
+ * below the stack (src/back/emit_c/func.rs, FRAME_ASKS). */
+__attribute__((noinline)) void rt_stack_check_frame(size_t size);
 
 /* Called when the probe fires: the thread ran off the end of its stack.
  * Traps with a clear message. Defined in rt.c. */

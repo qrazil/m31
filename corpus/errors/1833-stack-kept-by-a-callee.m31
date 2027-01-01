@@ -1,0 +1,24 @@
+// A method that gives its argument to another that keeps it.
+type Point {
+    int x;
+    int y;
+}
+
+type Keep {
+    List<Point> all = [];
+}
+
+void Keep.add(Point point) {
+    all.push(point);
+}
+
+void Keep.twice(Point point) {
+    add(point);
+}
+
+void work(Keep got) {
+    Point point = stack(Point(1, 2));
+    got.twice(point);
+}
+
+work(Keep());
