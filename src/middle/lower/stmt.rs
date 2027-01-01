@@ -1324,9 +1324,10 @@ impl Lowerer {
             ));
         };
 
+        let lent = self.is_param(sc.val()) || super::hold::is_lent(scrutinee);
         if sc.owned {
             self.stmt_temps.retain(|t| *t != sc.val());
-        } else if !self.is_param(sc.val()) {
+        } else if !lent {
             self.rc_inc(sc.val());
         }
         self.scopes
@@ -1335,7 +1336,7 @@ impl Lowerer {
             .insert(hold.clone(), (sc.ty, sc.val(), true));
         // A parameter is held by the caller for the whole call, and an enum
         // never changes, so nothing an arm does can end it or its payload.
-        if !self.is_param(sc.val()) {
+        if !lent {
             self.owned.last_mut().unwrap().push(hold.clone());
         }
 

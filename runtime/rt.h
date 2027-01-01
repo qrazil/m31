@@ -1631,7 +1631,10 @@ int64_t rt_map_get(Obj *o, int64_t k);
 RtIface rt_map_get2(Obj *o, int64_t k);
 bool    rt_map_has(Obj *o, int64_t k);
 void    rt_map_remove(Obj *o, int64_t k);
-int64_t rt_map_len(Obj *o);
+RT_ACCESSOR int64_t rt_map_len(Obj *o) {
+    return ((const Map *)o)->len;
+}
+
 Obj    *rt_map_keys(Obj *o);
 Obj    *rt_map_values(Obj *o);
 void    rt_map_clear(Obj *o);
@@ -1654,6 +1657,76 @@ Obj    *rt_insmap_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_t
 /* lib/encoding/json.m31 (rt.c). */
 void    rt_list_take(Obj *l, Obj *from, int64_t start);
 void    rt_map_take(Obj *m, Obj *names, int64_t start, Obj *values);
+
+/* What json.stringify walks a document with: the entries of a list or of an
+ * OrderedMap by position, each read where it is. Where an entry was removed
+ * there is a slot without one. */
+RT_ACCESSOR int64_t rt_map_slots(Obj *o) {
+    return ((const Map *)o)->used;
+}
+
+RT_ACCESSOR bool rt_has_slot(Obj *o, int64_t i) {
+    const Map *m = (const Map *)o;
+    if (i < 0 || i >= m->used) rt_trap("index out of range");
+    return m->slots[i].state == SLOT_FULL;
+}
+
+RT_ACCESSOR Obj *rt_key_at(Obj *o, int64_t i) {
+    if (!rt_has_slot(o, i)) rt_trap("index out of range");
+    return (Obj *)(intptr_t)((const Map *)o)->slots[i].k;
+}
+
+/* Of `members` if there is no `i` in `items`, which is then empty. */
+RT_ACCESSOR Obj *rt_entry_at(Obj *items, Obj *members, int64_t i) {
+    const Lst *l = (const Lst *)items;
+    const Map *m = (const Map *)members;
+    if (i >= 0 && i < l->len) return (Obj *)(intptr_t)l->data[i];
+    if (i < 0 || i >= m->used) rt_trap("index out of range");
+    return (Obj *)(intptr_t)m->slots[i].v;
+}
+
+/* Text written into a `bytes` that has the room for it already
+ * (lib/encoding/json.m31, lib/__floatfmt.m31). */
+RT_ACCESSOR void rt_put_word(Obj *o, int64_t at, int64_t word) {
+    rt_check_mutable(o);
+    Bytes *b = (Bytes *)o;
+    if (at < 0 || at > b->len - 8) rt_trap("index out of range");
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    word = (int64_t)__builtin_bswap64((uint64_t)word);
+#endif
+    __builtin_memcpy(b->data + at, &word, 8);
+}
+
+/* A block of 16 bytes may be read past the end of an object if it does not
+ * reach the next page. Not in a build that reports such a read. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define RT_READS_PAST 0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define RT_READS_PAST 0
+#endif
+#endif
+#ifndef RT_READS_PAST
+#define RT_READS_PAST 1
+#endif
+
+/* The 16 bytes from `out[at]` on become the ones of `text` from `from` on.
+ * Where the text ends before that, the rest of them is anything. */
+RT_ACCESSOR void rt_put_text(Obj *o, int64_t at, Obj *text, int64_t from) {
+    rt_check_mutable(o);
+    Bytes *b = (Bytes *)o;
+    const Str *s = (const Str *)text;
+    if (at < 0 || at > b->len - 16 || from < 0 || from > s->len) rt_trap("index out of range");
+    const char *src = s->data + from;
+    if (s->len - from >= 16 || (RT_READS_PAST && ((uintptr_t)src & 4095) <= 4096 - 16)) {
+        __builtin_memcpy(b->data + at, src, 16);
+    } else {
+        __builtin_memcpy(b->data + at, src, (size_t)(s->len - from));
+    }
+}
+
+void    rt_bytes_room(Obj *o, int64_t size); /* at least `size` long; what is new is anything */
+Obj    *rt_bytes_to_text(Obj *o, int64_t to);
 Obj    *rt_insmap_clone(Obj *o);
 void    rt_insmap_set(Obj *o, int64_t k, int64_t v);
 void    rt_insmap_set2(Obj *o, int64_t k, RtIface v);

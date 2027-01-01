@@ -1,0 +1,102 @@
+import encoding.json;
+
+/* `json.stringify` writes the outer levels by calls within calls and what is
+ * nested deeper from a list. Documents on both sides of that step, compact and
+ * indented, and the errors from either. */
+
+str written(json.Value value, int indent) {
+    match (json.stringify(value, indent: indent)) {
+        case Ok(str text): {
+            return text;
+        }
+        case Err(json.Error failure): {
+            return failure.to_str();
+        }
+    }
+}
+
+json.Value read(str text) {
+    match (json.parse(text)) {
+        case Ok(json.Value document): {
+            return document;
+        }
+        case Err(json.Error failure): {
+            trap(failure.to_str());
+        }
+    }
+}
+
+/* `depth` containers around `core`, lists and maps in turn, with something
+ * before and after the next one. */
+str nested(str core, int depth) {
+    str text = core;
+    for (int level in 0 .. depth) {
+        if (level % 3 == 0) {
+            text = "{\"a\":" + level.to_str() + ",\"b\\n\":" + text + ",\"c\":[]}";
+        } else if (level % 3 == 1) {
+            text = "[" + text + "]";
+        } else {
+            text = "[true,{}," + text + "," + text.size().to_str() + "]";
+        }
+    }
+    return text;
+}
+
+List<int> depths = [0, 1, 2, 30, 31, 32, 33, 34, 35, 70];
+for (int depth in depths) {
+    str text = nested("{\"x\":[1,2.5,null]}", depth);
+    json.Value document = read(text);
+    str pretty = written(document, 1);
+    bool is_same = written(document, 0) == text && written(read(pretty), 0) == text;
+    print(depth.to_str() + " " + is_same.to_str() + " " + pretty.split("\n").size().to_str());
+}
+print(written(read(nested("[{}]", 3)), 2));
+// The depth bound, from both sides.
+Arena arena = Arena();
+List<int> bounds = [9998, 9999];
+for (int depth in bounds) {
+    json.Value core = arena.make(json.Value.Array([json.Value.Int(1)]));
+    for (int level in 0 .. depth) {
+        core = arena.make(json.Value.Array([core]));
+    }
+    print(written(core, 0).size());
+    core = arena.make(json.Value.Array([core]));
+    str deeper = written(core, 0);
+    print(deeper.size().to_str() + " " + deeper.substr(0, 20));
+}
+// Brackets that close one after the other, wherever the buffer ends.
+bool is_closed = true;
+for (int depth in 1 .. 1200) {
+    str text = "[".repeat(depth) + "]".repeat(depth);
+    is_closed = is_closed && written(read(text), 0) == text;
+}
+print(is_closed);
+// A float that JSON cannot spell, near and deep, and members taken away.
+float zero = 0.0;
+json.Value spoiled = arena.make(json.Value.Object({"bad": json.Value.Float(1.0 / zero)}));
+print(written(spoiled, 0));
+for (int level in 0 .. 40) {
+    spoiled = arena.make(json.Value.Array([spoiled]));
+}
+print(written(spoiled, 0));
+json.Value thinned = arena.make(json.Value.Object({"a": json.Value.Int(1), "b": json.Value.Int(2), "c": json.Value.Int(3)}));
+thinned.members().remove("a");
+print(written(thinned, 0));
+thinned.members().remove("c");
+print(written(thinned, 0));
+thinned.members().remove("b");
+print(written(thinned, 4) + written(arena.make(json.Value.Array([thinned])), 1));
+// Every length of string around the sixteen bytes looked at together.
+List<str> lasts = ["", "\"", "\\", "\n", "\u{1}", "é", "\u{1f}x"];
+for (str last in lasts) {
+    bool is_same = true;
+    for (int length in 0 .. 50) {
+        str text = "k".repeat(length) + last + "m".repeat(length % 7);
+        str quoted = written(json.Value.Str(text), 0);
+        is_same = is_same && read(quoted).text().or("?") == text && quoted.size() >= text.size() + 2;
+    }
+    print(is_same);
+}
+print(written(json.Value.Str("\u{0}\u{7}\u{8}\t\n\u{b}\u{c}\r\u{1f} \u{7f}/"), 0));
+print(written(read("[0,7,10,99999999,100000000,123456789012,10000000000000000,-1,-100000000,-9223372036854775808,9223372036854775807]"), 0));
+print(written(read("[0.0,-0.0,1.0,100.0,-2500.0,12345678.25,1234567890123456.5,1e17,1.5e300,5e-324,0.0001,0.00001,-0.00012345,1e-7]"), 0));

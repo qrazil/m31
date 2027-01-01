@@ -135,10 +135,8 @@ def has(text, *parts):
     return any(p in text for p in parts)
 
 
-KEY_LISTS = "  of all rows: making and freeing the key and value lists"
-STRINGIFY = ["key and value lists", "allocation and free", "reference counting",
-             "number formatting", "escape scan", "output append", "buffer growth (realloc)",
-             "final utf8 check and copy", "stack probe", "writer logic", "other", KEY_LISTS]
+STRINGIFY = ["allocation and free", "reference counting", "number formatting", "string scan and copy",
+             "buffer growth (realloc)", "stack probe", "writer logic", "other"]
 
 
 def stringify_category(f):
@@ -149,34 +147,19 @@ def stringify_category(f):
                                "rt_buf_free", "lst_sized")
                  or f.name.startswith(("drop_T", "free_T")) or "bytes_drop" in f.name)
     if allocates:
-        if "realloc" in f.name and ("bytes_reserve" in f.caller_inlined or "rt_bytes_push" in near):
+        if "realloc" in f.name and ("bytes_reserve" in f.caller_inlined or "rt_bytes_room" in near):
             return "buffer growth (realloc)"
         return "allocation and free"
     if has(f.inlined, "rc_inc", "rc_dec"):
         return "reference counting"
-    if has(f.inlined, "map_collect") or "map_collect" in near:
-        return "key and value lists"
     if (has(f.inlined, "floatfmt", "is_written_whole")
             or "floatfmt" in " ".join(near) and (f.lib or f.name.startswith(("rt_bytes", "bytes_", "rt_stack")))):
         return "number formatting"
-    if has(f.inlined, "next_escape", "escape_mask"):
-        return "escape scan"
-    if f.name == "rt_bytes_utf8" or f.lib and "rt_bytes_utf8" in near:
-        return "final utf8 check and copy"
     if f.name == "rt_stack_check":
         return "stack probe"
-    if (f.name.startswith(("rt_bytes", "bytes_reserve")) or f.lib and "mem" in f.name
-            or has(f.inlined, "fn_json____put", "fn_json____quote")):
-        return "output append"
+    if has(f.inlined, "put_run", "put_escape"):
+        return "string scan and copy"
     return "writer logic" if "fn_json____" in f.inlined or f.name.startswith("fn_") else "other"
-
-
-def for_key_lists(f):
-    """In every row: the lists `keys()` and `values()` make for each object. They
-    are the only lists the writer drops while it runs, from the typed free
-    function of their `Job`."""
-    return (has(" ".join(f.callers) + f.inlined, "map_collect", "lst_drop")
-            or f.name == "rc_free" and " ".join(f.callers[:1]).startswith("free_T"))
 
 
 PARSE = ["allocation", "freeing the old tree", "map insert", "reference counting", "string build", "numbers",
@@ -223,8 +206,6 @@ def shares(found, op):
     for f in found:
         c = category(f)
         counts[c] += 1
-        if op == "stringify" and for_key_lists(f):
-            counts[KEY_LISTS] += 1
         if c == "other":
             unplaced["%s < %s" % (f.name, " < ".join(f.callers[:2]))] += 1
     rows = STRINGIFY if op == "stringify" else PARSE

@@ -31,10 +31,8 @@
  * `2.5e+03`: `3`, `2500`, `0.1`, `1e+17`, `1.5e-05`, `5e-324`, `-0`, `inf`,
  * `nan`. */
 pub str format(float x) {
-    // Room for the longest text, so the buffer does not grow.
-    bytes out = [0; 32];
-    out.clear();
-    append(x, out);
+    bytes out = [0; 48];
+    out.truncate(put(x, out, 0));
     return text_of(out);
 }
 
@@ -49,23 +47,32 @@ str text_of(bytes out) {
     }
 }
 
-/* `format(x)` written onto the end of `out`, with no `str` made on the way.
+/* `format(x)` written into `out` from `out[place]` on, with no `str` made on the
+ * way. The answer is where it ends. It is 24 bytes at most, and up to 48 from
+ * `place` on are written over, which the caller has room for.
  *
  * The digits are handled as one int of exactly 17 digits, `shortest`, the
  * first digit never 0: one leading digit and two groups of eight, each group a
  * word with a digit per byte (`digit_bytes`). The zeros at its end are not
  * part of the number, and the words say how many there are without a division
  * per zero. */
-pub void append(float x, bytes out) {
+pub int put(float x, bytes out, int place) {
     int bits = x.to_bits();
     int magnitude = bits & ~(1 << 63);
-    if (magnitude >= INF_BITS) {
-        append_special(out, bits, magnitude);
-        return;
+    if (magnitude > INF_BITS) {
+        return put_text(out, place, "nan");
+    }
+    int start = place;
+    if (bits < 0) {
+        __put_word(out, place, '-');
+        start = place + 1;
+    }
+    if (magnitude == INF_BITS) {
+        return put_text(out, start, "inf");
     }
     if (magnitude == 0) {
-        append_template(out, bits, 1);
-        return;
+        __put_word(out, start, '0');
+        return start + 1;
     }
     int ieee_exp = magnitude >> 52;
     int fraction = magnitude & HIDDEN_BIT - 1;
@@ -78,11 +85,7 @@ pub void append(float x, bytes out) {
          * precision, so the shortest 2500 is 2.5e+03. A whole number below
          * 10^17 is written in full instead, and `int` states it exactly. */
         if (binary_exponent > -53 && is_short_whole(magnitude, significand, binary_exponent)) {
-            if (bits < 0) {
-                out.push('-');
-            }
-            append_int(int(float.from_bits(magnitude)), out);
-            return;
+            return put_int(int(float.from_bits(magnitude)), out, start);
         }
     }
     int scale = floor_log10_pow2(binary_exponent);
@@ -126,7 +129,7 @@ pub void append(float x, bytes out) {
         before = 1;
     }
     /* The digits as text in three words, for 8, 8 and 2 bytes. `indent` is
-     * what the template's `0.` and zeros take before them. */
+     * the `0.` and zeros before them take. */
     int head = lead | upper << 8;
     int middle = upper >> 56 & 15 | lower << 8;
     int tail = lower >> 56 & 15;
@@ -148,19 +151,14 @@ pub void append(float x, bytes out) {
     } else {
         indent = 2 - before;
     }
-    int start = append_template(out, bits, indent + size);
     int first = start + indent;
-    if (size > 8) {
-        put_bytes(out, first, head, 8);
-        if (size > 16) {
-            put_bytes(out, first + 8, middle, 8);
-            put_bytes(out, first + 16, tail, size - 16);
-        } else {
-            put_bytes(out, first + 8, middle, size - 8);
-        }
-    } else {
-        put_bytes(out, first, head, size);
+    if (indent > 0) {
+        __put_word(out, start, TEXT_ZEROS ^ ('0' ^ '.') << 8);
     }
+    __put_word(out, first, head ^ TEXT_ZEROS);
+    __put_word(out, first + 8, middle ^ TEXT_ZEROS);
+    __put_word(out, first + 16, tail ^ TEXT_ZEROS);
+    int end = first + size;
     if (indent == 1) {
         // Eight digits or more before the point move back over the gap.
         for (int slot in start .. start + before) {
@@ -169,9 +167,17 @@ pub void append(float x, bytes out) {
         out[start + before] = '.';
     }
     if (is_exponent) {
-        append_exponent(out, point);
+        return put_exponent(out, end, point);
     }
+    return end;
 }
+
+// Eight times the digit `0`, and what turns a word of digits into text.
+const int TEXT_ZEROS = 0x3030_3030_3030_3030;
+
+/* Eight bytes of text into `out` from `out[place]` on, the lowest first. Traps
+ * unless all eight are in it. */
+prim void __put_word(bytes out, int place, int word);
 
 /* Whether the normal float is a whole number below 10^17. */
 bool is_short_whole(int magnitude, int significand, int binary_exponent) {
@@ -181,48 +187,22 @@ bool is_short_whole(int magnitude, int significand, int binary_exponent) {
     return significand & (1 << -binary_exponent) - 1 == 0;
 }
 
-// `nan`, whatever its sign or payload, and the two infinities.
-void append_special(bytes out, int bits, int magnitude) {
-    if (magnitude > INF_BITS) {
-        append_text(out, "nan");
-    } else if (bits < 0) {
-        append_text(out, "-inf");
-    } else {
-        append_text(out, "inf");
-    }
-}
-
 // The `e+17` or `e-07` after the digits.
-void append_exponent(bytes out, int point) {
-    out.push('e');
+int put_exponent(bytes out, int place, int point) {
     int magnitude = point;
+    int mark = 'e' | '+' << 8;
     if (point < 0) {
-        out.push('-');
+        mark = 'e' | '-' << 8;
         magnitude = -point;
-    } else {
-        out.push('+');
     }
     // At least two exponent digits, as C writes them.
+    __put_word(out, place, mark | '0' << 16);
+    int end = place + 2;
     if (magnitude < 10) {
-        out.push('0');
+        end = place + 3;
     }
-    append_int(magnitude, out);
+    return put_small_int(magnitude, out, end);
 }
-
-/* Room for `size` bytes at the end of `out`, and a `-` before them when
- * `bits` has the sign set. What it holds is `0.000...` until it is written
- * over. The answer is where the room starts. */
-int append_template(bytes out, int bits, int size) {
-    int start = out.size();
-    if (bits < 0) {
-        out.extend_str(TEMPLATE, 0, size + 1);
-        return start + 1;
-    }
-    out.extend_str(TEMPLATE, 1, size + 1);
-    return start;
-}
-
-const str TEMPLATE = "-0.0000000000000000000000000000";
 
 /* The eight digits of `value`, below 10^8, one per byte with the first digit
  * in the lowest byte: 12 is 0x0201000000000000. Four digits are split from
@@ -264,24 +244,51 @@ void put_bytes(bytes out, int first, int word, int count) {
 
 const int INT_MIN = -0x7FFF_FFFF_FFFF_FFFF - 1;
 
-/* `value.to_str()` written onto the end of `out`. */
-pub void append_int(int value, bytes out) {
-    int rest = value;
+/* `value.to_str()` written into `out` from `out[place]` on. The answer is where it
+ * ends. It is 20 bytes at most, and up to 32 from `place` on are written over. */
+pub int put_int(int value, bytes out, int place) {
     if (value < 0) {
         // The one value with no positive twin.
         if (value == INT_MIN) {
-            append_text(out, "-9223372036854775808");
-            return;
+            return put_text(out, place, "-9223372036854775808");
         }
-        out.push('-');
-        rest = -value;
+        __put_word(out, place, '-');
+        return put_int(-value, out, place + 1);
     }
-    int count = digit_count(rest);
-    put_digits(out, append_template(out, 0, count), rest, count);
+    if (value < 100000000) {
+        return put_small_int(value, out, place);
+    }
+    int high = value / 100000000;
+    int end = place;
+    if (high < 100000000) {
+        end = put_small_int(high, out, place);
+    } else {
+        end = put_int(high, out, place);
+    }
+    __put_word(out, end, digit_bytes(value - high * 100000000) ^ TEXT_ZEROS);
+    return end + 8;
 }
 
-void append_text(bytes out, str text) {
-    out.extend_str(text, 0, text.size());
+/* `put_int` of a value from 0 to 10^8 - 1. It calls nothing: `digit_bytes` is
+ * written out, so this has no stack check (src/middle/probe.rs). The digits
+ * start behind the zeros at the low end of the word. */
+pub int put_small_int(int value, bytes out, int place) {
+    int top = value / 10000;
+    int fours = top | value - top * 10000 << 32;
+    int hundreds = (fours.wrapping_mul(10486) & ~(1 << 63)) >> 20 & 0x0000_007F_0000_007F;
+    int twos = hundreds | fours.wrapping_sub(hundreds.wrapping_mul(100)) << 16;
+    int tens = (twos.wrapping_mul(103) & ~(1 << 63)) >> 10 & 0x000F_000F_000F_000F;
+    int digits = tens | twos.wrapping_sub(tens.wrapping_mul(10)) << 8;
+    int zeros = (digits | 1 << 56).trailing_zeros() >> 3;
+    __put_word(out, place, (digits ^ TEXT_ZEROS) >> 8 * zeros);
+    return place + 8 - zeros;
+}
+
+int put_text(bytes out, int place, str text) {
+    for (int index in 0 .. text.size()) {
+        out[place + index] = text.byte_at(index);
+    }
+    return place + text.size();
 }
 
 /* The non-negative `value` in exactly `count` digits, zeros first, from

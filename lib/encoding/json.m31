@@ -394,27 +394,12 @@ type Parser {
     int next_decoded = 0;
 }
 
-/* A container `write` is in the middle of. Entry `position` is the next to
- * write, and `position == items.size()` closes it. An array's entries are its
- * `items`; an object's are its `keys` and, at the same index, their values in
- * `items`. */
-type Job {
-    int level;
-    bool is_object;
-    List<Value> items;
-    List<str> keys;
-    int position = 0;
-}
-
-/* What one `stringify` keeps from value to value: the text written so far,
- * the containers still open, the indents written so far, by level, and the
- * empty list that every array's `Job` has for `keys`. */
+/* What one `stringify` keeps from container to container. `stopped_at` is the
+ * entry at which `write_entries` has met a container nested so deep that
+ * `write_deep` has to go on with it, or -1. */
 type Writer {
-    bytes out;
     int indent;
-    List<Job> jobs = [];
-    List<str> pads = [];
-    List<str> no_keys = [];
+    int stopped_at = -1;
 }
 
 /** The value `text` spells.
@@ -435,16 +420,18 @@ pub Result<Value, Error> parse(str text) {
  *     json.stringify(v)              -> Ok("{\"a\":1,\"b\":[true,null]}")
  *     json.stringify(v, indent: 2)   -> Ok("{\n  \"a\": 1,\n  ...") */
 pub Result<str, Error> stringify(Value document, int indent = 0) {
-    Writer writer = Writer([], indent);
-    write(writer, document)?;
-    match (writer.out.utf8()) {
-        case Some(str text): {
-            return Result<str, Error>.Ok(text);
-        }
-        case None: {
-            trap("json.stringify: wrote bytes that are not text");
-        }
+    bytes out = [];
+    __bytes_room(out, TEXT_START + 2 * ROOM);
+    /* The document is written as the one entry of a list without brackets, one
+     * level above the outermost. */
+    int end = write_entries(Writer(indent), out, [], [document], {}, 0, TEXT_START, -1);
+    if (end == NOT_FINITE) {
+        return Result<str, Error>.Err(Error.NotFinite);
     }
+    if (end == TOO_DEEP) {
+        return Result<str, Error>.Err(Error.TooDeep);
+    }
+    return Result<str, Error>.Ok(__bytes_to_text(out, end));
 }
 
 /* The deepest nesting either direction goes. Three orders of magnitude above
@@ -1660,105 +1647,226 @@ int find_key(Doc doc, int first, int key) {
 }
 
 // --- encoding ----------------------------------------------------------------
-/* Append `document` to `writer.out`.
+/* The writer puts text straight into a `bytes` that is longer than what is
+ * written so far. Every function here takes the place to write at and gives
+ * back the place after what it wrote, or a negative number for an error. There
+ * are always ROOM bytes after the place, for everything but the text of a
+ * string, which makes its own: so that is checked once per value.
  *
- * Iterative for the same reason `value` is: every container still open is a
- * `Job` on an explicit stack, so a deep value costs heap and not C stack, and
- * a value that contains itself runs into the depth bound instead of off the
- * end of the stack. A scalar is written where it is met and never becomes a
- * `Job`. Everything goes onto the end of one `bytes`, made a `str` once. */
-Result<int, Error> write(Writer writer, Value document) {
-    bytes out = writer.out;
-    List<Job> jobs = writer.jobs;
-    int indent = writer.indent;
-    write_one(writer, document, 0)?;
-    while (jobs.size() > 0) {
-        /* The top job's entries, until it is done or one of them opens a
-         * container, whose job is then the top one. */
-        int depth = jobs.size();
-        Job job = jobs[depth - 1];
-        int count = job.items.size();
-        while (job.position < count && jobs.size() == depth) {
-            int position = job.position;
-            job.position = position + 1;
-            if (position > 0) {
-                out.push(',');
-            }
-            newline(writer, job.level + 1);
-            if (job.is_object) {
-                quote(out, job.keys[position]);
-                out.push(':');
-                if (indent > 0) {
-                    out.push(' ');
+ * The text begins at TEXT_START, which leaves the room that
+ * `__bytes_to_text` needs to make a `str` of the buffer without a copy. */
+const int ROOM = 64;
+const int TEXT_START = 32;
+const int NOT_FINITE = -1;
+const int TOO_DEEP = -2;
+/* So many levels are written by calls within calls. What is nested deeper is
+ * written from a list (`write_deep`), so a deep value costs heap and not C
+ * stack, and a value that contains itself runs into the depth bound instead of
+ * off the end of the stack. */
+const int NESTED_CALLS = 32;
+
+/* A container at nesting `level` with something in it, from its first entry on,
+ * with the containers still open on a list, each with the number of its next
+ * entry. It writes all the brackets but the first. */
+int write_deep(Writer writer, bytes out, List<Value> none, Value node, int place, int level) {
+    List<Value> open = [node];
+    List<int> nexts = [0];
+    int end = place;
+    while (open.size() > 0) {
+        int depth = open.size() - 1;
+        int bracket = ']';
+        match (open[depth]) {
+            case Array(List<Value> items): {
+                end = write_entries(writer, out, none, items, {}, nexts[depth], end, level + depth);
+                if (writer.stopped_at >= 0) {
+                    open.push(items[writer.stopped_at]);
                 }
             }
-            write_one(writer, job.items[position], job.level + 1)?;
-        }
-        if (job.position == count && jobs.size() == depth) {
-            jobs.pop();
-            newline(writer, job.level);
-            if (job.is_object) {
-                out.push('}');
-            } else {
-                out.push(']');
+            case Object(OrderedMap<str, Value> members): {
+                bracket = '}';
+                end = write_entries(writer, out, none, none, members, nexts[depth], end, level + depth);
+                if (writer.stopped_at >= 0) {
+                    open.push(__entry_at(none, members, writer.stopped_at));
+                }
+            }
+            case Null: {
+            }
+            case Bool: {
+            }
+            case Int: {
+            }
+            case Float: {
+            }
+            case Str: {
             }
         }
+        if (end < 0) {
+            return end;
+        }
+        if (writer.stopped_at >= 0) {
+            nexts[depth] = writer.stopped_at + 1;
+            nexts.push(0);
+            writer.stopped_at = -1;
+        } else {
+            open.pop();
+            nexts.pop();
+            end = end_container(out, end, writer.indent, level + depth, bracket);
+        }
     }
-    return Result<int, Error>.Ok(0);
+    return end;
 }
 
-// Write a scalar, or open a container and queue its contents.
-Result<int, Error> write_one(Writer writer, Value node, int level) {
-    if (level > max_depth()) {
-        return Result<int, Error>.Err(Error.TooDeep);
+int end_container(bytes out, int place, int indent, int level, int bracket) {
+    int end = place;
+    if (indent > 0) {
+        end = new_line(out, place, indent * level);
     }
-    bytes out = writer.out;
-    match (node) {
-        case Null: {
-            put(out, "null");
+    // Thousands of them can come with nothing in between.
+    if (end + 2 * ROOM > out.size()) {
+        __bytes_room(out, end + 2 * ROOM);
+    }
+    __put_word(out, end, bracket);
+    return end + 1;
+}
+
+/* The entries of `items`, or of `members` when `items` is empty, from number
+ * `first` on: everything between the brackets of a container at nesting
+ * `level`. `none` is an empty list, for the maps in it.
+ *
+ * All that is usual is written in this loop, without a call that takes a
+ * reference or checks the stack. A word is up to eight bytes of text, the
+ * first in the lowest byte. */
+int write_entries(Writer writer, bytes out, List<Value> none, List<Value> items, OrderedMap<str, Value> members, int first, int place, int level) {
+    if (level >= max_depth()) {
+        return TOO_DEEP;
+    }
+    int indent = writer.indent;
+    int end = place;
+    int count = items.size();
+    bool is_object = count == 0;
+    if (is_object) {
+        count = __map_slots(members);
+    }
+    bool is_first = first == 0;
+    for (int index in first .. count) {
+        if (is_object && !__has_slot(members, index)) {
+            continue;
         }
-        case Bool(bool bool_value): {
-            if (bool_value) {
-                put(out, "true");
-            } else {
-                put(out, "false");
+        if (end + 2 * ROOM > out.size()) {
+            __bytes_room(out, end + 2 * ROOM);
+        }
+        if (!is_first) {
+            __put_word(out, end, ',');
+            end = end + 1;
+        }
+        is_first = false;
+        if (indent > 0 && level >= 0) {
+            end = new_line(out, end, indent * (level + 1));
+        }
+        if (is_object) {
+            __put_word(out, end, '"');
+            end = end + 1;
+            int after = put_run(out, end, __key_at(members, index), 0);
+            if (after < 0) {
+                after = put_escapes(out, end, __key_at(members, index));
+            }
+            end = after;
+            __put_word(out, end, '"' | ':' << 8 | ' ' << 16);
+            end = end + 2;
+            if (indent > 0) {
+                end = end + 1;
             }
         }
-        case Int(int int_value): {
-            __int_append(int_value, out);
-        }
-        case Float(float float_value): {
-            if (float_value != float_value || float_value - float_value != 0.0) {
-                return Result<int, Error>.Err(Error.NotFinite);
+        match (__entry_at(items, members, index)) {
+            case Str(str text): {
+                __put_word(out, end, '"');
+                end = end + 1;
+                int after = put_run(out, end, text, 0);
+                if (after < 0) {
+                    after = put_escapes(out, end, text);
+                }
+                end = after;
+                __put_word(out, end, '"');
+                end = end + 1;
             }
-            __float_append(float_value, out);
-            // 1.0 prints as `1`; without the `.0` it would read back as an Int.
-            if (is_written_whole(float_value)) {
-                put(out, ".0");
+            case Int(int whole): {
+                if (whole >= 0 && whole < 100000000) {
+                    end = __put_small_int(whole, out, end);
+                } else {
+                    end = __put_int(whole, out, end);
+                }
             }
-        }
-        case Str(str text): {
-            quote(out, text);
-        }
-        case Array(List<Value> items): {
-            out.push('[');
-            if (items.size() == 0) {
-                out.push(']');
-            } else {
-                writer.jobs.push(Job(level, false, items, writer.no_keys));
+            case Float(float real): {
+                if (real - real != 0.0) {
+                    return NOT_FINITE;
+                }
+                end = __put_float(real, out, end);
+                // 1.0 prints as `1`; without the `.0` it would read back as an Int.
+                if (is_written_whole(real)) {
+                    __put_word(out, end, '.' | '0' << 8);
+                    end = end + 2;
+                }
             }
-        }
-        case Object(OrderedMap<str, Value> members): {
-            if (members.size() == 0) {
-                put(out, "{}");
-            } else {
-                out.push('{');
-                // The one place that reads an object's entries to write them.
-                writer.jobs.push(Job(level, true, members.values(), members.keys()));
+            case Bool(bool flag): {
+                if (flag) {
+                    __put_word(out, end, 0x6575_7274);
+                    end = end + 4;
+                } else {
+                    __put_word(out, end, 0x65_736C_6166);
+                    end = end + 5;
+                }
+            }
+            case Null: {
+                __put_word(out, end, 0x6C6C_756E);
+                end = end + 4;
+            }
+            case Array(List<Value> inner): {
+                __put_word(out, end, '[' | ']' << 8);
+                end = end + 1;
+                if (inner.size() == 0) {
+                    end = end + 1;
+                } else if (level >= NESTED_CALLS) {
+                    writer.stopped_at = index;
+                    return end;
+                } else {
+                    if (level + 1 < NESTED_CALLS) {
+                        end = write_entries(writer, out, none, inner, members, 0, end, level + 1);
+                        if (end >= 0) {
+                            end = end_container(out, end, indent, level + 1, ']');
+                        }
+                    } else {
+                        end = write_deep(writer, out, none, __entry_at(items, members, index), end, level + 1);
+                    }
+                    if (end < 0) {
+                        return end;
+                    }
+                }
+            }
+            case Object(OrderedMap<str, Value> inner): {
+                __put_word(out, end, '{' | '}' << 8);
+                end = end + 1;
+                if (inner.size() == 0) {
+                    end = end + 1;
+                } else if (level >= NESTED_CALLS) {
+                    writer.stopped_at = index;
+                    return end;
+                } else {
+                    if (level + 1 < NESTED_CALLS) {
+                        end = write_entries(writer, out, none, none, inner, 0, end, level + 1);
+                        if (end >= 0) {
+                            end = end_container(out, end, indent, level + 1, '}');
+                        }
+                    } else {
+                        end = write_deep(writer, out, none, __entry_at(items, members, index), end, level + 1);
+                    }
+                    if (end < 0) {
+                        return end;
+                    }
+                }
             }
         }
     }
-    return Result<int, Error>.Ok(0);
+    return end;
 }
 
 /* Whether the float's text has neither a `.` nor an exponent: it is a whole
@@ -1770,43 +1878,95 @@ bool is_written_whole(float number) {
     return float(int(number)) == number;
 }
 
-/* In pretty output, a line break and the indent for `level`; nothing in
- * compact output. The shallow indents are made once per `stringify`. */
-void newline(Writer writer, int level) {
-    if (writer.indent == 0) {
-        return;
+// A line break and `spaces` spaces.
+int new_line(bytes out, int place, int spaces) {
+    int end = place + 1 + spaces;
+    if (end + 2 * ROOM > out.size()) {
+        __bytes_room(out, end + 2 * ROOM);
     }
-    if (level >= 64) {
-        put(writer.out, "\n" + " ".repeat(writer.indent * level));
-        return;
+    __put_word(out, place, '\n');
+    int next = place + 1;
+    while (next < end) {
+        __put_word(out, next, 0x2020_2020_2020_2020);
+        next = next + 8;
     }
-    while (writer.pads.size() <= level) {
-        writer.pads.push("\n" + " ".repeat(writer.indent * writer.pads.size()));
-    }
-    put(writer.out, writer.pads[level]);
+    return end;
 }
 
-void put(bytes out, str text) {
-    out.extend_str(text, 0, text.size());
-}
-
-/* `text` as a JSON string literal: in quotes, and only what RFC 8259
- * requires escaped -- `"` and `\`, the short forms `\n \r \t \b \f`, and
- * `\u00xx` for the rest of the C0 controls. The runs between those are
- * found sixteen bytes at a time and copied whole. */
-void quote(bytes out, str text) {
-    out.push('"');
+/* The bytes of `text` from `from` on. When one of them has to be escaped in a
+ * JSON string, those before it, and then the answer is negative: -1 - the
+ * place after them. It calls no other function, so it has no stack check
+ * (src/middle/probe.rs).
+ *
+ * Sixteen bytes at a time are copied, and then looked at where they are now.
+ * Past the end of the text they are anything, and do not count. */
+int put_run(bytes out, int place, str text, int from) {
     int size = text.size();
-    int from = 0;
-    int offset = next_escape(text, 0);
-    while (offset < size) {
-        out.extend_str(text, from, offset);
-        escape_byte(out, text.byte_at(offset));
-        from = offset + 1;
-        offset = next_escape(text, from);
+    if (place + size - from + 2 * ROOM > out.size()) {
+        __bytes_room(out, place + size - from + 2 * ROOM);
     }
-    out.extend_str(text, from, size);
-    out.push('"');
+    int end = place;
+    int offset = from;
+    while (offset < size) {
+        __put_text(out, end, text, offset);
+        const simd8x16 block = simd8x16.load(out, end);
+        /* As `escape_mask`: one comparison finds both the controls and `"`. */
+        const simd8x16 low = block.xor(simd8x16.splat(2)).less_than(simd8x16.splat(33));
+        int found = low.or(block.equal(simd8x16.splat('\\'))).mask();
+        int rest = size - offset;
+        if (rest <= 16) {
+            found = found & (1 << rest) - 1;
+            if (found == 0) {
+                return end + rest;
+            }
+        }
+        if (found != 0) {
+            return -1 - end - found.trailing_zeros();
+        }
+        end = end + 16;
+        offset = offset + 16;
+    }
+    return end;
+}
+
+/* `put_run` of a whole text that has something to escape: only what RFC 8259
+ * requires, `"` and `\`, the short forms `\n \r \t \b \f`, and `\u00xx` for
+ * the rest of the C0 controls. */
+int put_escapes(bytes out, int place, str text) {
+    int end = place;
+    int offset = 0;
+    while (true) {
+        int after = put_run(out, end, text, offset);
+        if (after >= 0) {
+            return after;
+        }
+        after = -1 - after;
+        offset = offset + after - end;
+        end = put_escape(out, after, text.byte_at(offset));
+        offset = offset + 1;
+    }
+}
+
+int put_escape(bytes out, int place, int octet) {
+    int letter = octet;
+    if (octet == '\n') {
+        letter = 'n';
+    } else if (octet == '\r') {
+        letter = 'r';
+    } else if (octet == '\t') {
+        letter = 't';
+    } else if (octet == 8) {
+        letter = 'b';
+    } else if (octet == 12) {
+        letter = 'f';
+    } else if (octet < 32) {
+        int high = HEX_DIGITS.byte_at(octet >> 4);
+        int low = HEX_DIGITS.byte_at(octet & 15);
+        __put_word(out, place, '\\' | 'u' << 8 | '0' << 16 | '0' << 24 | high << 32 | low << 40);
+        return place + 6;
+    }
+    __put_word(out, place, '\\' | letter << 8);
+    return place + 2;
 }
 
 // The first byte at or after `from` that must be escaped, or `text.size()`.
@@ -1837,36 +1997,30 @@ int escape_mask(simd8x16 block) {
     return low.or(block.equal(simd8x16.splat('\\'))).mask();
 }
 
-// The escape for one byte that `escape_mask` found.
-void escape_byte(bytes out, int octet) {
-    out.push('\\');
-    if (octet == '"' || octet == '\\') {
-        out.push(octet);
-    } else if (octet == '\n') {
-        out.push('n');
-    } else if (octet == '\r') {
-        out.push('r');
-    } else if (octet == '\t') {
-        out.push('t');
-    } else if (octet == 8) {
-        out.push('b');
-    } else if (octet == 12) {
-        out.push('f');
-    } else {
-        put(out, "u00");
-        out.push(HEX_DIGITS.byte_at(octet >> 4));
-        out.push(HEX_DIGITS.byte_at(octet & 15));
-    }
-}
-
 const str HEX_DIGITS = "0123456789abcdef";
 
-/* lib/__floatfmt.m31's `append` and `append_int`: a number's text written
- * onto `out` with no `str` made on the way. */
-prim void __float_append(float number, bytes out);
-prim void __int_append(int number, bytes out);
+/* lib/__floatfmt.m31: a number's text put into `out` at `place`, and where it ends.
+ * `__put_small_int` is for 0 to 10^8 - 1. */
+prim int __put_float(float number, bytes out, int place);
+prim int __put_int(int number, bytes out, int place);
+prim int __put_small_int(int number, bytes out, int place);
 // And its `from_decimal`: the bits of mantissa * 10^exponent, or negative.
 prim int __float_from_decimal(int mantissa, int exponent);
+/* The runtime's (rt.h). A `bytes` at least `size` long, where what is new is
+ * anything; eight bytes of text put into it, the lowest first; the next
+ * sixteen of `text`; and a `str` of all from TEXT_START to `end`, which leaves
+ * the `bytes` empty and is not checked to be UTF-8. */
+prim void __bytes_room(bytes out, int size);
+prim void __put_word(bytes out, int place, int word);
+prim void __put_text(bytes out, int place, str text, int from);
+prim str __bytes_to_text(bytes out, int end);
+/* A map's entries by position. `__entry_at` is the one in `items` or else in
+ * `members`. What they give is read where it is: no reference is counted, so
+ * it is only for use before the container changes. */
+prim int __map_slots(OrderedMap<str, Value> members);
+prim bool __has_slot(OrderedMap<str, Value> members, int index);
+prim str __key_at(OrderedMap<str, Value> members, int index);
+prim Value __entry_at(List<Value> items, OrderedMap<str, Value> members, int index);
 
 // --- bytes -------------------------------------------------------------------
 /* How many bytes the character at `byte_index` takes, by its lead byte alone, never

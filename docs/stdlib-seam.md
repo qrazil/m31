@@ -127,6 +127,16 @@ it. Three restrictions keep that containable, and all three are checked:
     references of the program's own types and make none, and trap on a
     collection that is not empty or not in an arena. They run no system call,
     so the compiler does not treat them as calls that may block.
+  - **Amended 2027-01-01: `json.stringify` has prims of its own to read and to
+    write with.** They are inline functions in rt.h, and a call that may block
+    they are not. `__put_word` and `__put_text` put 8 and 16 bytes of text into
+    a `bytes` that is long enough, and trap if it is not; `__bytes_room` makes
+    it longer, where the new bytes are anything; `__bytes_to_text` turns it into
+    a `str` without a copy and without a look at whether it is UTF-8, which is
+    the library's promise. `__key_at` and `__entry_at` give an entry of a map or
+    a list by position **without counting a reference**, the only prims that do:
+    the writer runs no code of the program, so nothing can take the entry away
+    while it is used.
 
 ---
 
@@ -149,11 +159,11 @@ program cannot tell `prim` exists except by reading `lib/`.
 `__`-prefixed names are reserved outright — a program may not declare one
 either. C reserves them for the same reason and it costs nobody anything.
 
-Added 2026-12-22: two `prim` names are not C. `__float_append` and
-`__int_append` (encoding/json.m31) are lowered to `append` and `append_int`
-in lib/__floatfmt.m31, so a number is written onto a `bytes` without a `str`
-made on the way, by the one formatter every float goes through. Being m31,
-they may grow the buffer.
+Added 2026-12-22, changed 2027-01-01: some `prim` names are not C.
+`__put_float`, `__put_int` and `__put_small_int` (encoding/json.m31) are
+lowered to `put`, `put_int` and `put_small_int` in lib/__floatfmt.m31, so a
+number is written into a `bytes` without a `str` made on the way, by the one
+formatter every float goes through.
 
 ### Assembly and C-ABI functions: `prim "c"`
 

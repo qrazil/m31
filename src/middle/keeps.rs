@@ -253,9 +253,8 @@ fn runtime(func: &str) -> Runtime {
         // A channel is never `Made::Here`: what is sent is kept.
         "rt_list_push" | "rt_map_set" | "rt_chan_send" => Runtime::Puts(1),
         "rt_list_insert" | "rt_array_put" | "rt_index_set" => Runtime::Puts(2),
-        "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get" | "rt_chan_recv" => {
-            Runtime::Takes
-        }
+        "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get" | "rt_chan_recv"
+        | "rt_entry_at" | "rt_key_at" => Runtime::Takes,
         "rt_seq_clone" | "rt_map_clone" | "rt_clone" | "rt_map_keys" | "rt_map_values" => {
             Runtime::Copies
         }
@@ -280,7 +279,13 @@ fn runtime(func: &str) -> Runtime {
         }
         // Text and bytes, one by one: a raw address (`rt_str_data_addr`)
         // says nothing about the object it came from, and is not here.
-        "rt_str_byte_at"
+        "rt_map_slots"
+        | "rt_has_slot"
+        | "rt_put_word"
+        | "rt_put_text"
+        | "rt_bytes_room"
+        | "rt_bytes_to_text"
+        | "rt_str_byte_at"
         | "rt_str_case"
         | "rt_str_clone"
         | "rt_str_ends_with"
@@ -322,6 +327,24 @@ fn runtime(func: &str) -> Runtime {
     }
 }
 
+/// A `prim` that is work of the runtime on collections and text, and not a
+/// call that leaves it.
+pub fn is_own(func: &str) -> bool {
+    matches!(
+        func,
+        "rt_list_take"
+            | "rt_map_take"
+            | "rt_map_slots"
+            | "rt_has_slot"
+            | "rt_entry_at"
+            | "rt_key_at"
+            | "rt_put_word"
+            | "rt_put_text"
+            | "rt_bytes_room"
+            | "rt_bytes_to_text"
+    )
+}
+
 /// Whether nothing is known of a function that is not the program's.
 pub fn unknown(func: &str) -> bool {
     matches!(runtime(func), Runtime::Keeps)
@@ -360,6 +383,10 @@ pub fn changes_first(func: &str) -> bool {
             | "rt_bytes_push"
             | "rt_bytes_set"
             | "rt_bytes_truncate"
+            | "rt_bytes_room"
+            | "rt_bytes_to_text"
+            | "rt_put_word"
+            | "rt_put_text"
     )
 }
 

@@ -1652,12 +1652,10 @@ impl Lowerer {
         // A `prim "c"` that may block is wrapped and warned about like any
         // other `prim`; a `nonblocking` one is neither.
         let mut prim_targets = prim_targets;
-        // These two are the runtime's own work on collections, as `rt_list_push`
-        // is (lib/encoding/json.m31): they make no system call, and run once
-        // per container of a document.
-        for own in ["rt_list_take", "rt_map_take"] {
-            prim_targets.remove(own);
-        }
+        // These are the runtime's own work on collections and text, as
+        // `rt_list_push` is (lib/encoding/json.m31, lib/__floatfmt.m31): they
+        // make no system call, and run for every value of a document.
+        prim_targets.retain(|f| !super::keeps::is_own(f));
         for (sym, n) in &natives {
             if n.nonblocking {
                 prim_targets.remove(sym);
