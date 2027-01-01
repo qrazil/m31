@@ -7,11 +7,11 @@ enum Tree {
     Branch(Tree, Tree);
 }
 
-Tree build(Arena a, int depth) {
+Tree build(Arena arena, int depth) {
     if (depth == 0) {
         return Tree.Leaf;
     }
-    return a.make(Tree.Branch(build(a, depth - 1), build(a, depth - 1)));
+    return arena.make(Tree.Branch(build(arena, depth - 1), build(arena, depth - 1)));
 }
 
 int check(Tree tree) {

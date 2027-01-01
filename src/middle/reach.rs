@@ -119,8 +119,8 @@ impl Types {
                     .collect()
             })
             .collect();
-        for i in 0..n {
-            t.deep[i].add(i);
+        for (i, set) in t.deep.iter_mut().enumerate() {
+            set.add(i);
         }
         loop {
             let mut grew = false;

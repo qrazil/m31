@@ -579,9 +579,12 @@ static inline Obj *rt_arena_alloc(Obj *arena, size_t size, const TypeInfo *ty, u
 #define rt_arena_unhold(h, c) ((void)(h), (void)(c))
 #else
 /* A heap watch build also counts the references from outside to each object,
- * in the word in front of it (arena.c, RtArenaWord). */
+ * in the word in front of it (arena.c, RtArenaWord). Out of line, because gcc
+ * warns about that word where it inlines this for a static object, which has
+ * none and never gets here. */
 #if RT_HEAPWATCH
-#define RT_ARENA_OUTSIDE(o, n) ((void)(((uint32_t *)(void *)(o))[-2] += (uint32_t)(n)))
+void rt_arena_outside(Obj *o, int n);
+#define RT_ARENA_OUTSIDE(o, n) rt_arena_outside(o, n)
 #else
 #define RT_ARENA_OUTSIDE(o, n) ((void)0)
 #endif

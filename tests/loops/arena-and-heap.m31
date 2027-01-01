@@ -1,18 +1,18 @@
-// The same type in an arena and on the heap: only the heap is reported, and
-// that includes what a function builds that is called in the brackets.
+/* The same type in an arena and on the heap: only the heap is reported, and
+ * that includes what a function builds that is called in the brackets. */
 type Node {
-    int v;
+    int number;
     List<Node> next;
 }
 
-Node on_heap(int v) {
-    return Node(v, []);
+Node on_heap(int number) {
+    return Node(number, []);
 }
 
-int value(Node n) {
-    return n.v;
+int value(Node node) {
+    return node.number;
 }
 
-Arena a = Arena();
-Node n = a.make(Node(value(on_heap(1)), []));
-print(n.v);
+Arena arena = Arena();
+Node node = arena.make(Node(value(on_heap(1)), []));
+print(node.number);

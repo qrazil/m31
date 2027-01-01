@@ -71,6 +71,10 @@ typedef struct {
     uint32_t words;   /* its size, and the two bits below */
 } RtArenaWord;
 #define ARENA_WORD sizeof(RtArenaWord)
+
+void rt_arena_outside(Obj *o, int n) {
+    ((uint32_t *)(void *)o)[-2] += (uint32_t)n;
+}
 #define ARENA_BUFFER (UINT32_C(1) << 31)
 #define ARENA_SEEN (UINT32_C(1) << 30)
 #else
