@@ -70,6 +70,14 @@ Everything is read once, at start; nothing needs a rebuild.
 | `M31_HEAPWATCH_TRAP` | on in `-DRC_DEBUG`, else off | an epoch that closes with leaks traps |
 | `M31_HEAPWATCH_MINUTE_MS` | 60000 | how long a "minute" is; for tests |
 
+## Unused memory
+
+The report has one line for the allocator of small blocks (up to 256 bytes,
+`docs/allocator.md`): how many bytes its pages hold and how many of those are
+in no live object or buffer. `--all` adds a line for each size class, and one
+for the spare pages, which any class may take. The numbers are exact, sampled
+or not, as of the last second.
+
 ## What a run leaves behind
 
 A heap watch program keeps its counters in a file it maps:

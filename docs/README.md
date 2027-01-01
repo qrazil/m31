@@ -15,6 +15,7 @@ the CHANGELOG cite them by name.
 | `sys-layer.md` | The sys layer: everything below the language |
 | `stdlib-seam.md` | Where the language stops and C begins |
 | `ffi-decision.md` | Calling assembly and C-ABI functions from library code: `prim "c"` and spans |
+| `allocator.md` | The allocator for small blocks: design, the glibc switch, tests, numbers |
 | `concurrency.md` | Concurrency and refcounting, with evidence |
 | `roadmap.md` | Features and roadmap |
 
