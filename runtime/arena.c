@@ -26,7 +26,7 @@
  *     below it, that one and all it leads to go to the bottom, in the order
  *     they have; if the holder is among them, the store would close a loop.
  *   - An object of the heap that an arena holds, directly or through others
- *     of the heap, is marked (`spare`). Only then does a store into it come
+ *     of the heap, is marked (RC_SPARE_GUEST). Only then does a store into it come
  *     here too. So an ordinary store into the heap costs one test.
  *
  * A mark stays when the arena that caused it is gone. Then there is a search
@@ -158,7 +158,7 @@ static void *buf_new(Obj *o, size_t size) {
         if (size > SIZE_MAX / 2) rt_trap("out of memory");
         p = arena_bytes(rt_arena_of(o), (size + 7) & ~(size_t)7, true, NULL);
     } else {
-        p = malloc(size);
+        p = rt_buf_alloc(size);
         if (p == NULL) rt_trap("out of memory");
     }
     return p;
@@ -168,7 +168,7 @@ static void buf_free(Obj *o, void *p, size_t size) {
     if ((o->flags & RC_F_ARENA) != 0) {
         rt_arena_of(o)->outgrown += size;
     } else {
-        free(p);
+        rt_buf_free(p, size);
     }
 }
 
@@ -185,7 +185,7 @@ static void *buf_grow(Obj *o, void *old, size_t used, size_t size) {
         if (used > 0) memcpy(p, old, used);
         buf_free(o, old, used);
     } else {
-        p = realloc(old, size);
+        p = rt_buf_resize(old, used, size);
         if (p == NULL) rt_trap("out of memory");
     }
     return p;
@@ -228,7 +228,7 @@ void rt_arena_note(RtArena *a, Obj *o, const TypeInfo *ty) {
 }
 
 static size_t text_slot(Obj *const *t, size_t cap, const Obj *s) {
-    size_t i = ((uintptr_t)s >> 4) & (cap - 1);
+    size_t i = ((uintptr_t)s >> 3) & (cap - 1);
     while (t[i] != NULL && t[i] != s) i = (i + 1) & (cap - 1);
     return i;
 }
@@ -259,11 +259,11 @@ static void guest_visit(void *ctx, Obj *c, const TypeInfo *ty) {
         return;
     }
     if (ty->walk == NULL) return;
-    if (c->spare != 0) {
+    if ((c->spare & RC_SPARE_GUEST) != 0) {
         w->leads |= __atomic_load_n(&guests_lead, __ATOMIC_RELAXED);
         return;
     }
-    c->spare = 1;
+    c->spare |= RC_SPARE_GUEST;
     if (w->len == w->cap) {
         size_t cap = w->cap * 2;
         RtTyped *bigger = malloc(cap * sizeof *bigger);
@@ -389,12 +389,18 @@ void rt_arena_points_out(Obj *h, const TypeInfo *hty, Obj *c, const TypeInfo *ct
     rt_arena_note(rt_arena_of(h), h, hty);
 }
 
-/* `rt_arena_hold` for a slot of a collection: `vt` is the slot beside it. */
-static inline void hold_slot(Obj *h, const TypeInfo *hty, int64_t slot, int64_t vt, const TypeInfo *elem) {
-    if (__builtin_expect(h->spare == 0, 1)) return;
+/* `rt_arena_hold` for a slot of a collection: `vt` is the slot beside it.
+ * The test is all that a store into an ordinary collection pays, so the rest
+ * is out of line. */
+__attribute__((noinline, cold)) static void hold_slot_slow(Obj *h, const TypeInfo *hty, int64_t slot,
+                                                            int64_t vt, const TypeInfo *elem) {
     if (slot == 0 || elem == NULL) return;
     if (elem == &rt_iface_type) elem = ((const RtVt *)(intptr_t)vt)->ty;
     rt_arena_hold(h, hty, (Obj *)(intptr_t)slot, elem);
+}
+
+static inline void hold_slot(Obj *h, const TypeInfo *hty, int64_t slot, int64_t vt, const TypeInfo *elem) {
+    if (__builtin_expect(rt_arena_watches(h), 0)) hold_slot_slow(h, hty, slot, vt, elem);
 }
 
 static inline void unhold_slot(Obj *h, int64_t slot, const TypeInfo *elem) {
@@ -404,7 +410,7 @@ static inline void unhold_slot(Obj *h, int64_t slot, const TypeInfo *elem) {
 
 /* `n` elements at `d`, all at once. */
 static void hold_slots(Obj *h, const TypeInfo *hty, const int64_t *d, int64_t n, const TypeInfo *elem) {
-    if (h->spare == 0 || elem == NULL) return;
+    if (!rt_arena_watches(h) || elem == NULL) return;
     int64_t w = elem == &rt_iface_type ? 2 : 1;
     for (int64_t i = 0; i < n; i++) hold_slot(h, hty, d[i * w], d[i * w + w - 1], elem);
 }

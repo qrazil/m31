@@ -186,6 +186,28 @@ fn an_object_freed_on_another_shard_cancels_out() {
 }
 
 #[test]
+fn the_allocators_unused_bytes_are_listed_by_class() {
+    use crate::tools::heapwatch::{memory_report, Ledger};
+    let mut b = ledger(1, [1, 1], &[], &[]);
+    let l = Ledger::parse(&b).expect("a ledger");
+    assert_eq!(memory_report(&l, true), "", "a ledger without the numbers");
+    // Class 3, 24 bytes: two pages, 1000 bytes of them unused; one spare.
+    for (at, v) in [(0, 4096u64), (8, 4096), (48, 8192), (56, 1000)] {
+        b[4096 + 280 + at..][..8].copy_from_slice(&v.to_le_bytes());
+    }
+    let l = Ledger::parse(&b).expect("a ledger");
+    let total = "allocator: 5096 of 12288 bytes held for small blocks are unused\n";
+    assert_eq!(memory_report(&l, false), total);
+    assert_eq!(
+        memory_report(&l, true),
+        format!(
+            "{total}  spare pages          4096 of         4096 unused\n  \
+             24 bytes             1000 of         8192 unused\n"
+        )
+    );
+}
+
+#[test]
 fn a_survivor_far_older_than_its_sites_lifetime_is_counted_as_such() {
     use crate::tools::heapwatch::Ledger;
     // 99 objects lived under a minute; 2 born in minute 1 are still alive at
@@ -209,7 +231,7 @@ fn arenas_are_reported_in_one_line() {
     let mut b = ledger(1, [1, 1], &[], &[]);
     assert!(!report(&Ledger::parse(&b).unwrap(), path, false).contains("arena"));
     for (i, v) in [2u64, 4096, 1024, 2048].iter().enumerate() {
-        let at = 4096 + 280 + 8 * i;
+        let at = 4096 + 808 + 8 * i;
         b[at..at + 8].copy_from_slice(&v.to_le_bytes());
     }
     let text = report(&Ledger::parse(&b).unwrap(), path, false);

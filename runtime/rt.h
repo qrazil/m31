@@ -49,9 +49,8 @@
  *   bits 32..39  flags   RC_F_*, below
  *   bits 40..47  tag     an enum's variant; 0 for everything else
  *   bits 48..63  spare   an arena object's distance to its chunk (RtArena,
- *                        below), in units of 8 bytes, which is never 0; on
- *                        the heap 1 for an object that an arena may hold,
- *                        directly or through others, and 0 otherwise
+ *                        below), in units of 8 bytes, which is never 0;
+ *                        on the heap two fields, RC_SPARE_*, below
  *
  * The parts are separate fields rather than shifts of one 64-bit word. Each
  * is read and written at its own width, so no load is ever wider than the
@@ -83,6 +82,12 @@
 /* Reserved: the object is in a stack frame or a flat list: not counted. */
 #define RC_F_STACK 0x04u
 #define RC_F_UNCOUNTED (RC_F_IMMORTAL | RC_F_ARENA | RC_F_STACK)
+
+/* `spare` of an object on the heap is two fields, and whoever reads one of
+ * them masks the other. In an arena object the whole of it is the distance,
+ * so neither mask means anything there: test RC_F_ARENA first. */
+#define RC_SPARE_SOURCE 0x00ffu /* where the block is from: 0 is glibc's malloc (runtime/alloc.h) */
+#define RC_SPARE_GUEST  0x8000u /* an arena holds it, directly or through others of the heap */
 
 /* A piece of another object: it has no data of its own, points into the
  * object's, and holds a reference to it (struct StrPiece). A str is the only
@@ -596,11 +601,16 @@ static inline Obj *rt_arena_alloc(Obj *arena, size_t size, const TypeInfo *ty, u
         }                                                              \
     } while (0)
 
+/* Whether a store into `h` concerns an arena: it is in one, or held by one. */
+static inline bool rt_arena_watches(const Obj *h) {
+    return ((h->flags & RC_F_ARENA) | (h->spare & RC_SPARE_GUEST)) != 0;
+}
+
 /* A counted reference to `c` has just gone into a slot of `h`. Inside one
  * arena the count is taken back. Nothing to do for an `h` on the heap that
  * no arena holds. */
 static inline void rt_arena_hold(Obj *h, const TypeInfo *hty, Obj *c, const TypeInfo *cty) {
-    if (h->spare == 0 || c == NULL) return;
+    if (!rt_arena_watches(h) || c == NULL) return;
     if ((h->flags & c->flags & RC_F_ARENA) != 0) {
         RtArena *a = rt_arena_of(h);
         if (a == rt_arena_of(c)) {

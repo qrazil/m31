@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# The allocator for small blocks (runtime/alloc.c, docs/allocator.md): the
+# random test of alloc_test.c, on one thread and on eight.
+#
+#   bash runtime/tests/alloc_test.sh [STEPS]      default 1000000 a run
+#
+#   - own allocator, with its counts checked at the end: each compiler at -O2,
+#     and clang with UBSan;
+#   - own allocator under ASan: what it may not do to memory it does not own;
+#   - own allocator under TSan: blocks freed on another thread;
+#   - glibc (-DRT_ALLOC_GLIBC=1), the switch;
+#   - a build with ASan must take glibc by itself, or ASan would not see a
+#     use after free: a program that does one has to be caught.
+# The sanitizers are clang's; without them those builds are skipped.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+
+STEPS=${1:-1000000}
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+fail=0
+bad() { echo "FAILED [$1]: $2"; fail=1; }
+
+fuzz() { # fuzz LABEL CC FLAGS...
+    local label=$1 cc=$2 out
+    shift 2
+    if ! "$cc" -g -Wall -Wextra -Werror "$@" -pthread runtime/tests/alloc_test.c \
+            -o "$WORK/t" 2>"$WORK/err"; then
+        bad "$label" "does not build: $(head -3 "$WORK/err")"
+        return
+    fi
+    for threads in 1 8; do
+        if out=$("$WORK/t" $threads "$STEPS" 2>&1); then
+            echo "$label: $out"
+        else
+            bad "$label" "$threads threads: $(head -20 <<<"$out")"
+        fi
+    done
+}
+
+for cc in gcc clang; do
+    command -v "$cc" >/dev/null || continue
+    fuzz "$cc" "$cc" -O2 -DRT_HEAPWATCH
+    fuzz "$cc, glibc" "$cc" -O2 -DRT_ALLOC_GLIBC=1
+done
+
+has() { # whether clang can link with -fsanitize=$1
+    command -v clang >/dev/null && echo 'int main(void){return 0;}' >"$WORK/p.c" &&
+        clang "-fsanitize=$1" "$WORK/p.c" -o "$WORK/p" 2>/dev/null
+}
+if has undefined; then
+    fuzz "ubsan" clang -O1 -DRT_HEAPWATCH -fsanitize=undefined -fno-sanitize-recover=all
+fi
+if has thread; then
+    fuzz "tsan" clang -O1 -DRT_HEAPWATCH -fsanitize=thread
+fi
+if has address; then
+    fuzz "asan" clang -O1 -DRT_ALLOC_GLIBC=0 -fsanitize=address
+    cat >"$WORK/uaf.c" <<'C'
+#include "alloc.c"
+int main(void) {
+    volatile char *p = rt_buf_alloc(24);
+    rt_buf_free((void *)p, 24);
+    return p[9];
+}
+C
+    clang -O0 -fsanitize=address -I runtime -pthread -w "$WORK/uaf.c" -o "$WORK/uaf"
+    "$WORK/uaf" >"$WORK/uaf.out" 2>&1
+    grep -q "heap-use-after-free" "$WORK/uaf.out" \
+        || bad "asan, default" "a use after free is not reported: $(head -3 "$WORK/uaf.out")"
+else
+    echo "skipped: no sanitizers here"
+fi
+
+[ $fail -eq 0 ] && echo "allocator: all checks passed"
+exit $fail

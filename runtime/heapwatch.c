@@ -147,6 +147,9 @@ typedef struct {
     uint32_t edges_dropped; /* trace: edges dropped at the cap */
     uint32_t sample_bytes;  /* M31_HEAPWATCH_SAMPLE; 0 in a version-1 file */
     char     program[128];
+    /* What the allocator for small blocks holds, by class (alloc.h); entry 0
+     * is its spare pages. All 0 in a file from before it, or with glibc. */
+    RtMemUse mem[RT_MEM_CLASSES];
     /* Arenas alive now, and the bytes of all of them (hw_arena_add). */
     int64_t  arenas;
     int64_t  arena_bytes;     /* in chunks */
@@ -223,6 +226,10 @@ static uint8_t *hw_edge_sites;
 static bool hw_trap_on_leak;
 static void hw_trace_free(Obj *o);
 static void hw_trace_owner(Obj *o, void *task, bool birth);
+
+_Static_assert(offsetof(HwHeader, mem) == 280 && RT_MEM_CLASSES == 33 && sizeof(HwHeader) <= HW_PAGE,
+               "src/tools/heapwatch.rs reads `mem` there");
+_Static_assert(offsetof(HwHeader, arenas) == 808, "and the arenas there");
 
 static inline uint32_t hw_now(void) {
     return __atomic_load_n(&hw_minute_now, __ATOMIC_RELAXED);
@@ -1058,6 +1065,16 @@ static void hw_scan(uint32_t now) {
  * nothing to do. */
 static uint64_t hw_last_second_ns;
 
+/* The allocator's numbers, as of now: 33 sums over the heaps, no walk. */
+static void hw_mem_use(void) {
+    RtMemUse use[RT_MEM_CLASSES];
+    rt_mem_use(use);
+    for (int c = 0; c < RT_MEM_CLASSES; c++) {
+        __atomic_store_n(&hw_head->mem[c].held, use[c].held, __ATOMIC_RELAXED);
+        __atomic_store_n(&hw_head->mem[c].unused, use[c].unused, __ATOMIC_RELAXED);
+    }
+}
+
 void rt_hw_tick(void) {
     if (!hw_on) return;
     uint64_t now_ns = (uint64_t)sys_clock_ns(SYS_CLOCK_MONOTONIC);
@@ -1072,11 +1089,13 @@ void rt_hw_tick(void) {
         hw_last_second_ns = now_ns;
         __atomic_store_n(&hw_head->tick_unix, sys_clock_ns(SYS_CLOCK_REALTIME) / 1000000000,
                          __ATOMIC_RELAXED);
+        hw_mem_use();
         hw_control();
     }
     if (m != hw_now()) {
         __atomic_store_n(&hw_minute_now, m, __ATOMIC_RELAXED);
         __atomic_store_n(&hw_head->minute, m, __ATOMIC_RELAXED);
+        hw_mem_use();
         hw_scan(m);
     }
 }
@@ -1358,6 +1377,7 @@ void rt_hw_program(const RtHwLoc *locs, uint32_t nlocs, const TypeInfo *const *s
  * on a trap or a signal, which is exactly when they must stay. */
 static void hw_exit(void) {
     if (!hw_on || hw_head == NULL) return;
+    hw_mem_use();
     __atomic_store_n(&hw_head->running, 0, __ATOMIC_RELAXED);
     if (hw_path[0] == 0 || __atomic_load_n(&hw_reported, __ATOMIC_RELAXED) || hw_keep) return;
     char p[1200];
@@ -2286,9 +2306,7 @@ static inline bool hw_countdown(size_t size) {
 
 /* rt_alloc for an object hw_countdown picked out. */
 __attribute__((noinline)) static Obj *hw_alloc_counted(size_t size, const TypeInfo *ty) {
-    Obj *o = malloc(size);
-    if (o == NULL) rt_trap("out of memory");
-    obj_init(o, 1, 0, ty);
+    Obj *o = obj_new(size, 1, 0, ty);
     RC_TRACK_ALLOC();
     if (!hw_on) {
         hw_budget = INT64_MAX; /* rt_hw_program starts this thread's again */

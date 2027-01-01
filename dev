@@ -45,6 +45,8 @@ usage: ./dev <verb> [args...]
                        category (bench/json/profile/profile.py); FILE is a path,
                        a name in $M31_JSON_SCRATCH/corpus, or `all`
                        [--op stringify|parse|both] [--seconds S] [--top N]
+  alloc-bench [ARGS]   our allocator against glibc, ns per object:
+                       bench/alloc/run.sh [-n ROUNDS] [-c CORE]
   simd-equiv [ARGS]    vector-op equivalence across lowerings: tests/simd/equiv.sh
   ab OUT A B RUNS [P]  program-wide A/B of two m31 roots: bench/ab/ab.sh
                        (trees valenum-result valenum-option zlib sha1 sha256 scan)
@@ -116,6 +118,7 @@ case $verb in
     gates-quick) heavy_run 2G env RUST_TEST_THREADS=1 bash gates.sh --quick ;;
     corpus) heavy_run 1G bash scripts/run.sh "$@" ;;
     ab) heavy_run 2G bash bench/ab/ab.sh "$@" ;;
+    alloc-bench) heavy_run 2G bash bench/alloc/run.sh "$@" ;;
     json-suite) heavy_run 1G bash tests/json/suite.sh "$@" ;;
     json-diff) heavy_run 1G python3 -I tests/json/diff.py "$@" ;;
     json-bench)
