@@ -1,0 +1,91 @@
+/* The standard library builds no type that leads back to itself, apart from
+ * `json.Value` (encoding.json, and net.http with what imports it): every
+ * other module is here. A type that only loops once a program uses it as an
+ * interface is used that way below. */
+import args;
+import compress.zlib;
+import crypto.accel;
+import crypto.aes;
+import crypto.aesgcm;
+import crypto.bcrypt;
+import crypto.bcryptpbkdf;
+import crypto.bignum;
+import crypto.blowfish;
+import crypto.chacha20poly1305;
+import crypto.consttime;
+import crypto.ecdsa;
+import crypto.ecdsasign;
+import crypto.ed25519;
+import crypto.field25519;
+import crypto.hkdf;
+import crypto.hmac;
+import crypto.rsa;
+import crypto.rsasign;
+import crypto.scalar25519;
+import crypto.sha1digest;
+import crypto.sha256;
+import crypto.sha512;
+import crypto.x25519;
+import date;
+import encoding.base64;
+import encoding.csv;
+import encoding.der;
+import encoding.hexcodec;
+import encoding.html;
+import fs;
+import hash.crc32;
+import heapwatch;
+import image.png;
+import io;
+import math;
+import net;
+import net.deadlinestream;
+import os;
+import pki.clientcert;
+import pki.ocsp;
+import pki.signingkey;
+import pki.x509;
+import pki.x509chain;
+import proc;
+import random;
+import sort;
+import ssh;
+import ssh.sshagent;
+import ssh.sshauth;
+import ssh.sshcipher;
+import ssh.sshclient;
+import ssh.sshconfig;
+import ssh.sshconnect;
+import ssh.sshexec;
+import ssh.sshforward;
+import ssh.sshhosts;
+import ssh.sshjump;
+import ssh.sshkey;
+import ssh.sshsftp;
+import ssh.sshshell;
+import term;
+import text;
+import text.diff;
+import text.regex;
+import text.unicode;
+import timer;
+import tls;
+import tls.tls12;
+import tls.tls13record;
+import tls.tls13schedule;
+import tls.tlsresume;
+import tls.tlsserver;
+
+// A connection is a stream, and a transport a link: neither holds one of any type.
+int total(List<io.Stream> streams, List<ssh.Link> links) {
+    return streams.size() + links.size();
+}
+
+int used(tls.Conn client, tlsserver.Conn server, ssh.Transport transport, sshjump.ChannelWire hop) {
+    ssh.Wire wire = hop;
+    return total([client, server], [transport]) + wire.fileno();
+}
+
+args.Parser table = args.Parser("library");
+table.command("run", "run it");
+print(table.usage());
