@@ -270,6 +270,9 @@ name for a part of it (src/middle/views.rs, `lock`). A method that says
 `const` where the interface does not is reached through a function named
 `T.m$view<slot>`, which has that lock around its one call.
 
+`rt_view` stands for `rt_snapshot` where a `const` local needs no copy
+(`view_locals`): it takes the +1 and gives back the same object, unfrozen.
+
 ### 5.2 Returns are **owned (+1)**
 
 The callee hands back a value the caller is responsible for eventually

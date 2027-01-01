@@ -215,7 +215,8 @@ pub fn is_opaque(i: &Inst, transparent: &HashSet<String>) -> bool {
 /// The objects that are frozen for the whole of the loop `set` headed by
 /// `header`, so that no call it makes can change them (perf-board item 2,
 /// docs/const-decision.md): a module constant (`KConst`, immortal), a
-/// `const` local (`rt_snapshot`'s result, frozen for good), a `const`
+/// `const` local (`rt_snapshot`'s result, frozen for good, or `rt_view`'s,
+/// which nothing changes from there on), a `const`
 /// parameter (nothing changes it during the call), and an object a `const` block
 /// froze, when the loop lies inside the block's region (`freeze_region`). A
 /// loop that itself enters or leaves a `const` block gets no block roots at
@@ -253,7 +254,7 @@ pub fn frozen_across(
                 }
                 Inst::Call {
                     dst: Some(d), func, ..
-                } if func == "rt_snapshot" => {
+                } if func == "rt_snapshot" || func == "rt_view" => {
                     frozen.insert(*d);
                 }
                 Inst::Call {

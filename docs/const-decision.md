@@ -549,6 +549,17 @@ that has a view and changes its other operand is refused.
 **`spawn`** moves its arguments, so nobody has a second name for them, and no
 lock is needed. A block's name or the caller's own view cannot move.
 
+**`const` locals.** The snapshot a `const` local takes is a deep copy when
+others hold the value, which a loop over `const Record r = records[i]` paid on
+every turn. `view_locals` turns it into a plain second name (`rt_view`, which
+is an assignment in C) when the local could be a `const` parameter of the rest
+of the function: it is not changed, kept or returned, and nothing that can run
+after the binding writes to, or sends away, an object of a type it leads to.
+The types decide, as they do for a lock, and the whole rest of the function
+counts, since a part read out of the local may outlive it. Everything else
+still takes the snapshot, as does a value that can hold a resource, on which
+the snapshot traps.
+
 ## Which writes check
 
 Only an object that could be locked needs the test before a field store.
@@ -718,7 +729,8 @@ to trap when it ran.
   - A `const` enum, and an enum module constant: what `match` taking a
     payload out of a frozen or immortal enum means.
   - Whether locals that never change have to say `const`. A `const` local
-    takes a snapshot, and may copy, so the word is not free there.
+    may still copy, where something written later has the type of a part of
+    it, so the word is not always free there.
   - Whether `spawn f("literal")` should be accepted the way `spawn
     f(CONSTANT)` is: a string literal is immortal for the same reason.
   - A `const` result, for a function that hands out a part of a view.

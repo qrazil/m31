@@ -97,7 +97,7 @@ fn a_const_parameter_costs_nothing_at_run_time() {
         "{callee}"
     );
     let g = func_ir(&out, "g");
-    assert_eq!(g.matches("rt_snapshot").count(), 1, "only the local's: {g}");
+    assert!(!g.contains("rt_snapshot"), "nothing can change it: {g}");
     assert!(!g.contains("rt_freeze"), "{g}");
 }
 

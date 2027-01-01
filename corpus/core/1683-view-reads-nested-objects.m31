@@ -1,5 +1,6 @@
 // What a view leads to is read at any depth, through locals, loops, matches
-// and calls, and every reference comes out even.
+// and calls, and every reference comes out even. A `const` local that nothing
+// can change any more reads the object itself; any other has its own copy.
 type Leaf {
     str text;
     bytes raw;
@@ -49,3 +50,26 @@ print(names(root));
 root.kids.pop();
 print(weigh(root));
 print(weigh(leaf("four")));
+
+int heaviest(List<Node> nodes) {
+    int best = 0;
+    for (int i in 0 .. nodes.size()) {
+        const Node n = nodes[i];
+        const Leaf l = n.leaf;
+        if (weigh(n) + l.raw.size() > best) {
+            best = weigh(n) + l.raw.size();
+        }
+    }
+    return best;
+}
+
+int before_and_after(List<Node> nodes) {
+    const Node n = nodes[0];
+    nodes[0].kids.pop();
+    nodes[0].leaf = Leaf("", "".to_bytes());
+    return n.kids.size() * 100 + n.leaf.text.size();
+}
+
+print(heaviest([leaf("one"), root, leaf("seven")]));
+print(before_and_after([root]));
+print(weigh(root));

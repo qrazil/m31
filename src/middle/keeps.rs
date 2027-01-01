@@ -256,7 +256,9 @@ fn runtime(func: &str) -> Runtime {
         // A piece of a str holds the str it was cut from (rt.h, StrPiece).
         "rt_str_substr" | "rt_str_split" | "rt_str_trim" => Runtime::Fills,
         // Copies deeply, or freezes in place and gives back the same object.
-        "rt_snapshot" => Runtime::Reads,
+        // `rt_view` gives the same object back, and stands only where nothing
+        // changes, keeps or returns it (src/middle/views.rs, `view_locals`).
+        "rt_snapshot" | "rt_view" => Runtime::Reads,
         // The list of objects `rt_freeze_enter` gives back ends with the
         // block, on every way out of it.
         "rt_freeze_enter" | "rt_freeze_leave" | "rt_check_mutable" | "rt_is_mutable"

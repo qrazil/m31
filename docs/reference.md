@@ -353,7 +353,8 @@ name the chains. A directory and a
 dependency with the same name under one root are an error. `m31c -fmt [--check]
 -r <dir>` formats or checks every `.m31` file under a directory, skipping
 `.m31-deps`, `.git` and `target`. With `--fix` it also writes `const` before
-each parameter the function never changes (§4.2).
+each parameter the function never changes (§4.2). It does not mark methods: a
+receiver that is never changed is left as it is.
 
 Module names are therefore unique across a program: two files called
 `util.m31` in different directories are a collision rather than two modules,
@@ -1338,6 +1339,15 @@ nothing. A part frozen only by a `const` block (§4.1a) is not one of them:
 it thaws when the block ends, so it is copied like a mutable one, and
 `const T c = b;` inside `const b { .. }` costs a deep copy of `b`. A copied cycle can never be broken — breaking it is a change — so,
 as cycles are not collected (§7.1), it lives until the program ends.
+
+The copy is left out where nobody could tell. `const Record r = records[i];`
+copies nothing, and freezes nothing, if the function does with `r` only what
+it could do with a `const` parameter (§4.2), and nothing that can run from
+there to the end of the function writes to an object of a type `r` leads to,
+or sends one to another thread. In a loop that includes the whole loop.
+
+The rules for the name and its value:
+
   - **A change the compiler can see is an error**: assigning to the name,
     `a[i] = ..`, `a.f = ..`, or a method that changes a built-in collection
     (`push`, `pop`, `insert`, `remove_at`, `clear`, `set`, `remove`,
@@ -1526,7 +1536,15 @@ each at the line that does it:
 A part whose type never changes is not meant by any of them: an `int`, a
 `str`, an enum of those or a `const type` (§3.3a) read out of a view may be
 kept and returned. So may a part be put into a local, or into a list or an
-object the function makes itself, as long as it does not leave with it.
+object the function makes itself, as long as it does not leave with it. The
+function has to put it there itself, with a construction, an assignment or a
+built-in method such as `push`: a function or method of the program that
+stores what it is given is refused a part of a view, also when it stores it
+in an object the caller made.
+
+A channel a view leads to is not a part of it, since a channel is how threads
+share: a function may send on it and receive from it. The view itself, or a
+part of it that can change, cannot be sent.
 
 A function or method that does not say `const` may still be called with a
 part of a view: the compiler looks at what it does with it, and at what the

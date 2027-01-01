@@ -16,6 +16,9 @@
 //!     `const` block for the length of the call, and a write through the
 //!     second name traps.
 //!
+//! A `const` local is such a view as well where nothing that runs after its
+//! binding can change what it sees (`view_locals`), and a copy otherwise.
+//!
 //! Every pass after this one, and the lowering itself (`frozen_place`), then
 //! reads through a view without holding or checking anything.
 //!
@@ -42,9 +45,13 @@ pub struct Lock {
     pub in_loop: bool,
 }
 
-/// Whether any function of the program has a view.
+/// Whether any function of the program has a view, or a `const` local that
+/// could be one.
 fn any(m: &Module) -> bool {
-    m.funcs.iter().any(|f| !f.frozen_params.is_empty())
+    let snapshot = |i: &Inst| matches!(i, Inst::Call { func, .. } if func == "rt_snapshot");
+    m.funcs.iter().any(|f| {
+        !f.frozen_params.is_empty() || f.blocks.iter().flat_map(|b| &b.insts).any(snapshot)
+    })
 }
 
 /// Everything `const` asks of a program once it is lowered. The inner error
@@ -58,6 +65,7 @@ pub fn settle(m: &mut Module) -> Result<Result<(), BTreeSet<String>>, Diag> {
     }
     let keeps = Keeps::views(m, &types, &[]);
     check(m, &types, &keeps)?;
+    view_locals(m, &types, &keeps);
     match lock(m, &types, &keeps) {
         Ok(locks) => m.locks = locks,
         Err(names) => return Ok(Err(names)),
@@ -424,6 +432,8 @@ struct Written {
     by_slot: Vec<Set>,
     /// By any destructor.
     by_drop: Set,
+    /// By any `cmp`, `hash` or `eq`, which the runtime calls.
+    by_reserved: Set,
 }
 
 impl Written {
@@ -434,25 +444,14 @@ impl Written {
         let mut slots: Vec<HashSet<usize>> = vec![HashSet::new(); n];
         for (fi, f) in m.funcs.iter().enumerate() {
             for i in f.blocks.iter().flat_map(|b| &b.insts) {
+                own[fi].join(&writes_itself(m, types, f, i, index));
                 match i {
-                    Inst::StoreField { obj, .. } => {
-                        own[fi].join(&types.held(f.ty_of(*obj)));
-                    }
                     Inst::CallIface { slot, .. } => {
                         slots[fi].insert(*slot as usize);
                     }
-                    Inst::Call { func, args, .. } => match index.get(func.as_str()) {
-                        Some(&c) => {
-                            calls[fi].insert(c);
-                        }
-                        None => {
-                            for (k, a) in args.iter().enumerate() {
-                                if (k == 0 && changes_first(func)) || unknown(func) {
-                                    own[fi].join(&types.held(f.ty_of(*a)));
-                                }
-                            }
-                        }
-                    },
+                    Inst::Call { func, .. } => {
+                        calls[fi].extend(index.get(func.as_str()));
+                    }
                     _ => {}
                 }
             }
@@ -501,12 +500,167 @@ impl Written {
                 by_drop.join(&by_func[d]);
             }
         }
+        let mut by_reserved = Set::default();
+        for &r in &reserved {
+            by_reserved.join(&by_func[r]);
+        }
         Written {
             by_func,
             by_slot,
             by_drop,
+            by_reserved,
         }
     }
+
+    /// The types of the objects one instruction may write to, what it calls
+    /// included.
+    fn by(
+        &self,
+        m: &Module,
+        types: &Types,
+        f: &Func,
+        i: &Inst,
+        index: &HashMap<&str, usize>,
+    ) -> Set {
+        let mut out = writes_itself(m, types, f, i, index);
+        match i {
+            Inst::CallIface { slot, .. } => {
+                out.join(&self.by_slot[*slot as usize]);
+            }
+            Inst::Call { func, .. } => {
+                let callee = index.get(func.as_str());
+                out.join(callee.map_or(&self.by_reserved, |&c| &self.by_func[c]));
+            }
+            _ => {}
+        }
+        if out.has(drops(m)) {
+            out.join(&self.by_drop);
+        }
+        out
+    }
+}
+
+/// Stands in a set of written types for "a destructor may run". No object is
+/// of this type, so it meets nothing (src/middle/reach.rs has the two before).
+fn drops(m: &Module) -> usize {
+    m.types.len() + 2
+}
+
+/// The same for the instruction alone, without the functions it calls. An
+/// object sent to another thread counts with all it leads to: the thread may
+/// write to it, and to be sent it must have no second name.
+fn writes_itself(
+    m: &Module,
+    types: &Types,
+    f: &Func,
+    i: &Inst,
+    index: &HashMap<&str, usize>,
+) -> Set {
+    let mut out = Set::default();
+    // What may release the last reference to something: a count going down,
+    // and whatever the runtime lets go of in a collection.
+    let released: &[Value] = match i {
+        Inst::RcDec { val } => std::slice::from_ref(val),
+        Inst::Call { func, args, .. } if !index.contains_key(func.as_str()) => args,
+        _ => &[],
+    };
+    let resource = |t: usize| m.types.get(t).is_some_and(|t| t.destructor.is_some());
+    if (released.iter()).any(|v| types.reach(f.ty_of(*v)).iter().any(resource)) {
+        out.add(drops(m));
+    }
+    match i {
+        Inst::StoreField { obj, .. } => {
+            out.join(&types.held(f.ty_of(*obj)));
+        }
+        Inst::Spawn { args, .. } => {
+            for a in args {
+                out.join(&types.reach(f.ty_of(*a)));
+            }
+        }
+        Inst::EnumTake { obj, .. } => {
+            out.join(&types.reach(f.ty_of(*obj)));
+        }
+        Inst::Call { func, args, .. } if func == "rt_check_unique" || func == "rt_chan_send" => {
+            for a in args {
+                out.join(&types.reach(f.ty_of(*a)));
+            }
+        }
+        Inst::Call { func, args, .. } if !index.contains_key(func.as_str()) => {
+            for (k, a) in args.iter().enumerate() {
+                if (k == 0 && changes_first(func)) || unknown(func) {
+                    out.join(&types.held(f.ty_of(*a)));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// A `const` local of something that others hold is a deep copy, so that no
+/// later change reaches it (`rt_snapshot`). Where no such change can come,
+/// the local is a view of the object itself and nothing is copied or frozen:
+/// the function does with it only what it could do with a `const` parameter,
+/// and nothing that runs from the binding to the end of the function writes
+/// to an object of a type the local leads to. That last is asked of the
+/// types, since the local's object may have any number of names.
+///
+/// A type with a destructor keeps the snapshot, which traps on it.
+fn view_locals(m: &mut Module, types: &Types, keeps: &Keeps) {
+    let index: HashMap<&str, usize> = (m.funcs.iter().enumerate())
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+    let mut written: Option<Written> = None;
+    let mut todo = Vec::new();
+    for (fi, f) in m.funcs.iter().enumerate() {
+        for (bi, b) in f.blocks.iter().enumerate() {
+            for (k, i) in b.insts.iter().enumerate() {
+                let Inst::Call {
+                    dst: Some(d), func, ..
+                } = i
+                else {
+                    continue;
+                };
+                let ty = f.ty_of(*d);
+                if func != "rt_snapshot" || !types.can_change(ty) || breaks(keeps.at(fi, *d)) {
+                    continue;
+                }
+                let seen = types.reach(ty);
+                let resource = |t: usize| m.types.get(t).is_some_and(|t| t.destructor.is_some());
+                if types.open(&seen) || seen.iter().any(resource) {
+                    continue;
+                }
+                let w = written.get_or_insert_with(|| Written::of(m, types, &index));
+                let mut after = after(f, bi, k);
+                if after.all(|i| !types.meet(&w.by(m, types, f, i, &index), &seen)) {
+                    todo.push((fi, bi, k));
+                }
+            }
+        }
+    }
+    for (fi, bi, k) in todo {
+        if let Inst::Call { func, .. } = &mut m.funcs[fi].blocks[bi].insts[k] {
+            *func = "rt_view".to_string();
+        }
+    }
+}
+
+/// Every instruction that can run after number `k` of block `b`: the whole
+/// of a loop around it, too.
+fn after(f: &Func, b: usize, k: usize) -> impl Iterator<Item = &Inst> {
+    let mut seen = HashSet::new();
+    let mut todo = vec![&f.blocks[b]];
+    let mut blocks = Vec::new();
+    while let Some(block) = todo.pop() {
+        for (to, _) in edges(&block.term) {
+            if seen.insert(to) {
+                blocks.push(f.block(to));
+                todo.push(f.block(to));
+            }
+        }
+    }
+    let rest = f.blocks[b].insts[k + 1..].iter();
+    rest.chain(blocks.into_iter().flat_map(|b| &b.insts))
 }
 
 /// Whether `v` is an object this function makes and nothing else refers to,
@@ -573,6 +727,7 @@ fn private(f: &Func, v: Value, keeps: Option<&Keeps>, index: &HashMap<&str, usiz
                                 func.as_str(),
                                 "rt_freeze_enter"
                                     | "rt_snapshot"
+                                    | "rt_view"
                                     | "rt_array_new"
                                     | "rt_list_repeat"
                             )
@@ -607,7 +762,7 @@ fn steady(f: &Func) -> HashSet<Value> {
             }
             Inst::Call {
                 dst: Some(d), func, ..
-            } if func == "rt_snapshot" => {
+            } if func == "rt_snapshot" || func == "rt_view" => {
                 out.insert(*d);
             }
             _ => {}

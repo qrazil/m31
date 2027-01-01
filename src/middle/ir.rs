@@ -760,6 +760,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_chan_close",
         "rt_check_unique",
         "rt_freeze_enter",
+        "rt_view",
         "rt_freeze_leave",
         "rt_panic",
         "rt_exit",

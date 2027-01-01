@@ -272,3 +272,73 @@ fn a_store_checks_only_what_can_be_locked() {
     );
     assert!(func(&out, "add").contains("rt_check_mutable"), "{out}");
 }
+
+#[test]
+fn a_const_local_copies_only_what_can_still_change() {
+    let g = |body: &str| {
+        let out = fine(&format!(
+            "void zero(P p) {{ Zero z = Zero(p); print(z.p.x); }}\n\
+             void away(List<H> hs) {{ Chan<H> c = Chan<H>(1); send(c, hs.pop()); }}\n\
+             int g(List<H> hs, Chan<H> c) {{ int n = 0; {body} return n; }}\n"
+        ));
+        let g = func(&out, "g");
+        let (view, copy) = (g.contains("rt_view"), g.contains("rt_snapshot"));
+        assert!(view != copy, "one of the two: {body}\n{g}");
+        copy
+    };
+    for body in [
+        "const H h = hs[0]; n = h.p.x;",
+        "for (int i in 0 .. hs.size()) { const H h = hs[i]; n = n + h.p.x + get(h.p); }",
+        "const List<P> ps = hs[0].ps; for (P p in ps) { n = n + p.x; }",
+        "const P p = hs[0].p; n = same(p).x;",
+        // Changed before, and something else changed after.
+        "hs[0].p.x = 4; const H h = hs[0]; List<str> l = []; l.push(\"a\"); n = h.p.x + l.size();",
+    ] {
+        assert!(!g(body), "copied for nothing: {body}");
+    }
+    for body in [
+        // Changed afterwards: by the function, by a call, on the next turn.
+        "const H h = hs[0]; hs[0].p.x = 5; n = h.p.x;",
+        "const H h = hs[0]; bump(hs[0].p); n = h.p.x;",
+        "const H h = hs[0]; hs[0].ps.push(P(1)); n = h.ps.size();",
+        "for (int i in 0 .. hs.size()) { const P p = hs[i].p; n = p.x; hs[i].p.x = n; }",
+        "const H h = hs[0]; Run r = () => bump(hs[0].p); r.run(); n = h.p.x;",
+        // Not frozen, it would be changed, or leave.
+        "const P p = hs[0].p; bump(p); n = p.x;",
+        "const P p = hs[0].p; P q = p; q.x = 2; n = p.x;",
+        "const P p = hs[0].p; hs[0].ps.push(p);",
+        // A destructor changes it: run here, and in a function called here.
+        "const H h = hs[0]; if (n == 0) { Zero z = Zero(hs[0].p); n = z.p.x; } n = h.p.x;",
+        "const H h = hs[0]; zero(hs[0].p); n = h.p.x;",
+        "const H h = hs[0]; List<Zero> l = [Zero(hs[0].p)]; l.clear(); n = h.p.x;",
+        // To be sent, a value must have no second name.
+        "const H h = hs[0]; send(c, hs.pop()); n = h.p.x;",
+        "const H h = hs[0]; away(hs); n = h.p.x;",
+    ] {
+        assert!(g(body), "not copied: {body}");
+    }
+}
+
+#[test]
+fn an_ordered_map_is_changed_and_locked_like_a_map() {
+    refused(
+        "void f(const OrderedMap<str, P> m) { OrderedMap<str, P> n = m; n.remove(\"a\"); }\n",
+        "`m` is a `const` parameter",
+    );
+    refused(
+        "void f(const OrderedMap<str, P> m) { match (m.get(\"a\")) { case Some(P p): { bump(p); } case None: {} } }\n",
+        "`m` is a `const` parameter",
+    );
+    let out = fine(
+        "void put(const OrderedMap<str, P> a, OrderedMap<str, P> b) { b.set(\"x\", P(a.size())); }\n\
+         void part(const OrderedMap<str, P> a, P p) { p.x = a.size(); }\n\
+         void other(const OrderedMap<str, P> a, Map<str, P> b) { b.set(\"x\", P(a.size())); }\n\
+         void g(OrderedMap<str, P> a, OrderedMap<str, P> b) { put(a, b); }\n\
+         void h(OrderedMap<str, P> a, P p) { part(a, p); }\n\
+         void i(OrderedMap<str, P> a, Map<str, P> b) { other(a, b); }\n",
+    );
+    for (name, locks) in [("g", 1), ("h", 1), ("i", 0)] {
+        let f = func(&out, name);
+        assert_eq!(f.matches("rt_freeze_enter").count(), locks, "{f}");
+    }
+}
