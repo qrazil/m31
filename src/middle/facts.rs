@@ -27,10 +27,11 @@
 
 use crate::middle::hoist::{is_opaque, transparent_funcs};
 use crate::middle::ir::{
-    without_arena, ArithOp, BitCount, BlockId, Cmp, Func, Inst, IrTy, Module, Rt, StaticObj,
-    StaticSlot, Term, Value,
+    plain_call, without_arena, ArithOp, BlockId, Cmp, Func, Inst, IrTy, Module, Rt, StaticObj,
+    Term, Value,
 };
 use crate::middle::loops::{reverse_postorder, Doms};
+use crate::middle::world::World;
 use std::collections::{HashMap, HashSet};
 
 /// Longer than anything in memory: a length counts bytes or more, and no
@@ -136,19 +137,6 @@ impl Known {
     }
 }
 
-/// What a function takes for granted about the rest of the program.
-pub struct World<'m> {
-    pub m: &'m Module,
-    /// Per type and field: what every store of the program to it writes.
-    pub fields: Vec<Vec<Known>>,
-}
-
-impl World<'_> {
-    fn field(&self, tid: u32, idx: u32) -> Known {
-        self.fields[tid as usize][idx as usize]
-    }
-}
-
 /// Which instructions can change how long a `List` or `bytes` is.
 pub struct Lengths<'m> {
     m: &'m Module,
@@ -181,15 +169,18 @@ impl<'m> Lengths<'m> {
         }
     }
 
-    /// At the start of each block, the last place where a length may have
-    /// changed: behind an instruction, or the start of a block, where ways
-    /// with different last places meet.
-    fn last_changes(&self, f: &Func, flow: &Flow) -> Vec<Point> {
+    /// At the start of each block, the last place where a length, or with
+    /// `stores` a field, may have changed: behind an instruction, or the
+    /// start of a block, where ways with different last places meet.
+    fn last_changes(&self, f: &Func, flow: &Flow, stores: bool) -> Vec<Point> {
         let mut at: Vec<Option<Point>> = vec![None; f.blocks.len()];
         at[f.entry.0 as usize] = Some((f.entry.0, 0));
         let inner: Vec<Option<Point>> = (f.blocks.iter())
             .map(|b| {
-                let last = b.insts.iter().rposition(|i| self.can_change(f, i))?;
+                let change = |i: &Inst| {
+                    self.can_change(f, i) || stores && matches!(i, Inst::StoreField { .. })
+                };
+                let last = b.insts.iter().rposition(change)?;
                 Some((b.id.0, last + 1))
             })
             .collect();
@@ -253,6 +244,8 @@ struct Edge {
     /// Which of the terminator's argument lists.
     els: bool,
     dead: bool,
+    /// What the comparison at its start has to say for it to be taken.
+    when: Option<(Cmp, Value, Value)>,
 }
 
 #[derive(Clone, Copy)]
@@ -260,6 +253,8 @@ enum Def {
     None,
     Param(u32, u32),
     Inst(u32, u32),
+    /// What a field holds from this point on, until it may change.
+    Held(u32, usize),
 }
 
 /// The shape of a function: everything about it that does not depend on
@@ -287,6 +282,11 @@ pub struct Flow {
     /// is for an access to one.
     spans: Vec<Point>,
     lens: HashMap<(u32, u32), Sym>,
+    /// The same by the object and the change before.
+    since: HashMap<(Value, Point), Sym>,
+    /// The values that stand for what a field holds, behind those of the
+    /// function, and the field of each.
+    held: Vec<(u32, u32)>,
 }
 
 const NOWHERE: (u32, u32) = (u32::MAX, 0);
@@ -296,7 +296,10 @@ const MOST_FACTS: usize = 64;
 
 impl Flow {
     pub fn new(f: &Func, lengths: &Lengths) -> Flow {
-        let n = f.types.len() as u32;
+        // A value for each, and one more for the field behind each load.
+        let insts = f.blocks.iter().flat_map(|b| &b.insts);
+        let loads = insts.filter(|i| matches!(i, Inst::LoadField { .. }));
+        let n = (f.types.len() + loads.count()) as u32;
         let doms = Doms::new(f);
         let order = reverse_postorder(f);
         let blocks = f.blocks.len();
@@ -311,7 +314,12 @@ impl Flow {
         for &b in &order {
             let mut edge = |to: BlockId, els: bool, dead: bool| {
                 into[to.0 as usize].push(edges.len() as u32);
-                edges.push(Edge { from: b, els, dead });
+                edges.push(Edge {
+                    from: b,
+                    els,
+                    dead,
+                    when: None,
+                });
             };
             match &f.blocks[b.0 as usize].term {
                 Term::Jump { to, .. } => edge(*to, false, false),
@@ -378,6 +386,8 @@ impl Flow {
             steps: vec![-1, 0],
             spans: Vec::new(),
             lens: HashMap::new(),
+            since: HashMap::new(),
+            held: Vec::new(),
         };
         flow.name(f, lengths);
         let syms = flow.syms();
@@ -411,11 +421,21 @@ impl Flow {
         self.born((s % self.n) as usize)
     }
 
+    /// Of the definition of `obj` and a change, both of which dominate one
+    /// place, the one that comes later.
+    fn later(&self, obj: Value, since: Point) -> Point {
+        match self.born(obj.0 as usize) {
+            Some(born) if self.reaches(since, born) => born,
+            _ => since,
+        }
+    }
+
     fn born(&self, v: usize) -> Option<Point> {
         match self.def[v] {
             Def::None => None,
             Def::Param(b, _) => Some((b, 0)),
             Def::Inst(b, k) => Some((b, k as usize + 1)),
+            Def::Held(b, k) => Some((b, k)),
         }
     }
 
@@ -437,9 +457,13 @@ impl Flow {
     /// The definitions, and each value in terms of others.
     fn name(&mut self, f: &Func, lengths: &Lengths) {
         let fixed = |v: Value| matches!(f.ty_of(v), IrTy::Ref(Rt::Array(_) | Rt::Str));
-        let changes = lengths.last_changes(f, self);
-        // The lengths so far: of what, and since which change.
-        let mut known: HashMap<(Value, Point), Sym> = HashMap::new();
+        let changes = lengths.last_changes(f, self, false);
+        let stores = lengths.last_changes(f, self, true);
+        // Nothing changes what a view leads to.
+        let mut frozen: HashSet<Value> = f.frozen_params.iter().copied().collect();
+        // The fields read or written so far: of what, which, since which
+        // change, and the value that stands for what is in there.
+        let mut fields: HashMap<(Value, u32, u32, Point), Value> = HashMap::new();
         for bi in 0..self.order.len() {
             let b = &f.blocks[self.order[bi].0 as usize];
             // The one value a parameter of a block with one edge can have.
@@ -455,6 +479,7 @@ impl Flow {
                 }
             }
             let mut change = changes[b.id.0 as usize];
+            let mut store = stores[b.id.0 as usize];
             for (k, i) in b.insts.iter().enumerate() {
                 if let Inst::Call { dst, func, args } = i {
                     let len = matches!(func.as_str(), "rt_len_of" | "rt_bytes_len");
@@ -464,22 +489,15 @@ impl Flow {
                     );
                     if (len || access) && !fixed(args[0]) {
                         let obj = self.root[args[0].0 as usize];
-                        let since = if f.frozen_params.contains(&obj) {
+                        let since = if frozen.contains(&obj) {
                             (f.entry.0, 0)
                         } else {
                             change
                         };
                         let next = self.syms() as Sym;
-                        let sym = *known.entry((obj, since)).or_insert(next);
+                        let sym = *self.since.entry((obj, since)).or_insert(next);
                         if sym == next {
-                            // Both dominate this place, so one the other.
-                            let born = self.born(obj.0 as usize).unwrap_or(since);
-                            let later = if self.reaches(since, born) {
-                                born
-                            } else {
-                                since
-                            };
-                            self.spans.push(later);
+                            self.spans.push(self.later(obj, since));
                         }
                         match dst {
                             Some(d) if len => self.sum[d.0 as usize] = (sym, 0),
@@ -489,8 +507,35 @@ impl Flow {
                         }
                     }
                 }
+                let here = (b.id.0, k + 1);
                 if lengths.can_change(f, i) {
-                    change = (b.id.0, k + 1);
+                    change = here;
+                    store = here;
+                }
+                match i {
+                    Inst::LoadField { dst, obj, tid, idx } => {
+                        let obj = self.root[obj.0 as usize];
+                        let view = frozen.contains(&obj);
+                        let since = if view { (f.entry.0, 0) } else { store };
+                        let next = Value((f.types.len() + self.held.len()) as u32);
+                        let v = *fields.entry((obj, *tid, *idx, since)).or_insert(next);
+                        if v == next {
+                            self.held.push((*tid, *idx));
+                            let (b, k) = self.later(obj, since);
+                            self.def[v.0 as usize] = Def::Held(b, k);
+                        }
+                        self.sum[dst.0 as usize] = self.sum[v.0 as usize];
+                        self.root[dst.0 as usize] = self.root[v.0 as usize];
+                        if view && f.ty_of(*dst).is_managed() {
+                            frozen.insert(self.root[dst.0 as usize]);
+                        }
+                    }
+                    Inst::StoreField { obj, tid, idx, val } => {
+                        store = here;
+                        let obj = self.root[obj.0 as usize];
+                        fields.insert((obj, *tid, *idx, store), *val);
+                    }
+                    _ => {}
                 }
                 for d in crate::middle::loops::inst_dsts(i) {
                     self.def[d.0 as usize] = Def::Inst(b.id.0, k as u32);
@@ -576,6 +621,15 @@ impl Flow {
                 else {
                     continue;
                 };
+                if let Def::Inst(at, k) = self.def[cond.0 as usize] {
+                    match &f.blocks[at as usize].insts[k as usize] {
+                        Inst::ICmp { cmp, lhs, rhs, .. } if f.ty_of(*lhs) == IrTy::I64 => {
+                            let cmp = if holds { *cmp } else { opposite(*cmp) };
+                            self.edges[e as usize].when = Some((cmp, *lhs, *rhs));
+                        }
+                        _ => {}
+                    }
+                }
                 let mut out = Vec::new();
                 self.answer(f, doms, bools, &facts, (b, *cond, holds), &mut out);
                 for x in &out {
@@ -588,9 +642,23 @@ impl Flow {
 
     /// What an access that did not trap shows.
     fn passed(&mut self, f: &Func, i: &Inst, from: Point) {
-        let Inst::Call { func, args, .. } = i else {
+        let Inst::Call { dst, func, args } = i else {
             return;
         };
+        if let (Some(d), "rt_array_new" | "rt_list_repeat" | "rt_bytes_fill", [n, ..]) =
+            (dst, plain_call(func), without_arena(func, args).1)
+        {
+            let len = match f.ty_of(*d) {
+                IrTy::Ref(Rt::Array(_)) => Some(self.len_of(*d)),
+                _ => self.since.get(&(*d, from)).copied(),
+            };
+            if let Some(len) = len {
+                let n = self.sum[n.0 as usize];
+                self.at_most((len, 0), n, 0, from, from);
+                self.at_most(n, (len, 0), 0, from, from);
+            }
+            return;
+        }
         let (index, len) = match func.as_str() {
             "rt_index_get" | "rt_index_set" => {
                 let len = match f.ty_of(args[0]) {
@@ -728,6 +796,21 @@ impl Flow {
     }
 }
 
+/// An `int`, and an object, of which that much is known.
+fn int(val: Range) -> Known {
+    Known {
+        val,
+        len: Range::LEN,
+    }
+}
+
+fn long(len: Range) -> Known {
+    Known {
+        val: Range::ALL,
+        len: len.meet(Range::LEN),
+    }
+}
+
 fn opposite(cmp: Cmp) -> Cmp {
     match cmp {
         Cmp::Eq => Cmp::Ne,
@@ -741,6 +824,7 @@ fn opposite(cmp: Cmp) -> Cmp {
 
 /// What is known inside one function.
 pub struct Facts<'a> {
+    fi: usize,
     f: &'a Func,
     flow: &'a Flow,
     world: &'a World<'a>,
@@ -760,12 +844,25 @@ const RANGE_DEPTH: u32 = 2;
 const PROOF_DEPTH: u32 = 6;
 
 impl<'a> Facts<'a> {
-    pub fn new(f: &'a Func, flow: &'a Flow, world: &'a World<'a>) -> Facts<'a> {
+    /// Of function number `fi`.
+    pub fn new(fi: usize, flow: &'a Flow, world: &'a World<'a>) -> Facts<'a> {
+        let f = &world.m.funcs[fi];
         let zero = flow.zero() as usize;
         let mut of = vec![Range::NONE; zero];
         of.push(Range::new(0, 0));
         of.resize(flow.syms(), Range::LEN);
-        let mut facts = Facts { f, flow, world, of };
+        for (k, (tid, idx)) in flow.held.iter().enumerate() {
+            let (v, known) = (f.types.len() + k, world.field(*tid, *idx));
+            of[v] = known.val;
+            of[flow.n as usize + v] = known.len;
+        }
+        let mut facts = Facts {
+            fi,
+            f,
+            flow,
+            world,
+            of,
+        };
         let mut round = 0;
         while facts.round(Some(round)) && flow.cyclic {
             round += 1;
@@ -788,10 +885,10 @@ impl<'a> Facts<'a> {
             for (k, p) in block.params.iter().enumerate() {
                 let mut new = Known::NOTHING;
                 if b == f.entry {
-                    new = self.param(k, *p);
+                    new = self.world.param(self.fi, k);
                 }
                 for &e in &flow.into[b.0 as usize] {
-                    if !flow.edges[e as usize].dead {
+                    if !self.closed(e) {
                         let arg = flow.args(f, e)[k];
                         new = new.join(self.known(arg, flow.on(e)));
                     }
@@ -813,20 +910,38 @@ impl<'a> Facts<'a> {
                 self.of[l] = new.len;
             }
             for (k, i) in block.insts.iter().enumerate() {
-                let Some((d, new)) = self.result(i, (b.0, k)) else {
-                    continue;
-                };
-                let (v, l) = (d.0 as usize, (flow.n + d.0) as usize);
-                changed |= new.val != self.of[v] || new.len != self.of[l];
-                self.of[v] = new.val;
-                self.of[l] = new.len;
+                let new = self.result(i, (b.0, k));
+                for d in crate::middle::loops::inst_dsts(i) {
+                    let (v, l) = (d.0 as usize, (flow.n + d.0) as usize);
+                    changed |= new.val != self.of[v] || new.len != self.of[l];
+                    self.of[v] = new.val;
+                    self.of[l] = new.len;
+                }
             }
         }
         changed
     }
 
-    fn param(&self, _k: usize, _p: Value) -> Known {
-        Known::ANY
+    /// Whether edge `e` is never taken, as far as is known by now.
+    fn closed(&self, e: u32) -> bool {
+        let edge = &self.flow.edges[e as usize];
+        let Some((cmp, a, b)) = edge.when else {
+            return edge.dead;
+        };
+        let p = (edge.from.0, END);
+        let (a, b) = (self.range(a, p), self.range(b, p));
+        if a.is_none() || b.is_none() {
+            return true;
+        }
+        let can = match cmp {
+            Cmp::Lt => a.lo < b.hi,
+            Cmp::Le => a.lo <= b.hi,
+            Cmp::Gt => a.hi > b.lo,
+            Cmp::Ge => a.hi >= b.lo,
+            Cmp::Eq => a.lo <= b.hi && b.lo <= a.hi,
+            Cmp::Ne => a.lo != a.hi || a != b,
+        };
+        !can
     }
 
     /// `old` and `new` together, in steps large enough to come to an end.
@@ -997,7 +1112,7 @@ impl<'a> Facts<'a> {
                 rounds.push((x, by));
                 let ok = flow.into[b as usize].iter().all(|&e| {
                     let (s, c) = flow.sum[flow.args(self.f, e)[k as usize].0 as usize];
-                    flow.edges[e as usize].dead
+                    self.closed(e)
                         || by.checked_sub(c).is_some_and(|rest| {
                             self.show(s, y, rest, flow.on(e), depth - 1, rounds)
                         })
@@ -1034,64 +1149,44 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// What an instruction's result is, as far as it has one that matters.
-    fn result(&self, i: &Inst, p: Point) -> Option<(Value, Known)> {
-        let int = |d: &Value, val: Range| {
-            let len = Range::LEN;
-            Some((*d, Known { val, len }))
-        };
-        let long = |d: &Value, len: Range| {
-            let val = Range::ALL;
-            Some((*d, Known { val, len }))
-        };
+    /// What is known of the values an instruction makes.
+    fn result(&self, i: &Inst, p: Point) -> Known {
         match i {
-            Inst::IConst { dst, val } => int(dst, Range::new(*val, *val)),
+            Inst::IConst { val, .. } => int(Range::new(*val, *val)),
             Inst::Arith { dst, op, lhs, rhs } if self.f.ty_of(*dst) == IrTy::I64 => {
                 let (l, r) = (self.range(*lhs, p), self.range(*rhs, p));
                 let mut out = arith(*op, l, r);
                 if *op == ArithOp::Sub && out.lo < 0 && self.at_most(*rhs, *lhs, 0, p) {
                     out.lo = 0;
                 }
-                int(dst, out)
+                int(out)
             }
-            Inst::BitCount { dst, op, .. } => match op {
-                BitCount::Ones | BitCount::TrailingZeros | BitCount::LeadingZeros => {
-                    int(dst, Range::new(0, 64))
-                }
-            },
-            Inst::SConst { dst, idx } => {
+            Inst::BitCount { .. } => int(Range::new(0, 64)),
+            Inst::SConst { idx, .. } => {
                 let n = self.world.m.strings[*idx as usize].len() as i64;
-                long(dst, Range::new(n, n))
+                long(Range::new(n, n))
             }
-            Inst::KConst { dst, idx } => match &self.world.m.statics[*idx as usize] {
+            Inst::KConst { idx, .. } => match &self.world.m.statics[*idx as usize] {
                 StaticObj::Array { slots, .. } => {
                     let n = slots.len() as i64;
-                    long(dst, Range::new(n, n))
+                    long(Range::new(n, n))
                 }
-                _ => Some((*dst, Known::ANY)),
+                _ => Known::ANY,
             },
-            Inst::LoadField { dst, tid, idx, .. } => Some((*dst, self.world.field(*tid, *idx))),
+            Inst::LoadField { tid, idx, .. } => self.world.field(*tid, *idx),
             Inst::Call {
                 dst: Some(d),
                 func,
                 args,
-            } => Some((*d, self.call(*d, func, args, p))),
-            _ => {
-                let d = crate::middle::loops::inst_dsts(i);
-                d.first().map(|d| (*d, Known::ANY))
-            }
+            } => self.call(*d, func, args, p),
+            _ => Known::ANY,
         }
     }
 
     fn call(&self, d: Value, func: &str, args: &[Value], p: Point) -> Known {
-        let int = |val| Known {
-            val,
-            len: Range::LEN,
-        };
-        let long = |len: Range| Known {
-            val: Range::ALL,
-            len: len.meet(Range::LEN),
-        };
+        if let Some(known) = self.world.result(func) {
+            return known;
+        }
         let (func, args) = without_arena(func, args);
         match func {
             "rt_len" | "rt_len_of" => match self.f.ty_of(args[0]) {
@@ -1111,6 +1206,9 @@ impl<'a> Facts<'a> {
             "rt_index_get" | "rt_index_get_at" if self.f.ty_of(d) == IrTy::I64 => {
                 int(self.element(args[0]))
             }
+            "rt_list_pop" | "rt_list_remove_at" if self.f.ty_of(d) == IrTy::I64 => {
+                int(self.element(args[0]))
+            }
             _ => Known::ANY,
         }
     }
@@ -1128,18 +1226,10 @@ impl<'a> Facts<'a> {
                 obj = args[0];
             }
         }
-        match inst(self.flow.root[obj.0 as usize]) {
-            Some(Inst::KConst { idx, .. }) => match &self.world.m.statics[*idx as usize] {
-                StaticObj::Array { slots, .. } | StaticObj::List { slots, .. } => {
-                    slots.iter().fold(Range::NONE, |r, s| match s {
-                        StaticSlot::Word(w) => r.join(Range::new(*w, *w)),
-                        _ => Range::ALL,
-                    })
-                }
-                _ => Range::ALL,
-            },
-            _ => Range::ALL,
+        if self.f.ty_of(obj) == IrTy::I64 {
+            return Range::ALL;
         }
+        self.world.elements(self.fi, obj)
     }
 
     /// Whether the checked operation cannot trap at `p`, and if both its

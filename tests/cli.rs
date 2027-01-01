@@ -484,8 +484,68 @@ fn verbose_lists_the_locks_in_loops() {
     assert_eq!(
         run(&["--verbose"]),
         "a.m31:6: `add` is called in a loop, and for each call it locks `from`: \
-         another argument could be a second name for a part of that\n"
+         another argument could be a second name for a part of that; pass only \
+         the part it needs, or put a `const` block around the loop\n"
     );
+}
+
+/// Each kind of check, where it is, why it is there and what to do. One that
+/// is proven, or not in a loop, is not listed.
+#[test]
+fn verbose_lists_the_checks_in_loops() {
+    let dir = scratch("verbose_checks");
+    let src = dir.join("a.m31");
+    let program = "type B { int n; }\n\
+        void go(List<int> xs, bytes out, int from, int by) {\n\
+            for (int i in 0 .. xs.size()) {\n\
+                int x = xs[i];\n\
+                int y = xs[from];\n\
+                int z = xs[x & 7];\n\
+                out[i & 3] = x;\n\
+                int q = y / by;\n\
+                int s = z << by;\n\
+                int p = x * y;\n\
+            }\n\
+            int last = xs[from];\n\
+        }\n\
+        void touch(List<B> all, B b) {\n\
+            const all {\n\
+                for (int i in 0 .. 3) {\n\
+                    b.n = i;\n\
+                    print(i);\n\
+                }\n\
+            }\n\
+        }\n\
+        List<int> one = [1];\n\
+        int given = one.size();\n\
+        go([given, 2], [0; 4], given - 2, given);\n\
+        go([given, 2], [0; 4], given - given * 99, given * 70);\n\
+        B b = B(1);\n\
+        touch([b], b);\n";
+    std::fs::write(&src, program).unwrap();
+    let out = dir.join("a.c");
+    let (src, out) = (src.to_str().unwrap(), out.to_str().unwrap());
+    let said = err(&m31c(&["-emit-c", src, "--out", out, "--verbose"]));
+    let short: Vec<String> = said
+        .lines()
+        .map(|l| l.split(" in a loop").next().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        short,
+        [
+            "a.m31:5: the index is checked",
+            "a.m31:6: the index is checked",
+            "a.m31:7: the index is checked",
+            "a.m31:7: the value is checked to be a byte",
+            "a.m31:8: the divisor of `/` is checked",
+            "a.m31:9: the count of `<<` is checked",
+            "a.m31:10: `*` is checked for overflow",
+            "a.m31:17: the object is tested for a `const` lock",
+        ],
+        "{said}"
+    );
+    assert!(said.contains("it could be negative; test that it is `>= 0`"));
+    assert!(said.contains("compare it with `.size()` of the same collection"));
 }
 
 const FIX_MAIN: &str = "import shapes.area;\n\

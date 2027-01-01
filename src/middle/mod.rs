@@ -1,10 +1,13 @@
 //! Middle end: monomorphisation, lowering to IR, and the IR itself.
 
+pub mod classes;
 pub mod facts;
 pub mod hoist;
 pub mod invert;
 pub mod ir;
 pub mod keeps;
+pub mod kept;
+pub mod locks;
 pub mod loops;
 pub mod lower;
 pub mod mono;
@@ -18,3 +21,4 @@ pub mod stack_calls;
 pub mod type_loops;
 pub mod unswitch;
 pub mod views;
+pub mod world;

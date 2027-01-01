@@ -1152,6 +1152,8 @@ pub struct Module {
     pub sources: Vec<Source>,
     /// The locks src/middle/views.rs put around calls, for `-v`.
     pub locks: Vec<super::views::Lock>,
+    /// The checks src/middle/prove.rs had to leave in loops, if asked for.
+    pub kept: super::kept::Kept,
 }
 
 /// Where a function, its parameters and its instructions are written.

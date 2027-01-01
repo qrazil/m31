@@ -146,6 +146,10 @@ changes, a `List` or `bytes` is. The instruction then says so: `iadd.plain`
 operands that are never negative) is the plain C operator on `int64_t`, and
 `rt_index_get_known_i` is `rt_index_get` with an index known to be in range
 (`v`: a value known to be a byte; `m`: an object known not to be locked).
+What a function is given is known too, because the program is complete:
+`src/middle/world.rs` collects what every call, return and store passes on,
+`src/middle/classes.rs` says which names can be one object, and
+`src/middle/locks.rs` which objects can be locked while a function runs.
 Nothing is ever assumed: a check stays wherever the proof is missing. With
 `M31C_KEEP_CHECKS=assert` in the environment of `m31c`, the program makes the
 removed checks too, and one that fires ends it with `internal error: a

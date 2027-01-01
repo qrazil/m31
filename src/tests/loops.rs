@@ -19,8 +19,8 @@ fn func<'a>(out: &'a str, name: &str) -> &'a str {
 
 const SCAN: &str = "type P { str t; int at = 0; }\n\
     void skip(P p) { while (p.at < p.t.size()) { if (p.t.byte_at(p.at) != 32) { return; } p.at = p.at + 1; } }\n\
-    void hold(P p) { const p { print(p.at); } }\n\
-    P p = P(\"  x\"); skip(p); hold(p);";
+    void hold(List<P> all, P p) { const all { skip(p); } }\n\
+    P p = P(\"  x\"); skip(p); hold([p], p);";
 
 /// The scanner's field is read once before the loop and written back on
 /// the way out; inside, the loop has no field traffic left for it. The
@@ -45,8 +45,8 @@ fn a_loop_carried_field_lives_in_a_register() {
         .count();
     assert_eq!(stores, blocks_of_one, "{f}");
     // The frozen check stays where the store was in the original, and is
-    // asked once up front for the copy. It is there because `hold` locks a
-    // `P`: src/middle/views.rs takes out a check nothing can answer with yes.
+    // asked once up front for the copy. It is there because `hold` calls
+    // `skip` while it locks a `P`; src/middle/locks.rs takes out the rest.
     assert_eq!(f.matches("call rt_check_mutable(").count(), 1, "{f}");
     assert!(f.contains("call rt_is_mutable("), "{f}");
 }
@@ -74,9 +74,9 @@ fn a_field_stored_negative_keeps_its_check() {
 #[test]
 fn two_objects_of_one_type_are_left_alone() {
     let out = ir("type P { int at = 0; }\n\
-        void hold(P p) { const p { print(p.at); } }\n\
+        void hold(List<P> all, P p) { const all { two(p, p); } }\n\
         void two(P a, P b) { while (a.at < 10) { b.at = b.at + 1; a.at = a.at + 1; } }\n\
-        P x = P(); two(x, x); print(x.at);");
+        P x = P(); two(x, x); hold([x], x); print(x.at);");
     let f = func(&out, "two");
     // Both stores stay in both copies of the loop.
     assert_eq!(f.matches("store ").count(), 4, "{f}");

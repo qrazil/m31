@@ -1333,6 +1333,13 @@ __attribute__((cold)) _Noreturn void rt_trap(const char *msg);
 #define RT_PROVEN(ok, what) ((void)0)
 #endif
 
+/* A store to a field of an object that nothing ever locks. */
+RT_ACCESSOR void rt_check_mutable_known(Obj *o, unsigned known) {
+    (void)o;
+    (void)known;
+    RT_PROVEN(rt_is_mutable(o), "const");
+}
+
 /* The checks of an access, without the ones that are `known` to hold. */
 #define RT_KNOWN_INDEX   1u
 #define RT_KNOWN_BYTE    2u

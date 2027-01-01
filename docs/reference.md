@@ -2181,7 +2181,14 @@ plain sight at the place it happens.
 
 The compiler leaves a check out where the program itself shows that it cannot
 fire: an index that a comparison keeps below the length, a sum of two small
-numbers. What a program does is the same with and without it.
+numbers. It looks at the whole program for that, so what every caller passes
+counts. What a program does is the same with and without the check. `m31c
+-emit-c FILE --verbose` lists the checks that are left in loops, each with its
+line, the reason and what would make it unnecessary:
+
+```text
+main.m31:12: the index is checked in a loop: it could be negative; test that it is `>= 0`
+```
 
 Overflow trapping is why an overflowing program cannot have a Go twin in the
 corpus: Go wraps, so the twin would be confidently wrong. Those cases live in

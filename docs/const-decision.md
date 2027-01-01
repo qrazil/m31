@@ -533,6 +533,13 @@ argument. Three things take a lock out: make the other argument `const`, pass
 only the part the function needs, or put a `const` block around the loop, which
 then walks once.
 
+**What a lock costs the others.** A store into an object tests whether it is
+locked, unless the compiler knows that it cannot be. A lock counts only for
+the code that can run while it is held, and only for objects that can be part
+of what it locks (src/middle/locks.rs). In m3, with `const` at every parameter
+that could have it, 1222 of 6485 stores to a field keep the test; when a lock
+counted for the whole program it was 5109.
+
 **Interfaces.** A body may say `const` where its interface does not. Its
 caller cannot lock for it: the method of the next type may be one that
 changes the argument, as the interface allows. So dispatch reaches a function
@@ -572,11 +579,15 @@ whole arena from ending and from being sent.
 ## Which writes check
 
 Only an object that could be locked needs the test before a field store.
-`drop_checks` (src/middle/views.rs) takes it out when
+`drop_checks` (src/middle/views.rs) and `drop_lock_checks`
+(src/middle/prove.rs) take it out when
 
   - no object of its type is reached from anything the program locks or
     freezes: a `const` block, a `const` local, an inserted lock, a module
     constant, a `const type`; or
+  - the function never runs while such an object is locked, except for what
+    is frozen for good; or
+  - the object can be neither the locked one nor inside another; or
   - the function made the object itself and gave it to nobody.
 
 A program without any `const` on a struct has no such test at all. A test that

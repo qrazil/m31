@@ -1,0 +1,14 @@
+// `a.items` is read twice, and the store in between goes to the same object
+// by its other name. Without that store the index would be proven.
+type Box { List<int> items; }
+int pick(Box a, Box b, int at, List<int> shorter) {
+    if (at >= 0 && at < a.items.size()) {
+        b.items = shorter;
+        return a.items[at];
+    }
+    return 0 - 1;
+}
+Box one = Box([1, 2, 3]);
+Box two = Box([4, 5, 6]);
+print(pick(one, two, 2, [7]));
+print(pick(one, one, 2, [7]));

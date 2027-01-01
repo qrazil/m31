@@ -20,20 +20,40 @@
 //! ones too, and ends the program with an internal error if one would have
 //! been needed (runtime/rt.h, RT_PROVEN).
 //!
-//! An `int` field is known by what the program stores to it: `World` below
-//! is computed upwards from a field's first value, zero, until no store of
-//! the program writes anything new.
+//! What a function is given by others is in src/middle/world.rs, and which
+//! objects can be locked where in src/middle/locks.rs: a store to one that
+//! cannot be is made without the test for it (`m`).
 
-use crate::middle::facts::{Facts, Flow, Known, Lengths, Range, World};
-use crate::middle::ir::{known_call, Func, Inst, IrTy, Module, PlainOp, Rt, StaticObj, StaticSlot};
+use crate::middle::classes::Classes;
+use crate::middle::facts::{Facts, Flow, Lengths, Range};
+use crate::middle::ir::{
+    keep_checks, known_call, ArithOp, Func, Inst, IrTy, Module, PlainOp, Value,
+};
+use crate::middle::kept::{Kept, Places};
+use crate::middle::locks::Locks;
+use crate::middle::world::World;
 
-pub fn prove(m: &mut Module) {
+/// With `places`, the checks that stay in loops are listed in `m.kept`.
+pub fn prove(m: &mut Module, places: Option<&Places>) {
     let lengths = Lengths::new(m);
     let flows: Vec<Flow> = (m.funcs.iter()).map(|f| Flow::new(f, &lengths)).collect();
-    let world = world(m, &flows);
-    let found: Vec<Vec<Change>> = (m.funcs.iter().zip(&flows))
-        .map(|(f, flow)| changes(f, &Facts::new(f, flow, &world)))
-        .collect();
+    let world = World::of(m, &flows);
+    let locks = Locks::of(m, &world.classes);
+    let mut kept = Kept::new();
+    let mut found: Vec<Vec<Change>> = Vec::new();
+    for (fi, flow) in flows.iter().enumerate() {
+        let mut out = Vec::new();
+        if world.reached(fi) {
+            let facts = Facts::new(fi, flow, &world);
+            let mut left = Vec::new();
+            changes(fi, &facts, &world, &locks, &mut out, &mut left);
+            if let Some(places) = places {
+                places.list(fi, m, &left, &mut kept);
+            }
+        }
+        found.push(out);
+    }
+    m.kept = kept;
     for (f, found) in m.funcs.iter_mut().zip(found) {
         for c in found {
             c.apply(f);
@@ -41,109 +61,36 @@ pub fn prove(m: &mut Module) {
     }
 }
 
-/// How often what is known of a field may grow by what is really stored.
-const PLAIN_ROUNDS: u32 = 3;
-
-/// What the whole program stores where (see the file comment).
-fn world<'m>(m: &'m Module, flows: &[Flow]) -> World<'m> {
-    let word = |w: i64| Known {
-        val: Range::new(w, w),
-        len: Range::LEN,
-    };
-    let mut w = World {
-        m,
-        fields: (m.types.iter())
-            .map(|t| vec![word(0); t.fields.len()])
-            .collect(),
-    };
-    for s in &m.statics {
-        if let StaticObj::Struct { tid, slots } = s {
-            for (slot, known) in slots.iter().zip(&mut w.fields[*tid as usize]) {
-                *known = known.join(match slot {
-                    StaticSlot::Word(x) => word(*x),
-                    _ => Known::ANY,
-                });
-            }
-        }
-    }
-    // Who has to be looked at again when a field changes.
-    let mut readers: Vec<Vec<Vec<usize>>> = (m.types.iter())
-        .map(|t| vec![Vec::new(); t.fields.len()])
-        .collect();
-    let mut writes = vec![false; m.funcs.len()];
-    for (fi, f) in m.funcs.iter().enumerate() {
-        for i in f.blocks.iter().flat_map(|b| &b.insts) {
-            match i {
-                Inst::LoadField { dst, tid, idx, .. } if tracked(f.ty_of(*dst)) => {
-                    readers[*tid as usize][*idx as usize].push(fi);
-                }
-                Inst::StoreField { val, .. } if tracked(f.ty_of(*val)) => writes[fi] = true,
-                _ => {}
-            }
-        }
-    }
-    let mut dirty = writes.clone();
-    let mut round = 0;
-    while dirty.contains(&true) {
-        for fi in 0..m.funcs.len() {
-            if !std::mem::take(&mut dirty[fi]) {
-                continue;
-            }
-            let f = &m.funcs[fi];
-            let mut stored = Vec::new();
-            {
-                let facts = Facts::new(f, &flows[fi], &w);
-                for b in &f.blocks {
-                    for (k, i) in b.insts.iter().enumerate() {
-                        if let Inst::StoreField { tid, idx, val, .. } = i {
-                            if tracked(f.ty_of(*val)) {
-                                stored.push((*tid, *idx, facts.known(*val, (b.id.0, k))));
-                            }
-                        }
+/// Take out each `rt_check_mutable` of an object that nothing in the program
+/// locks. Before the passes over loops, which a check can hold up.
+pub fn drop_lock_checks(m: &mut Module) {
+    let classes = Classes::of(m);
+    let locks = Locks::of(m, &classes);
+    for (fi, f) in m.funcs.iter_mut().enumerate() {
+        let types = &f.types;
+        for b in &mut f.blocks {
+            let mut k = 0;
+            b.insts.retain_mut(|i| {
+                k += 1;
+                match i {
+                    Inst::Call { func, args, .. } if func == "rt_check_mutable" => {
+                        let (at, t) = ((fi, b.id.0, k - 1), types[args[0].0 as usize]);
+                        locks.may_hold(&classes, at, args[0], t) || unneeded(func)
                     }
+                    _ => true,
                 }
-            }
-            for (tid, idx, new) in stored {
-                let known = &mut w.fields[tid as usize][idx as usize];
-                let all = grow(*known, new, round);
-                if all != *known {
-                    *known = all;
-                    for r in &readers[tid as usize][idx as usize] {
-                        dirty[*r] |= writes[*r];
-                    }
-                }
-            }
+            });
         }
-        round += 1;
     }
-    w
 }
 
-fn tracked(t: IrTy) -> bool {
-    matches!(t, IrTy::I64 | IrTy::Ref(Rt::Array(_) | Rt::Str))
+/// Mark an `rt_check_mutable` as removed; whether it stays as an assertion.
+pub fn unneeded(func: &mut String) -> bool {
+    *func = MUTABLE_KNOWN.to_string();
+    keep_checks()
 }
 
-/// `old` and `new` together; after some rounds, all there is beyond the end
-/// that moved, zero excepted, so that the rounds come to an end.
-fn grow(old: Known, new: Known, round: u32) -> Known {
-    let all = old.join(new);
-    if all == old || round < PLAIN_ROUNDS {
-        return all;
-    }
-    let wide = |old: Range, all: Range| {
-        let lo = match all.lo {
-            lo if lo == old.lo => lo,
-            0.. => 0,
-            _ => i64::MIN,
-        };
-        let hi = if all.hi == old.hi { all.hi } else { i64::MAX };
-        Range::new(lo, hi)
-    };
-    Known {
-        val: wide(old.val, all.val),
-        len: wide(old.len, all.len).meet(Range::LEN),
-    }
-}
+pub const MUTABLE_KNOWN: &str = "rt_check_mutable_known_m";
 
 /// An instruction that needs less of a check than it makes.
 struct Change {
@@ -159,24 +106,54 @@ enum To {
 impl Change {
     fn apply(self, f: &mut Func) {
         match (&mut f.blocks[self.at.0].insts[self.at.1], self.to) {
-            (Inst::Arith { op, .. }, To::Plain(p)) => *op = crate::middle::ir::ArithOp::Plain(p),
+            (Inst::Arith { op, .. }, To::Plain(p)) => *op = ArithOp::Plain(p),
             (Inst::Call { func, .. }, To::Known(name)) => *func = name,
             _ => unreachable!("a change is made where it was found"),
         }
     }
 }
 
-fn changes(f: &Func, facts: &Facts) -> Vec<Change> {
-    let mut out = Vec::new();
+/// A check that has to stay, and what is known of what it checks.
+pub enum Left {
+    Arith(ArithOp, Range, Range),
+    Index(Range),
+    Byte,
+    Lock(Value),
+}
+
+fn changes(
+    fi: usize,
+    facts: &Facts,
+    world: &World,
+    locks: &Locks,
+    out: &mut Vec<Change>,
+    left: &mut Vec<((usize, usize), Left)>,
+) {
+    let f = &world.m.funcs[fi];
     for (bi, b) in f.blocks.iter().enumerate() {
         for (k, i) in b.insts.iter().enumerate() {
             let at = (b.id.0, k);
+            let mut stays = |why: Left| left.push(((bi, k), why));
             let to = match i {
-                Inst::Arith { dst, op, lhs, rhs } if f.ty_of(*dst) == IrTy::I64 => facts
-                    .cannot_trap(*op, *lhs, *rhs, at)
-                    .and_then(|positive| PlainOp::of(*op, positive))
-                    .map(To::Plain),
-                Inst::Call { func, args, .. } => {
+                Inst::Arith { dst, op, lhs, rhs } if f.ty_of(*dst) == IrTy::I64 => {
+                    let Some(checked) = PlainOp::of(*op, false) else {
+                        continue;
+                    };
+                    match facts.cannot_trap(*op, *lhs, *rhs, at) {
+                        Some(positive) => {
+                            PlainOp::of(*op, positive).or(Some(checked)).map(To::Plain)
+                        }
+                        None => {
+                            stays(Left::Arith(
+                                *op,
+                                facts.range(*lhs, at),
+                                facts.range(*rhs, at),
+                            ));
+                            None
+                        }
+                    }
+                }
+                Inst::Call { func, args, .. } if known_call(func).is_none() => {
                     let mut known = String::new();
                     if let Some((index, len)) = index_of(func) {
                         let i = args[index];
@@ -186,13 +163,30 @@ fn changes(f: &Func, facts: &Facts) -> Vec<Change> {
                         };
                         if below && facts.range(i, at).lo >= 0 {
                             known.push('i');
+                        } else {
+                            stays(Left::Index(facts.range(i, at)));
                         }
                     }
                     if matches!(func.as_str(), "rt_bytes_set" | "rt_bytes_set_at") {
                         let v = *args.last().expect("the byte to store");
                         if facts.range(v, at).within(Range::new(0, 255)) {
                             known.push('v');
+                        } else {
+                            stays(Left::Byte);
                         }
+                    }
+                    let sets = matches!(
+                        func.as_str(),
+                        "rt_index_set" | "rt_index_set_at" | "rt_bytes_set" | "rt_bytes_set_at"
+                    );
+                    if sets {
+                        let (place, t) = ((fi, b.id.0, k), f.ty_of(args[0]));
+                        if !locks.may_hold(&world.classes, place, args[0], t) {
+                            known.push('m');
+                        }
+                    }
+                    if func == "rt_check_mutable" || sets && !known.ends_with('m') {
+                        stays(Left::Lock(args[0]));
                     }
                     (!known.is_empty()).then(|| To::Known(format!("{func}_known_{known}")))
                 }
@@ -203,7 +197,6 @@ fn changes(f: &Func, facts: &Facts) -> Vec<Change> {
             }
         }
     }
-    out
 }
 
 /// Where an access has the length it checks against.

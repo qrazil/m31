@@ -1186,7 +1186,10 @@ fn drop_checks(m: &mut Module, types: &Types, keeps: Option<&Keeps>) {
                         && *free
                             .entry(obj)
                             .or_insert_with(|| private(f, obj, keeps, &index)));
-                if drop {
+                let Inst::Call { func, .. } = &mut f.blocks[bi].insts[k] else {
+                    unreachable!("this is the check");
+                };
+                if drop && !super::prove::unneeded(func) {
                     f.blocks[bi].insts.remove(k);
                 } else {
                     k += 1;

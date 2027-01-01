@@ -751,9 +751,16 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
 /// a missed case here is a loud compiler bug and not a silent miscompile.
 ///
 /// `graph`, when given, is filled with the program's types for the loop
-/// check (src/middle/type_loops.rs).
-pub fn lower_program(p: &Program, graph: Option<&mut Graph>) -> Result<ir::Module, Diag> {
+/// check (src/middle/type_loops.rs). `verbose` lists the checks that stay in
+/// loops, in `ir::Module::kept`.
+pub fn lower_program(
+    p: &Program,
+    graph: Option<&mut Graph>,
+    verbose: bool,
+) -> Result<ir::Module, Diag> {
     let mut m = lower_checked(p, graph)?;
+    // While every instruction still has its line.
+    let places = verbose.then(|| crate::middle::kept::Places::of(&m));
     // docs/perf-board.md item 1, second half: hoist an
     // Array/List/bytes' data pointer and length out of a loop
     // that does nothing opaque to it. Pure IR-to-IR, after
@@ -767,6 +774,7 @@ pub fn lower_program(p: &Program, graph: Option<&mut Graph>) -> Result<ir::Modul
     // the loop without its field traffic. First of all, guard
     // each loop with a copy of its test, so that the work those
     // passes put ahead of a loop is skipped with the loop.
+    crate::middle::prove::drop_lock_checks(&mut m);
     crate::middle::invert::guard_loops(&mut m);
     crate::middle::unswitch::unswitch_frozen_checks(&mut m);
     crate::middle::promote::promote_loop_fields(&mut m);
@@ -774,7 +782,7 @@ pub fn lower_program(p: &Program, graph: Option<&mut Graph>) -> Result<ir::Modul
     // After it: remove the checks the program itself proves cannot
     // fire, once every access has its final shape.
     crate::middle::ordered::mark(&mut m);
-    crate::middle::prove::prove(&mut m);
+    crate::middle::prove::prove(&mut m, places.as_ref());
     m.verify();
     Ok(m)
 }
@@ -1677,6 +1685,7 @@ impl Lowerer {
             locs: self.locs,
             sources: self.sources,
             locks: Vec::new(),
+            kept: Default::default(),
         })
     }
 

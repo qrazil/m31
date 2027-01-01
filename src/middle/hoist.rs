@@ -93,6 +93,7 @@ pub const SAFE_CALLS: &[&str] = &[
     // The frozen check ahead of a field store (`p.at = p.at + 1` in a
     // scanner's loop): it reads one flag word and traps, nothing else.
     "rt_check_mutable",
+    crate::middle::prove::MUTABLE_KNOWN,
     // Its non-trapping twin, which src/middle/unswitch.rs asks before a
     // loop: it reads the same flag word.
     "rt_is_mutable",
