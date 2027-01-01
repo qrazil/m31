@@ -1,0 +1,8 @@
+// Each call has more than the guard zone in its frame.
+int sink(int depth) {
+    Array<int> wide = stack([depth; 6000]);
+    return sink(depth + 1) + wide[5999];
+}
+
+print("before");
+print(sink(0));

@@ -1,0 +1,135 @@
+/* Objects in the frame end with their block, the last one first, on every way
+ * out of it: the destructor of each runs before those of what it holds. */
+interface Shape {
+    int area();
+}
+
+type Point {
+    int x;
+    int y;
+}
+
+type File {
+    str name;
+}
+
+void File.drop() {
+    print(("drop " + name));
+}
+
+type Pair {
+    File one;
+    File two;
+    str tag;
+}
+
+void Pair.drop() {
+    print(("pair " + tag));
+}
+
+type Box {
+    Shape shape;
+}
+
+type Square {
+    int side;
+}
+
+int Square.area() {
+    return side * side;
+}
+
+type Opts {
+    List<int> items = [1, 2];
+    str name = "n";
+}
+
+enum Tree {
+    Leaf(int);
+    Node(Pair, str);
+    Empty;
+}
+
+Option<int> early(Option<int> given) {
+    Pair pair = stack(Pair(File("e1"), File("e2"), "early"));
+    int number = given?;
+    return Option<int>.Some(number + pair.tag.size());
+}
+
+void order() {
+    File shared = File("heap");
+    Pair pair = stack(Pair(File("a"), shared, "outer"));
+    Pair inner = stack(Pair(File("c"), File("d"), "inner"));
+    File last = File("z");
+    print("body");
+}
+
+int loops(int number) {
+    int sum = 0;
+    for (int round in 0 .. number) {
+        if (round == 3) {
+            continue;
+        }
+        Point pair = stack(Point(round, round));
+        Array<Point> points = stack([Point(round, 1), Point(round, 2)]);
+        if (round == 7) {
+            break;
+        }
+        sum = sum + pair.x + points[1].y + points[0].x;
+    }
+    return sum;
+}
+
+void work() {
+    order();
+    print(early(Option<int>.Some(2)).or(0));
+    print(early(Option<int>.None).or(-1));
+    print(loops(10));
+    Box holder = stack(Box(Square(4)));
+    print(holder.shape.area());
+    Shape square = stack(Square(3));
+    print(square.area());
+    Opts opts = stack(Opts());
+    opts.items.push(5);
+    print(opts.items.size());
+    Tree tree = stack(Tree.Node(Pair(File("t1"), File("t2"), "tree"), ("str" + "ing")));
+    match (tree) {
+        case Node(Pair pair, str text): {
+            print(text);
+            print(pair.tag);
+        }
+        case Leaf(int given): {
+        }
+        case Empty: {
+        }
+    }
+    Tree copied = stack(clone(tree));
+    match (copied) {
+        case Node(Pair pair, str text): {
+            print(text);
+        }
+        case Leaf(int given): {
+        }
+        case Empty: {
+        }
+    }
+    List<str> names = stack([("a" + "b"), "c"]);
+    names[1] = ("q" + "r");
+    print(names[1]);
+    OrderedMap<str, List<int>> ordered = stack({"k": [1, 2]});
+    ordered.set("j", [3]);
+    print(ordered.size());
+    bytes octets = stack([1, 2, 3]);
+    octets.push(4);
+    print(octets.size());
+    const Point fixed = stack(Point(1, 2));
+    print(fixed.x);
+    show_size(stack([File("last")]));
+}
+
+void show_size(List<File> files) {
+    print(files.size());
+}
+
+work();
+print("end");

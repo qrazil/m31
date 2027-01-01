@@ -1,0 +1,12 @@
+// So do the elements of an array.
+type Point {
+    int x;
+    int y;
+}
+
+Point work() {
+    Array<Point> points = stack([Point(1, 2), Point(3, 4)]);
+    return points[1];
+}
+
+print(work().x);

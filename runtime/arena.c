@@ -146,6 +146,8 @@ Obj *rt_arena_alloc_slow(RtArena *a, size_t size, const TypeInfo *ty, uint32_t g
 /* An object of `size` bytes where `at` says, with a count of one. */
 static Obj *alloc_in(RtPlace at, size_t size, const TypeInfo *ty) {
     if (at.arena == NULL) return rt_alloc(size, ty);
+    /* Its place in a frame, which has the right size (src/back/emit_c). */
+    if ((at.arena->flags & RC_F_STACK) != 0) return at.arena;
     size_t whole;
     if (__builtin_add_overflow(size, 7, &whole)) rt_trap("out of memory");
     return rt_arena_alloc_slow(rt_arena_of(at.arena), whole & ~(size_t)7, ty, at.group);

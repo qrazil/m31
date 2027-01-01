@@ -1,0 +1,4 @@
+corpus/errors/1824-stack-inner-object-returned.m31:14:5: cannot return the `Point` built on the stack at line 13: it ends with its block; return `clone(..)` of it, or build it without `stack`
+   |
+14 |     return line.first;
+   |     ^

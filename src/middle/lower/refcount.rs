@@ -30,6 +30,17 @@ impl Lowerer {
         if !self.is_ref(v.ty) {
             return Ok(());
         }
+        if self.on_stack(v.val()) {
+            return Err(Diag::new(
+                arg.span(),
+                format!(
+                    "cannot send the `{}` built on the stack at line {} to another thread: it \
+                     ends with its block; send `clone(..)` of it, or build it without `stack`",
+                    self.tyname(v.ty),
+                    self.stack_line(v.val())
+                ),
+            ));
+        }
         // A channel is how threads share, so it is ALIASED across the
         // boundary rather than moved: the receiver -- the `recv` that gets
         // it, or the spawned thread's trampoline -- releases one reference,
@@ -361,15 +372,16 @@ impl Lowerer {
     /// Every retain in the lowering goes through here rather than pushing the
     /// instruction, so a value enum reaching a site that would have retained
     /// it costs nothing and cannot emit `rc_inc` on a struct. The IR verifier
-    /// checks that no `rc_inc` escaped this.
+    /// checks that no `rc_inc` escaped this. Nobody counts the references to
+    /// an object in the frame (stack.rs).
     pub(super) fn rc_inc(&mut self, val: Value) {
-        if self.ir_managed(self.types[val.0 as usize]) {
+        if !self.on_stack(val) && self.ir_managed(self.types[val.0 as usize]) {
             self.push(Inst::RcInc { val });
         }
     }
 
     pub(super) fn rc_dec(&mut self, val: Value) {
-        if self.ir_managed(self.types[val.0 as usize]) {
+        if !self.on_stack(val) && self.ir_managed(self.types[val.0 as usize]) {
             self.push(Inst::RcDec { val });
         }
     }
@@ -409,65 +421,50 @@ impl Lowerer {
     /// Emit rc_dec for every owned local in the innermost scope.
     pub(super) fn release_scope(&mut self) {
         let names = self.owned.last().cloned().unwrap_or_default();
-        for name in names.iter().rev() {
-            if let Some((ty, v)) = self.lookup(name) {
-                if self.is_ref(ty) {
-                    self.rc_dec(v);
-                }
-            }
-        }
+        self.release_names(&names);
     }
 
-    /// Emit rc_dec for every owned local in every enclosing scope, innermost
-    /// first. Used on `return` and on falling off the end of a function.
+    /// Release every owned local in every enclosing scope, innermost first.
+    /// Used on `return` and on falling off the end of a function.
     pub(super) fn release_all(&mut self) {
-        let all: Vec<Vec<String>> = self.owned.clone();
-        for names in all.iter().rev() {
-            for name in names.iter().rev() {
-                if let Some((ty, v)) = self.lookup(name) {
-                    if self.is_ref(ty) {
-                        self.rc_dec(v);
-                    }
-                }
-            }
-        }
+        self.release_to_depth(0);
     }
 
-    /// Release owned locals from the innermost scope down to (but not
-    /// including) `depth`. Used by `break` and `continue`, which leave every
-    /// scope inside the loop body.
+    /// Release owned locals from the innermost scope down to `depth`
+    /// included. Used by `break` and `continue`, which leave every scope
+    /// inside the loop body.
+    ///
+    /// This leaves `const` blocks too, without ever returning from the Rust
+    /// call that is lowering them, so each freeze is undone here: when the
+    /// scope of its block is released and before the next one is, as where
+    /// the block runs to its end. The next one may hold the last reference
+    /// to the frozen object. A `trap` needs none of it: nothing runs after.
     pub(super) fn release_to_depth(&mut self, depth: usize) {
         let all: Vec<Vec<String>> = self.owned.clone();
-        for names in all.iter().skip(depth).rev() {
-            for name in names.iter().rev() {
-                if let Some((ty, v)) = self.lookup(name) {
-                    if self.is_ref(ty) {
-                        self.rc_dec(v);
-                    }
-                }
+        let mut left = None;
+        for (i, names) in all.iter().enumerate().skip(depth).rev() {
+            self.release_names(names);
+            let keep = self.freezes.iter().filter(|z| z.scope < i).count();
+            if self.freezes.len() > keep {
+                let active = self.freezes.clone();
+                self.thaw(keep);
+                self.freezes.truncate(keep);
+                left.get_or_insert(active);
             }
+        }
+        if let Some(active) = left {
+            self.freezes = active;
         }
     }
 
-    /// Emit `rt_freeze_leave` for every `const` block frozen since `depth`
-    /// (a `freezes.len()` captured at some enclosing point -- 0 for "every
-    /// active `const` block"), innermost first.
-    ///
-    /// Called everywhere `release_all`/`release_to_depth` already is: a
-    /// `const` block's own normal exit restores what IT froze inline, but
-    /// `return`, `break`, `continue` and `?` propagation all leave one or
-    /// more `const` blocks without ever returning from the Rust call that is
-    /// lowering them, so each of those has to restore the flag itself before
-    /// jumping -- the same reason `release_to_depth` exists one space over
-    /// (docs/const-decision.md, "`const` is also a block"). A trap needs no
-    /// call here: nothing runs after it, so nothing depends on the flag.
-    pub(super) fn restore_freezes_to(&mut self, depth: usize) {
-        let all: Vec<(Value, Value)> = self.freezes.clone();
-        for &(obj, took) in all.iter().skip(depth).rev() {
+    /// Undo every freeze but the first `n`, the last one first
+    /// (docs/const-decision.md, "`const` is also a block").
+    pub(super) fn thaw(&mut self, n: usize) {
+        for z in self.freezes.clone().into_iter().skip(n).rev() {
             self.push(Inst::Call {
                 dst: None,
                 func: "rt_freeze_leave".to_string(),
-                args: vec![obj, took],
+                args: vec![z.obj, z.took],
             });
         }
     }

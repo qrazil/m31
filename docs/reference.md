@@ -2475,6 +2475,7 @@ and `from_` make them a visible pair, the one Rust uses.
 | `print(x)` | `int`, `float`, `bool`, `str`, or anything with `to_str`; one argument, newline-terminated. Not `bytes` (§3.10). Text with no newline is `io.put(s)`, and buffered output an `io.Writer` (`lib/io.m31`) |
 | `concat(a, b)` | joins two `str` |
 | `clone(x)` | a **shallow** copy; not of a type with a destructor (§4.4) |
+| `stack(x)` | builds the new object `x` on the stack, until the block ends (§7.7) |
 | `int(x)`, `bool(x)`, `str(x)`, `bytes(x)` | convert a distinct value to its base |
 | `send(ch, v)`, `recv(ch)`, `close(ch)` | channels (§8) |
 | `trap(msg)` | stop the program with a `str` message (§7.4); a statement, never a value |
@@ -2888,6 +2889,80 @@ collection that outgrows its buffer leaves the old one behind until the arena
 ends, so a structure that lives long and is edited all the time belongs on the
 heap. `m31c -heapwatch` (docs/heap-watch.md) shows how much of the arenas is
 still in use.
+
+### 7.7 `stack`
+
+An object is on the heap unless the program says otherwise, and `stack(..)`
+says so: it builds the object in the frame of the function, where it stays
+until the enclosing block ends.
+
+```c
+type Point { int x; int y; }
+type Line { Point a; Point b; }
+
+Point p = stack(Point(1, 2));
+Line l = stack(Line(Point(0, 0), Point(3, 4)));    // three objects
+Array<int> buf = stack([0; 64]);                   // with all its elements
+Point q = stack(clone(p));                         // a copy of `p`
+```
+
+That is **every object written in its brackets**, at any depth, by the rule of
+`a.make(..)` (§7.6): constructions, variants, literals of collections,
+lambdas and `clone`. Two things stay what and where they are: a variable, and
+what a function returns. The defaults of a type's fields are part of its
+construction; those of a function's parameters are not.
+
+An `Array` is in the frame with all its elements, so its length has to be
+known at compile time: a literal's, or a constant expression. A `List`, a map
+and a `bytes` have their fixed part there, and what grows on the heap. Text is
+never built on the stack.
+
+An object built by `stack` is used like any other. It may refer to anything:
+objects on the heap, in an arena, and on the stack.
+
+**The end.** When the block ends, in whatever way, its objects on the stack
+end among its other locals, the last one first: the destructor runs, then
+what the object holds is released in the order of its fields (§4.4). An object
+that another one took in the same brackets ends right after that one. An
+object that was replaced in a field also lives until the block ends, and only
+then does its destructor run.
+
+**Nothing may refer to it after that**, and this is checked when the program
+is compiled. Such an object cannot be
+
+  - returned, alone or in something else;
+  - stored in an object that was not made by this function, or that is used
+    after the block;
+  - assigned to a local of an outer block;
+  - stored in an object of an arena;
+  - sent to another thread;
+  - given to a function that may keep it, or of which that is not known. All
+    that could be called behind an interface counts;
+  - bound by `const` under a second name. `const Point p = stack(Point(1, 2));`
+    itself is fine when nothing in it can be changed from elsewhere.
+
+The error names the line that made the object and the line that would keep
+it. `clone(..)` gives a copy that may leave, `clone(l.a)` one of an inner
+object. For many objects with one end there is the arena.
+
+The check is about what could happen: a list that held the object once counts
+as holding it, even if it was taken out again.
+
+Also refused:
+
+  - a length that is not known at compile time, `stack([0; n])`, and text;
+  - something that is not new: `stack(p)`. Write `stack(clone(p))`. What a
+    function returns is not built in the brackets either;
+  - a channel in the brackets, and an `Arena`: both are made before, and named
+    in them;
+  - `stack` where it may run never or more than once in its block: the right
+    side of `&&` and `||`, the argument of `or`, the condition of a `while`
+    and a default value; and in a module constant, which never ends;
+  - in a program with arenas, a copy of an object whose type can lead back to
+    itself: `clone` copies more than the object then.
+
+A thread has 1 MiB of stack unless `LANG_STACK_SIZE` says otherwise, and an object that does not fit stops the
+program with "stack overflow" like a recursion that is too deep.
 
 ---
 

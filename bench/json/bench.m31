@@ -107,9 +107,9 @@ type Checksum {
 
 Checksum walk(json.Value root) {
     Checksum sum = Checksum();
-    List<json.Value> stack = [root];
-    while (stack.size() > 0) {
-        json.Value node = stack.pop();
+    List<json.Value> pending = [root];
+    while (pending.size() > 0) {
+        json.Value node = pending.pop();
         sum.nodes = sum.nodes + 1;
         match (node) {
             case Null: {
@@ -127,7 +127,7 @@ Checksum walk(json.Value root) {
             }
             case Array(List<json.Value> items): {
                 for (json.Value item in items) {
-                    stack.push(item);
+                    pending.push(item);
                 }
             }
             case Object(OrderedMap<str, json.Value> members): {
@@ -135,7 +135,7 @@ Checksum walk(json.Value root) {
                     sum.strbytes = sum.strbytes + key.size();
                 }
                 for (json.Value item in members.values()) {
-                    stack.push(item);
+                    pending.push(item);
                 }
             }
         }
@@ -161,9 +161,9 @@ json.Doc opened(str text) {
 // `walk` through a `json.Cursor`, decoding every value and key.
 Checksum walk_doc(json.Doc document) {
     Checksum sum = Checksum();
-    List<json.Cursor> stack = [document.root()];
-    while (stack.size() > 0) {
-        json.Cursor node = stack.pop();
+    List<json.Cursor> pending = [document.root()];
+    while (pending.size() > 0) {
+        json.Cursor node = pending.pop();
         sum.nodes = sum.nodes + 1;
         match (node.kind()) {
             case Null: {
@@ -180,24 +180,24 @@ Checksum walk_doc(json.Doc document) {
                 sum.strbytes = sum.strbytes + node.text().or("").size();
             }
             case Array: {
-                push_children(stack, node);
+                push_children(pending, node);
             }
             case Object: {
                 for (str key in node.keys()) {
                     sum.strbytes = sum.strbytes + key.size();
                 }
-                push_children(stack, node);
+                push_children(pending, node);
             }
         }
     }
     return sum;
 }
 
-void push_children(List<json.Cursor> stack, json.Cursor node) {
+void push_children(List<json.Cursor> pending, json.Cursor node) {
     for (int index in 0 .. node.size()) {
         match (node.at(index)) {
             case Some(json.Cursor child): {
-                stack.push(child);
+                pending.push(child);
             }
             case None: {
                 trap("no child at " + index.to_str());
@@ -516,36 +516,36 @@ int stage_numbers(str text, Spans spans) {
 /* The tree of Values the events spell, with objects built as arrays of their
  * values: the allocation of every node and container, without the keys. */
 json.Value stage_values(Spans spans, List<str> strings, List<int> ints, List<float> floats) {
-    List<List<json.Value>> stack = [[]];
+    List<List<json.Value>> pending = [[]];
     int next_str = 0;
     int next_int = 0;
     int next_float = 0;
     for (int event in spans.events) {
         if (event == ev_object() || event == ev_array()) {
-            stack.push([]);
+            pending.push([]);
         } else if (event == ev_close()) {
-            List<json.Value> done = stack.pop();
-            stack[stack.size() - 1].push(json.Value.Array(done));
+            List<json.Value> done = pending.pop();
+            pending[pending.size() - 1].push(json.Value.Array(done));
         } else if (event == ev_key()) {
             next_str = next_str + 1;
         } else if (event == ev_str()) {
-            stack[stack.size() - 1].push(json.Value.Str(strings[next_str]));
+            pending[pending.size() - 1].push(json.Value.Str(strings[next_str]));
             next_str = next_str + 1;
         } else if (event == ev_int()) {
-            stack[stack.size() - 1].push(json.Value.Int(ints[next_int]));
+            pending[pending.size() - 1].push(json.Value.Int(ints[next_int]));
             next_int = next_int + 1;
         } else if (event == ev_float()) {
-            stack[stack.size() - 1].push(json.Value.Float(floats[next_float]));
+            pending[pending.size() - 1].push(json.Value.Float(floats[next_float]));
             next_float = next_float + 1;
         } else if (event == ev_true()) {
-            stack[stack.size() - 1].push(json.Value.Bool(true));
+            pending[pending.size() - 1].push(json.Value.Bool(true));
         } else if (event == ev_false()) {
-            stack[stack.size() - 1].push(json.Value.Bool(false));
+            pending[pending.size() - 1].push(json.Value.Bool(false));
         } else {
-            stack[stack.size() - 1].push(json.Value.Null);
+            pending[pending.size() - 1].push(json.Value.Null);
         }
     }
-    return stack[0][0];
+    return pending[0][0];
 }
 
 // An OrderedMap per object and one set per member, every member's value Null.

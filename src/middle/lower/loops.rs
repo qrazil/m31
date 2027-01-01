@@ -20,7 +20,7 @@ use std::rc::Rc;
 use super::Lowerer;
 use crate::front::ast::{Program, Ty};
 use crate::front::diag::Span;
-use crate::middle::ir::{Inst, Module};
+use crate::middle::ir::{self, Inst, Module};
 use crate::middle::keeps::{is_lambda, Keeps};
 use crate::middle::type_loops::{Graph, Kind, Link, Node, Place};
 
@@ -50,9 +50,11 @@ impl Lowerer {
     /// An object of type `tid` is built here, on the heap.
     ///
     /// In the brackets of `a.make(..)` nothing is recorded: a group whose
-    /// types are only built that way is in order, and is not reported.
+    /// types are only built that way is in order, and is not reported. Nor in
+    /// those of `stack(..)`: such an object lets go of what it holds when its
+    /// block ends, whoever refers to it, so no loop through it is left.
     pub(super) fn loop_built(&self, tid: u32, span: Span) {
-        if self.make_arena.is_some() {
+        if self.place != ir::Place::Heap {
             return;
         }
         let Some(log) = &self.type_loops else { return };

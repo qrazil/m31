@@ -492,6 +492,7 @@ impl Lowerer {
         self.in_entry = f.name == ENTRY;
         self.types.clear();
         self.arena_made.clear();
+        self.frame = Default::default();
         self.blocks.clear();
         self.scopes.clear();
         self.owned.clear();
@@ -668,7 +669,6 @@ impl Lowerer {
                 ));
             }
             self.release_all();
-            self.restore_freezes_to(0);
             self.terminate(Term::Ret { val: None });
         }
         self.scopes.pop();
@@ -688,6 +688,8 @@ impl Lowerer {
             source.insts.push(std::mem::take(&mut b.spans));
             source.terms.push(b.term_span);
         }
+        source.stack = std::mem::take(&mut self.frame.sites);
+        source.assigned = std::mem::take(&mut self.frame.assigned);
         self.sources.push(source);
         let blocks: Vec<Block> = self
             .blocks

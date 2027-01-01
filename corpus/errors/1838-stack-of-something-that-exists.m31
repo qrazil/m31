@@ -1,0 +1,9 @@
+// `stack` builds what is written in its brackets.
+type Point {
+    int x;
+    int y;
+}
+
+Point point = Point(1, 1);
+Point other = stack(point);
+print(other.x);

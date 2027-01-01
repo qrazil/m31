@@ -117,7 +117,7 @@ impl Lowerer {
             tid,
             tag: tag as u32,
             args: vals.clone(),
-            arena: None,
+            place: Place::Heap,
         });
         if self.arena_made.contains(&d) {
             for v in vals {
@@ -324,7 +324,6 @@ impl Lowerer {
         let pending = self.stmt_temps.clone();
         self.flush_temps();
         self.release_all();
-        self.restore_freezes_to(0);
         self.terminate(Term::Ret { val: Some(out) });
         self.stmt_temps = pending;
 

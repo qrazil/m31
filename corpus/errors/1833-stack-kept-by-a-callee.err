@@ -1,0 +1,4 @@
+corpus/errors/1833-stack-kept-by-a-callee.m31:21:8: `Keep.twice` may keep the `Point` built on the stack at line 20, which ends with its block; give it `clone(..)` of the object, or build it without `stack`
+   |
+21 |     got.twice(point);
+   |        ^

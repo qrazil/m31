@@ -1,0 +1,17 @@
+// The object the caller gave lives longer.
+type Point {
+    int x;
+    int y;
+}
+
+type Shape {
+    Point spot;
+}
+
+void fill(Shape shape) {
+    Point point = stack(Point(1, 2));
+    shape.spot = point;
+}
+
+Shape shape = Shape(Point(0, 0));
+fill(shape);

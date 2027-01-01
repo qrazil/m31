@@ -1,0 +1,4 @@
+corpus/errors/1827-stack-stored-in-a-list.m31:8:11: cannot store the `Point` built on the stack at line 8 in an object that may live longer: it ends with its block; store `clone(..)` of it, or build it without `stack`
+  |
+8 |     points.push(stack(Point(1, 2)));
+  |           ^

@@ -250,6 +250,7 @@ static inline Obj *obj_new(size_t size, uint32_t rc, unsigned flags, const TypeI
 
 static inline void obj_free(Obj *o) {
     RC_ASSERT((o->flags & RC_F_ARENA) == 0, "an object in an arena was freed on its own");
+    RC_ASSERT((o->flags & RC_F_STACK) == 0, "an object in a stack frame was freed");
     if (!RT_ALLOC_GLIBC && (o->spare & RC_SPARE_SOURCE) != 0) {
         rt_small_free(o);
     } else {
@@ -268,7 +269,11 @@ RT_MEM_OUTLINE void rc_free(Obj *o) {
  * fields has no drop function at all, so the common case is one predictable
  * branch, not a call. */
 static void rc_release(Obj *o, const TypeInfo *ty) {
-    if (__builtin_expect((o->flags & (RC_F_ARENA | RC_F_PIECE)) != 0, 0)) {
+    if (__builtin_expect((o->flags & (RC_F_ARENA | RC_F_PIECE | RC_F_STACK)) != 0, 0)) {
+        if ((o->flags & RC_F_STACK) != 0) {
+            ty->drop(o);
+            return;
+        }
         /* The handle of an arena that has no references left (rt_arena_last). */
         if ((o->flags & RC_F_ARENA) != 0) {
             arena_end(rt_arena_of(o));
@@ -417,6 +422,29 @@ void rc_release_queued(Obj *o, const TypeInfo *ty) {
     rc_releasing = false;
     rt_free_depth = depth;
 }
+
+void rt_stack_drop(Obj *o, const TypeInfo *ty) {
+    if (o == NULL || ty->drop == NULL) return;
+    /* A destructor's body has a queue of its own, so nobody is at it here. */
+    RC_ASSERT(!rc_releasing, "a block ended inside a release");
+    if (ty->ordered) {
+        rc_release_queued(o, ty);
+    } else {
+        ty->drop(o);
+    }
+}
+
+#ifdef RC_DEBUG
+void rt_stack_dead(Obj *o, size_t size) {
+    memset(o, 0xDB, size);
+    o->flags = RC_F_STACK;
+    o->rc = 0;
+}
+
+void rt_stack_gone_trap(void) {
+    rt_trap("internal: an object built by `stack` was used after its block had ended");
+}
+#endif
 
 /* A user destructor's body runs with a queue of its own: see the note above.
  * Nothing here can fail and nothing allocates -- the whole state is six
@@ -4135,6 +4163,15 @@ __attribute__((noinline)) void rt_stack_check(void) {
     RT_COUNT(stack_check);
     int local;
     if ((uintptr_t)&local < rt_stack_limit) {
+        rt_stack_probe_slow();
+    }
+}
+
+__attribute__((noinline)) void rt_stack_check_frame(size_t size) {
+    RT_COUNT(stack_check);
+    int local;
+    /* The limit is 0 where nothing is checked. */
+    if (rt_stack_limit != 0 && (uintptr_t)&local < rt_stack_limit + size) {
         rt_stack_probe_slow();
     }
 }

@@ -4,7 +4,7 @@
 use super::{Lowerer, Val};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{ArithOp, BitCount, Cmp, Inst, IrTy, Rt, Term, Value};
+use crate::middle::ir::{ArithOp, BitCount, Cmp, Inst, IrTy, Place, Rt, Term, Value};
 
 impl Lowerer {
     /// `s.size()`. The only method a `str` has for now; the string library
@@ -1090,7 +1090,10 @@ impl Lowerer {
                 // or freed a stale one twice on a later pass. Exactly the
                 // hazard `&&` and `||` already have `flush_temps_since` for.
                 let mark = self.stmt_temps.len();
-                let mut d = self.lower_expr_as(&args.pos[0], inner)?;
+                let lazy = self.lazily.replace("the value `or` falls back to");
+                let d = self.lower_expr_as(&args.pos[0], inner);
+                self.lazily = lazy;
+                let mut d = d?;
                 if !self.accept(&mut d, inner) {
                     return Err(Diag::new(args.pos[0].span(), self.mismatch(inner, d.ty)));
                 }
@@ -1296,7 +1299,7 @@ impl Lowerer {
             tid,
             tag,
             args: payload.into_iter().collect(),
-            arena: None,
+            place: Place::Heap,
         });
         if let (Some(v), true) = (payload, self.arena_made.contains(&d)) {
             self.arena_hold(d, v);

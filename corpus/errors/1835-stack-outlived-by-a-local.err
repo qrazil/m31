@@ -1,0 +1,4 @@
+corpus/errors/1835-stack-outlived-by-a-local.m31:12:13: `best` lives longer than the `Point` built on the stack at line 10; assign `clone(..)` of it, or build it without `stack`
+   |
+12 |             best = point;
+   |             ^

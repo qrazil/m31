@@ -1,0 +1,9 @@
+/* The room is asked for before the function that needs it is entered, so
+ * nothing is written below the stack. */
+int fill(int seed) {
+    Array<int> wide = stack([seed; 4000000]);
+    return wide[3999999];
+}
+
+print("before");
+print(fill(3));

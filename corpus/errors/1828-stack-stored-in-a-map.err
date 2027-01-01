@@ -1,0 +1,4 @@
+corpus/errors/1828-stack-stored-in-a-map.m31:9:11: cannot store the `Point` built on the stack at line 8 in an object that may live longer: it ends with its block; store `clone(..)` of it, or build it without `stack`
+  |
+9 |     points.set("a", point);
+  |           ^

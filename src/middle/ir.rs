@@ -558,6 +558,32 @@ impl TypeDef {
 /// a handful of small integers starting at 0) can ever reach it.
 pub const OS_ERRNO_TAG_BASE: i64 = 1i64 << 32;
 
+/// Where a construction puts its object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Heap,
+    /// In the arena of this handle.
+    Arena(Value),
+    /// In the frame of the function, until an `Inst::StackEnd` names it.
+    Stack,
+}
+
+impl Place {
+    pub fn arena(&self) -> Option<Value> {
+        match self {
+            Place::Arena(a) => Some(*a),
+            Place::Heap | Place::Stack => None,
+        }
+    }
+
+    pub fn arena_mut(&mut self) -> Option<&mut Value> {
+        match self {
+            Place::Arena(a) => Some(a),
+            Place::Heap | Place::Stack => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Inst {
     /// `v = <n>`
@@ -624,13 +650,8 @@ pub enum Inst {
         ret: Option<IrTy>,
     },
     /// `v = alloc <type>`; refcount 1, fields uninitialised. The lowering
-    /// always follows this with a store to every field. In `arena`, a
-    /// handle, or on the heap.
-    Alloc {
-        dst: Value,
-        tid: u32,
-        arena: Option<Value>,
-    },
+    /// always follows this with a store to every field.
+    Alloc { dst: Value, tid: u32, place: Place },
     /// `v = enum <type>.<tag>(args)` -- allocate, write the tag, write the
     /// payload. One instruction rather than three because a half-built enum
     /// has a tag that does not describe its slots, and nothing should be able
@@ -640,7 +661,7 @@ pub enum Inst {
         tid: u32,
         tag: u32,
         args: Vec<Value>,
-        arena: Option<Value>,
+        place: Place,
     },
     /// `ok, v = parse f(src)` -- a runtime call that reports success
     /// separately from the value it produces, writing the value through an
@@ -678,7 +699,12 @@ pub enum Inst {
     /// references depends on the tag, so the retains have to switch on it.
     /// Only ever emitted for a BOXED enum -- cloning a value enum is the
     /// assignment that binds the result.
-    EnumClone { dst: Value, src: Value, tid: u32 },
+    EnumClone {
+        dst: Value,
+        src: Value,
+        tid: u32,
+        place: Place,
+    },
     /// `take obj.<idx>` -- clear one payload slot, without releasing what it
     /// held. The +1 the enum was holding now belongs to whoever read the slot
     /// (with `EnumPayload`) just before: ownership has moved OUT of the enum.
@@ -717,6 +743,13 @@ pub enum Inst {
     RcInc { val: Value },
     /// `rc_dec v`
     RcDec { val: Value },
+    /// `stack_dying v..`, then `stack_dead v..` -- the objects one
+    /// `stack(..)` built come to their end. Between the two stands what
+    /// releases what they hold: their destructors run, and nothing else may
+    /// look at them. After the second their place in the frame holds nothing.
+    /// src/middle/stack.rs checks that no reference outlives them; the
+    /// emitter writes code for it in a debug build only.
+    StackEnd { vals: Vec<Value>, dead: bool },
     /// `site <loc>` -- the source line the allocations after it in the same
     /// block are made at, for heap watch (docs/heap-watch-design.md, "The
     /// ledger"). `loc` indexes `Module::locs`. It emits no instruction of
@@ -821,6 +854,8 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_hw_forever",
         "rt_hw_send",
         "rt_hw_receive",
+        "rt_stack_drop",
+        "rt_stack_freeze",
         "rt_hw_epoch_enter",
         "rt_hw_epoch_leave",
         // Checks, conversions and system calls: an int in, an int out, or
@@ -1056,6 +1091,30 @@ pub struct Source {
     pub terms: Vec<Span>,
     /// Parallel to `Func::params`, the receiver first.
     pub params: Vec<ParamSource>,
+    /// The objects `stack(..)` builds here, and every assignment to a local
+    /// of a reference type, for src/middle/stack.rs.
+    pub stack: Vec<StackSite>,
+    pub assigned: Vec<Assigned>,
+}
+
+/// One object built in the frame.
+#[derive(Debug, Clone)]
+pub struct StackSite {
+    pub val: Value,
+    /// Its type, as the program writes it.
+    pub shown: String,
+    pub span: Span,
+    /// How deep the block is that it ends with.
+    pub depth: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct Assigned {
+    pub val: Value,
+    pub name: String,
+    pub span: Span,
+    /// How deep the block is that declares the local.
+    pub depth: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -1368,12 +1427,36 @@ pub fn arena_call(func: &str) -> Option<&str> {
     .then_some(base)
 }
 
+/// The runtime functions that build in the frame of the function:
+/// `rt_list_new_on` is `rt_list_new`, with the same arguments. The name
+/// without the `_on`, if `func` is one of them.
+pub fn stack_call(func: &str) -> Option<&str> {
+    let base = func.strip_suffix("_on")?;
+    matches!(
+        base,
+        "rt_array_blank"
+            | "rt_array_new"
+            | "rt_bytes_fill"
+            | "rt_bytes_new"
+            | "rt_clone"
+            | "rt_list_new"
+            | "rt_list_repeat"
+            | "rt_map_new"
+    )
+    .then_some(base)
+}
+
+/// The runtime function of a call, wherever it builds.
+pub fn plain_call(func: &str) -> &str {
+    arena_call(func).or(stack_call(func)).unwrap_or(func)
+}
+
 /// The runtime function and the arguments of a call, without the arena it
 /// may build in.
 pub fn without_arena<'a>(func: &'a str, args: &'a [Value]) -> (&'a str, &'a [Value]) {
     match arena_call(func) {
         Some(base) => (base, &args[1..]),
-        None => (func, args),
+        None => (plain_call(func), args),
     }
 }
 
@@ -1480,10 +1563,11 @@ fn args(vs: &[Value]) -> String {
         .join(", ")
 }
 
-fn in_arena(arena: &Option<Value>) -> String {
-    match arena {
-        Some(a) => format!(" in {a}"),
-        None => String::new(),
+fn in_place(place: &Place) -> String {
+    match place {
+        Place::Heap => String::new(),
+        Place::Arena(a) => format!(" in {a}"),
+        Place::Stack => " on stack".to_string(),
     }
 }
 
@@ -1521,10 +1605,10 @@ fn show_inst(i: &Inst) -> String {
             tid,
             tag,
             args,
-            arena,
+            place,
         } => {
             let a: Vec<String> = args.iter().map(|v| v.to_string()).collect();
-            let at = in_arena(arena);
+            let at = in_place(place);
             format!("{dst} = enum T{tid}.{tag}({}){at}", a.join(", "))
         }
         Inst::ParseInto { ok, dst, func, src } => {
@@ -1539,7 +1623,12 @@ fn show_inst(i: &Inst) -> String {
             idx,
         } => format!("{dst} = payload T{tid} {obj}.{tag}.{idx}"),
         Inst::EnumTake { obj, tid, tag, idx } => format!("take T{tid} {obj}.{tag}.{idx}"),
-        Inst::EnumClone { dst, src, tid } => format!("{dst} = enum_clone T{tid} {src}"),
+        Inst::EnumClone {
+            dst,
+            src,
+            tid,
+            place,
+        } => format!("{dst} = enum_clone T{tid} {src}{}", in_place(place)),
         Inst::Not { dst, src } => format!("{dst} = not {src}"),
         Inst::BitCount { dst, op, src } => format!("{dst} = {} {src}", op.name()),
         Inst::Simd { dst, op, args: a } => format!("{dst} = simd.{} {}", op.name(), args(a)),
@@ -1547,8 +1636,8 @@ fn show_inst(i: &Inst) -> String {
             Some(d) => format!("{d} = call {func}({})", args(a)),
             None => format!("call {func}({})", args(a)),
         },
-        Inst::Alloc { dst, tid, arena } => {
-            format!("{dst} = alloc type{tid}{}", in_arena(arena))
+        Inst::Alloc { dst, tid, place } => {
+            format!("{dst} = alloc type{tid}{}", in_place(place))
         }
         Inst::LoadField { dst, obj, tid, idx } => {
             format!("{dst} = load {obj}.type{tid}[{idx}]")
@@ -1570,6 +1659,8 @@ fn show_inst(i: &Inst) -> String {
         Inst::Spawn { func, args: a } => format!("spawn {func}({})", args(a)),
         Inst::RcInc { val } => format!("rc_inc {val}"),
         Inst::RcDec { val } => format!("rc_dec {val}"),
+        Inst::StackEnd { vals, dead: false } => format!("stack_dying {}", args(vals)),
+        Inst::StackEnd { vals, dead: true } => format!("stack_dead {}", args(vals)),
         Inst::Site { loc } => format!("site {loc}"),
     }
 }

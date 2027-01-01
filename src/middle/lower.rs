@@ -36,6 +36,7 @@ mod privacy;
 mod refcount;
 mod scope;
 mod simd;
+mod stack;
 mod stmt;
 mod ty;
 use consts::ConstInfo;
@@ -98,6 +99,16 @@ struct Sig {
     native: Option<Box<crate::front::ast::NativeDecl>>,
 }
 
+/// An object that an active `const` block froze.
+#[derive(Clone, Copy)]
+struct Frozen {
+    obj: Value,
+    /// What `rt_freeze_enter` gave back.
+    took: Value,
+    /// The number of the block's own scope, in `owned`.
+    scope: usize,
+}
+
 /// One entry per enclosing `while`, so `break` and `continue` know where to
 /// jump and which values to carry.
 struct LoopCtx {
@@ -109,10 +120,6 @@ struct LoopCtx {
     /// Scope depth at the top of the loop body. `break`/`continue` must
     /// release every scope inside this one before jumping.
     depth: usize,
-    /// `freezes.len()` at the top of the loop body. `break`/`continue` must
-    /// restore any `const` block frozen since -- but not one that encloses
-    /// the whole loop -- for the same reason `depth` exists, one space over.
-    freeze_depth: usize,
     /// Whether any `break` leaves this loop. A `while (true)` that nothing
     /// breaks out of never finishes, so what follows it is unreachable.
     broke: bool,
@@ -254,8 +261,8 @@ pub struct Lowerer {
     /// pushed it -- the same discipline `scopes` and `owned` already keep.
     /// `return`, `break`, `continue` and `?` leave one or more `const`
     /// blocks without unwinding this call stack, so each of those emits the
-    /// restoring calls itself (`restore_freezes_to`) before jumping.
-    freezes: Vec<(Value, Value)>,
+    /// restoring calls itself (`release_to_depth`) before jumping.
+    freezes: Vec<Frozen>,
     /// The values `rt_snapshot` returned for the `const` locals bound so far
     /// in this function: the object each such name holds is frozen for as
     /// long as the name is in scope, which is what lets a direct field or
@@ -355,9 +362,15 @@ pub struct Lowerer {
     type_loops: Option<loops::LoopLog>,
     /// Whether the program uses `Arena` at all.
     arenas: bool,
-    /// The handle of the arena whose `make(..)` is being lowered: what is
-    /// built meanwhile goes there (src/middle/lower/arena.rs).
-    make_arena: Option<Value>,
+    /// Where what is built now goes: into an arena while a `make(..)` is
+    /// being lowered (src/middle/lower/arena.rs), into the frame inside a
+    /// `stack(..)` (src/middle/lower/stack.rs).
+    place: ir::Place,
+    /// What `stack(..)` built in this function so far.
+    frame: stack::Frame,
+    /// Set while an expression is lowered that may run never, or again in
+    /// the same block: where it is written.
+    lazily: Option<&'static str>,
     /// What the `make` that is lowered next is wanted at.
     make_want: Option<Ty>,
     /// The values of this function that were built in an arena, and the type
@@ -375,7 +388,9 @@ pub struct Lowerer {
 /// module-level `print` used to replace the builtin silently in its own
 /// module, and to turn every `print` in an importing file into a privacy
 /// error about a function that file never asked for.
-const BUILTIN_FNS: &[&str] = &["print", "concat", "clone", "send", "recv", "close", "trap"];
+const BUILTIN_FNS: &[&str] = &[
+    "print", "concat", "clone", "stack", "send", "recv", "close", "trap",
+];
 
 /// The name of the synthesised function whose body is the program: the
 /// statements at the entry file's top level. It starts with `$`, which no
@@ -810,6 +825,8 @@ pub fn lower_checked(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
                 *graph = g;
             }
         }
+        // First, while every instruction still has its line.
+        crate::middle::stack::check(&m)?;
         if let Err(names) = crate::middle::views::settle(&mut m)? {
             boxed.extend(names);
             continue;
@@ -1110,7 +1127,9 @@ impl Lowerer {
             loc_ids: HashMap::new(),
             type_loops: None,
             arenas: false,
-            make_arena: None,
+            place: ir::Place::Heap,
+            frame: stack::Frame::default(),
+            lazily: None,
             make_want: None,
             arena_made: std::collections::HashSet::new(),
             arena_types: Vec::new(),
@@ -1687,9 +1706,12 @@ impl Lowerer {
             self.blocks[self.cur].term.is_none(),
             "instruction after terminator"
         );
-        if let Some(arena) = self.make_arena {
-            self.build_in(arena, &mut i);
+        match self.place {
+            ir::Place::Heap => {}
+            ir::Place::Arena(arena) => self.build_in(arena, &mut i),
+            ir::Place::Stack => self.build_here(&mut i),
         }
+        self.see(&i);
         // Heap watch: every allocation is preceded, in its own block, by
         // the line it is made at (`Inst::Site`).
         let allocates = match &i {

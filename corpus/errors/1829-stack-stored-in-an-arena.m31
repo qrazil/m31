@@ -1,0 +1,18 @@
+// An arena may outlive every block.
+type Point {
+    int x;
+    int y;
+}
+
+type Node {
+    Point spot;
+}
+
+void work() {
+    Arena arena = Arena();
+    Point point = stack(Point(1, 2));
+    Node count = arena.make(Node(point));
+    print(count.spot.x);
+}
+
+work();

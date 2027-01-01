@@ -61,7 +61,13 @@ impl Lowerer {
     pub(super) fn hold(&mut self, e: &Expr, v: Val, later: bool) -> Val {
         // `is_managed`, not `is_ref`: a value enum is a copy, so there is no
         // place for it to be borrowed FROM and nothing to hold.
-        if !later || v.owned || v.v.is_none() || !self.is_managed(v.ty) || self.stable(e) {
+        if !later
+            || v.owned
+            || v.v.is_none()
+            || !self.is_managed(v.ty)
+            || self.stable(e)
+            || self.on_stack(v.val())
+        {
             return v;
         }
         let val = v.val();
@@ -257,7 +263,7 @@ impl Lowerer {
     /// parameter. The roots `frozen_place` follows chains out of; see there.
     pub(super) fn frozen_name(&self, name: &str) -> Option<Ty> {
         let (ty, val, is_const) = self.binding(name)?;
-        let frozen = self.freezes.iter().any(|(v, _)| *v == val)
+        let frozen = self.freezes.iter().any(|z| z.obj == val)
             || (is_const && (self.snapshots.contains(&val) || self.const_params.contains(&val)));
         frozen.then_some(ty)
     }

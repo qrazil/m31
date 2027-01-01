@@ -4,7 +4,7 @@
 use super::{Lowerer, Sig, Val, BUILTIN_FNS};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{Inst, IrTy, Rt, TypeDef};
+use crate::middle::ir::{Inst, IrTy, Place, Rt, TypeDef};
 
 impl Lowerer {
     /// The function an expression names, when it names one: its key in
@@ -96,7 +96,7 @@ impl Lowerer {
         self.push(Inst::Alloc {
             dst: d,
             tid,
-            arena: None,
+            place: Place::Heap,
         });
         self.stmt_temps.push(d);
         Ok(Some(Val::new(d, ty, true)))

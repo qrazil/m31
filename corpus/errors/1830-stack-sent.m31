@@ -1,0 +1,10 @@
+// An object in a list does not cross to another thread either.
+type Point {
+    int x;
+    int y;
+}
+
+Chan<List<Point>> channel = Chan<List<Point>>(1);
+Point point = stack(Point(1, 2));
+List<Point> points = [point];
+send(channel, points);

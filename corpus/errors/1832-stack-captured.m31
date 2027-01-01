@@ -1,0 +1,16 @@
+// A lambda that is returned takes what it captured along.
+type Point {
+    int x;
+    int y;
+}
+
+interface Get {
+    int get();
+}
+
+Get getter() {
+    Point point = stack(Point(1, 2));
+    return () => point.x;
+}
+
+print(getter().get());

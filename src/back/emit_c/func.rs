@@ -3,6 +3,7 @@
 use super::inst::{emit_inst, emit_jump};
 use super::types::{object, release};
 use super::*;
+use crate::middle::probe::frame_objects;
 
 pub(super) fn check_unique_c_names(m: &Module) {
     // Escaping `$` could collide two distinct IR names, and a collision here
@@ -126,6 +127,17 @@ pub(super) fn emit_functions(o: &mut String, m: &Module, sites: &heapwatch::Site
     }
 }
 
+/// A function with more bytes than this of objects in its frame is not
+/// inlined: several of them in one caller would add up, in a frame that no
+/// probe has asked for.
+const FRAME_STAYS: u64 = 512;
+
+/// With more than this, the room is asked for before the function is called.
+/// Its own probe runs when the frame is there, and a frame larger than the
+/// guard zone (runtime/greenthread.h, RT_STACK_GUARD, 32 KiB) would by then
+/// have let that call write below the stack.
+const FRAME_ASKS: u64 = 8 * 1024;
+
 pub(super) fn emit_func(
     o: &mut String,
     f: &crate::middle::ir::Func,
@@ -141,7 +153,28 @@ pub(super) fn emit_func(
         Some(f.entry),
         "entry block must be emitted first"
     );
-    writeln!(o, "{} {{", signature(f)).unwrap();
+    let frame = frame_objects(f, types);
+    let size = frame.values().fold(0u64, |n, o| n.saturating_add(o.size));
+    if size > FRAME_ASKS {
+        // Under a name of its own, behind a function that asks for the room.
+        let name = c_name(&f.name);
+        let inner = format!("frame_{name}");
+        let args: Vec<String> = f.params.iter().map(Value::to_string).collect();
+        let call = format!("{inner}({});", args.join(", "));
+        let head = signature(f);
+        let body = head.replacen(&name, &inner, 1);
+        writeln!(o, "{body} __attribute__((noinline));").unwrap();
+        writeln!(o, "{head} {{").unwrap();
+        writeln!(o, "    rt_stack_check_frame({size});").unwrap();
+        let give = if f.ret.is_some() { "return " } else { "" };
+        writeln!(o, "    {give}{call}\n}}\n").unwrap();
+        writeln!(o, "{body} {{").unwrap();
+    } else {
+        if size > FRAME_STAYS {
+            writeln!(o, "{} __attribute__((noinline));", signature(f)).unwrap();
+        }
+        writeln!(o, "{} {{", signature(f)).unwrap();
+    }
 
     // The compiler-emitted stack probe (docs/concurrency-decision.md,
     // "Stacks: fixed, but not limited"; runtime/rt.h for the full contract,
@@ -213,11 +246,11 @@ pub(super) fn emit_func(
                 Inst::ParseInto { src, .. } => {
                     read.insert(*src);
                 }
-                Inst::EnumPack { args, arena, .. } => {
+                Inst::EnumPack { args, place, .. } => {
                     read.extend(args.iter().copied());
-                    read.extend(*arena);
+                    read.extend(place.arena());
                 }
-                Inst::Alloc { arena, .. } => read.extend(*arena),
+                Inst::Alloc { place, .. } => read.extend(place.arena()),
                 Inst::EnumTag { obj, .. }
                 | Inst::EnumPayload { obj, .. }
                 | Inst::EnumTake { obj, .. } => {
@@ -237,6 +270,7 @@ pub(super) fn emit_func(
                 | Inst::BConst { .. }
                 | Inst::SConst { .. }
                 | Inst::KConst { .. }
+                | Inst::StackEnd { .. }
                 | Inst::Site { .. } => {}
             }
         }
@@ -290,6 +324,22 @@ pub(super) fn emit_func(
         };
         writeln!(o, "    {attr}{name}{sep}{v} = {zero};").unwrap();
     }
+    // What `stack(..)` builds, each in a place of its own.
+    for (v, object) in &frame {
+        let place = match f.ty_of(*v) {
+            IrTy::Ref(Rt::User(t)) => format!("T{t}"),
+            IrTy::Ref(Rt::List(_)) => "Lst".to_string(),
+            IrTy::Ref(Rt::Map(_) | Rt::OrderedMap(_)) => "Map".to_string(),
+            IrTy::Ref(Rt::Bytes) => "Bytes".to_string(),
+            // An `Arr` with its elements.
+            IrTy::Ref(Rt::Array(_)) => format!(
+                "struct {{ Obj hdr; const TypeInfo *elem; int64_t len; int64_t data[{}]; }}",
+                object.words.max(1)
+            ),
+            t => unreachable!("`stack` builds no {t:?}"),
+        };
+        writeln!(o, "    {place} {v}_at;").unwrap();
+    }
     if f.types.len() > f.params.len() {
         o.push('\n');
     }
@@ -328,6 +378,12 @@ pub(super) fn emit_func(
         for i in &b.insts {
             if let Inst::Site { loc: l } = i {
                 loc = *l;
+                continue;
+            }
+            if let Inst::StackEnd { vals, dead: true } = i {
+                for v in vals.iter().filter(|v| frame.contains_key(v)) {
+                    writeln!(o, "    rt_stack_dead(&{v}_at.hdr, sizeof {v}_at);").unwrap();
+                }
                 continue;
             }
             let into_fresh = matches!(i, Inst::StoreField { obj, .. } if fresh.contains(obj));
