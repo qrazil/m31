@@ -355,7 +355,7 @@ Result<bytes, str> Session.take(int count) {
             }
         }
     }
-    bytes out = pending.substr(0, count);
+    bytes out = clone(pending.substr(0, count));
     pending.drop_front(count);
     return Result<bytes, str>.Ok(out);
 }

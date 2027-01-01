@@ -179,7 +179,8 @@ pub bytes Suite.prf(bytes secret, str label, bytes seed, int size) {
         out.extend(mac(secret, block_input));
         chain = mac(secret, chain);
     }
-    return out.substr(0, size);
+    out.truncate(size);
+    return out;
 }
 
 /** The master secret, RFC 7627 §4: the PRF over the hash of the handshake
@@ -198,13 +199,13 @@ pub KeyBlock Suite.key_block(bytes master, bytes server_random, bytes client_ran
     seed.extend(client_random);
     bytes block = prf(master, "key expansion", seed, 2 * key_size + 2 * iv_size);
     int offset = 0;
-    bytes client_key = block.substr(offset, offset + key_size);
+    bytes client_key = clone(block.substr(offset, offset + key_size));
     offset = offset + key_size;
-    bytes server_key = block.substr(offset, offset + key_size);
+    bytes server_key = clone(block.substr(offset, offset + key_size));
     offset = offset + key_size;
-    bytes client_iv = block.substr(offset, offset + iv_size);
+    bytes client_iv = clone(block.substr(offset, offset + iv_size));
     offset = offset + iv_size;
-    bytes server_iv = block.substr(offset, offset + iv_size);
+    bytes server_iv = clone(block.substr(offset, offset + iv_size));
     return KeyBlock(client_key, server_key, client_iv, server_iv);
 }
 

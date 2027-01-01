@@ -31,7 +31,7 @@ import encoding.json;
 
 // --- timing helpers ----------------------------------------------------------
 int median(List<int> samples) {
-    List<int> sorted = samples.slice(0, samples.size());
+    List<int> sorted = clone(samples);
     sorted.sort();
     return sorted[sorted.size() / 2];
 }

@@ -277,7 +277,8 @@ pub Result<bytes, Error> File.read(int max_bytes) {
     if (take > max_bytes) {
         take = max_bytes;
     }
-    bytes out = buffer.substr(position, position + take);
+    /* A copy, which is the caller's to change: the buffer is filled again. */
+    bytes out = clone(buffer.substr(position, position + take));
     position = position + take;
     return Result<bytes, Error>.Ok(out);
 }
@@ -299,7 +300,7 @@ pub Result<bytes, Error> File.read_all() {
     // What the buffer already holds comes first.
     bytes out = [];
     if (position < end) {
-        out = buffer.substr(position, end);
+        out = clone(buffer.substr(position, end));
         position = end;
     }
     /* The size hint: what is left of a regular file past the kernel's
@@ -877,7 +878,8 @@ pub Result<bytes, Error> Buffer.read(int max_bytes) {
     if (take > max_bytes) {
         take = max_bytes;
     }
-    bytes out = buffer.substr(position, position + take);
+    /* A copy, which is the caller's to change: the buffer is filled again. */
+    bytes out = clone(buffer.substr(position, position + take));
     position = position + take;
     compact();
     return Result<bytes, Error>.Ok(out);
@@ -895,7 +897,7 @@ pub Result<bytes, Error> Buffer.read_all() {
         buffer = fresh;
         return Result<bytes, Error>.Ok(whole);
     }
-    bytes out = buffer.substr(position, buffer.size());
+    bytes out = clone(buffer.substr(position, buffer.size()));
     position = buffer.size();
     compact();
     return Result<bytes, Error>.Ok(out);
@@ -935,7 +937,7 @@ pub Result<bytes, Error> Buffer.read_until(bytes delim, int limit) {
             break;
         }
     }
-    bytes out = buffer.substr(position, scan_index);
+    bytes out = clone(buffer.substr(position, scan_index));
     position = scan_index;
     compact();
     return Result<bytes, Error>.Ok(out);
@@ -989,7 +991,7 @@ pub int Buffer.size() {
  * `bytes` is a type keyword (§3.10), so `b.bytes()` does not parse. */
 pub bytes Buffer.peek() {
     check_live();
-    return buffer.substr(position, buffer.size());
+    return clone(buffer.substr(position, buffer.size()));
 }
 
 /** Drop what has not been read and mark the `Buffer` closed.
@@ -1082,8 +1084,8 @@ pub Buffer buffer_of(bytes data) {
 }
 
 /* Whether `suffix` sits in `data` ending just before `end_index`. Written out rather than
- * `b.substr(i - d.size(), i) == d` because that allocates a copy of the
- * window for every byte scanned. */
+ * `b.substr(i - d.size(), i) == d` because that makes an object for every
+ * byte scanned. */
 bool is_ending_at(bytes data, int end_index, bytes suffix) {
     int suffix_length = suffix.size();
     for (int offset in 0 .. suffix_length) {
