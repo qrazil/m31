@@ -1428,20 +1428,6 @@ void rt_check_unique(Obj *o, const TypeInfo *ty);
  * one compare and one untaken branch per call. */
 extern _Thread_local uintptr_t rt_stack_limit;
 
-/* The real design (docs/concurrency-decision.md, Gambit's technique cited
- * there) POISONS rt_stack_limit to a value above every real address, so the
- * very same probe that catches overflow also doubles as a voluntary
- * preemption point: the next function call traps into here on purpose, not
- * because the stack is actually exhausted. RT_STACK_LIMIT_POISON is that
- * sentinel.
- *
- * Phase 1 never sets rt_stack_limit to this value -- there is no scheduler
- * yet for a "preempted" thread to yield TO, so nothing in this phase has a
- * reason to poison anything. The constant and the branch in
- * rt_stack_probe_slow exist now so Phase 2 can start poisoning without the
- * probe's own call site in emit_c.rs ever needing to change again. */
-#define RT_STACK_LIMIT_POISON (~(uintptr_t)0)
-
 /* The probe itself -- src/back/emit_c/func.rs calls this at the top of every
  * emitted function except a probe leaf.
  *
@@ -1472,11 +1458,8 @@ extern _Thread_local uintptr_t rt_stack_limit;
  * comment might not get read before. */
 __attribute__((noinline)) void rt_stack_check(void);
 
-/* Called when the probe fires: either rt_stack_limit was poisoned (see
- * above -- not reachable in Phase 1) or the thread genuinely ran off the
- * end of its stack. Phase 1 only has to handle the second case, and it does
- * what every other runtime check in this file does: rt_trap, cleanly, with
- * a clear message. Defined in rt.c. */
+/* Called when the probe fires: the thread ran off the end of its stack.
+ * Traps with a clear message. Defined in rt.c. */
 void rt_stack_probe_slow(void);
 
 /* ---- blocking FFI, Phase 3 (docs/concurrency-decision.md, "Blocking FFI")

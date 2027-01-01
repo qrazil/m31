@@ -3384,27 +3384,6 @@ __attribute__((noinline)) void rt_stack_check(void) {
 }
 
 void rt_stack_probe_slow(void) {
-    if (rt_stack_limit == RT_STACK_LIMIT_POISON) {
-        /* Phase 2 stub -- deliberately not implemented. The eventual design
-         * poisons rt_stack_limit to force a probe to fire as a voluntary
-         * yield point; yielding needs a scheduler to yield TO, and there is
-         * none yet (docs/concurrency-decision.md, "Phases", Phase 2).
-         *
-         * Nothing in Phase 1 ever writes RT_STACK_LIMIT_POISON into
-         * rt_stack_limit, so this branch should be unreachable today. It
-         * traps rather than silently returning: silently returning here
-         * would mean every subsequent call on this thread re-enters this
-         * same branch forever (poisoning does not un-poison itself), which
-         * is a worse failure than a clear trap naming exactly what is
-         * missing. TODO(Phase 2): replace this trap with the real
-         * park-and-yield, once there is a scheduler. The probe's own call
-         * site does not need to change when that happens. */
-        rt_trap("stack probe: preemption was requested, but no scheduler "
-                "exists yet (Phase 2, docs/concurrency-decision.md)");
-    }
-    /* Not poisoned, so the probe fired because the comparison was honestly
-     * true: the thread's stack pointer proxy really is below the lowest
-     * valid address of its stack. That is a genuine overflow. */
     rt_trap("stack overflow");
 }
 

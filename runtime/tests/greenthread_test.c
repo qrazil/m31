@@ -14,10 +14,10 @@
  * its output -- the same discipline the language corpus holds
  * hand-authored corpus/core fixtures to (README.md, "The oracle").
  *
- * Two argv-selected failure-mode sub-tests (`overflow`, `poison`) are meant
- * to abort the process -- SIGABRT, exit 134, exactly like a corpus/traps
- * program -- so runtime/tests/greenthread_test.sh runs those as separate child
- * processes rather than in the main suite below, which must itself exit 0.
+ * One argv-selected failure-mode sub-test (`overflow`) is meant to abort the
+ * process -- SIGABRT, exit 134, exactly like a corpus/traps program -- so
+ * runtime/tests/greenthread_test.sh runs it as a separate child process
+ * rather than in the main suite below, which must itself exit 0.
  *
  * One honest limitation, stated up front rather than glossed over: this
  * cannot test the probe end to end through a compiled .m31 program, because
@@ -29,8 +29,8 @@
  * trivial .m31 file with the actual m31c binary and grepping the emitted C
  * for a call to rt_stack_check() (the real, `noinline` out-of-line probe --
  * rt_stack_limit's own comment in rt.h explains why it must never be
- * inlined comparison text at the call site instead); the `overflow`/
- * `poison` sub-tests below reproduce the same comparison by hand against a
+ * inlined comparison text at the call site instead); the `overflow`
+ * sub-test below reproduces the same comparison by hand against a
  * real stack and the real rt_stack_probe_slow, which is the strongest check
  * available on the runtime side before Phase 2 exists to close this gap
  * for real.
@@ -576,18 +576,6 @@ static int run_overflow_submode(void) {
     return 1;
 }
 
-/* `./greenthread_test poison`: directly exercises the documented-but-
- * unimplemented poisoned branch of rt_stack_probe_slow (rt.h,
- * RT_STACK_LIMIT_POISON) without needing a scheduler to actually poison
- * anything -- confirms it traps cleanly rather than looping or corrupting
- * anything, which is all Phase 1 promises for that branch. */
-static int run_poison_submode(void) {
-    rt_stack_limit = RT_STACK_LIMIT_POISON;
-    rt_stack_probe_slow();
-    fprintf(stderr, "FAIL: rt_stack_probe_slow returned on a poisoned limit\n");
-    return 1;
-}
-
 /* `./greenthread_test stacksize`: prints rt_stack_size()'s resolved value
  * and exits -- nothing about the allocator or a fiber is exercised here.
  * Proof that `LANG_STACK_SIZE` actually changes the number a process
@@ -609,9 +597,6 @@ static int run_stacksize_submode(void) {
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "overflow") == 0) {
         return run_overflow_submode();
-    }
-    if (argc > 1 && strcmp(argv[1], "poison") == 0) {
-        return run_poison_submode();
     }
     if (argc > 1 && strcmp(argv[1], "stacksize") == 0) {
         return run_stacksize_submode();
