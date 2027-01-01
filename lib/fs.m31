@@ -426,13 +426,13 @@ pub Result<str, io.Error> realpath(str path) {
     return Result<str, io.Error>.Ok("/" + resolved.join("/"));
 }
 
-// Push the parts of `path` onto `stack` so that the first is on top.
-void push_components(str path, List<str> stack) {
+// Push the parts of `path` onto `pending` so that the first is on top.
+void push_components(str path, List<str> pending) {
     List<str> parts = path.split("/");
     int remaining = parts.size();
     while (remaining > 0) {
         remaining = remaining - 1;
-        stack.push(parts[remaining]);
+        pending.push(parts[remaining]);
     }
 }
 
