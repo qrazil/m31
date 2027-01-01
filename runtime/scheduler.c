@@ -532,7 +532,10 @@ static bool rt_wake_sem_timedwait(rt_wake_sem_t *ws, const struct timespec *abst
  * local_push), not a general-purpose lock held across anything blocking --
  * see try_handoff's own comment for why it is released before its
  * squeue_push calls, and carrier_main's loop for why the draw and the pop
- * are each their own short critical section. `blocking_rec` is this
+ * are each their own short critical section. The monitor also drains the
+ * buffer of a carrier whose green thread computes for too long
+ * (RT_COMPUTE_HOLD_NS), through the same function and the same lock.
+ * `blocking_rec` is this
  * carrier's own blocking-FFI record (runtime/rt.h), registered into this OS
  * thread's TLS once, at carrier_main startup. */
 
@@ -1744,11 +1747,17 @@ static uint64_t monitor_now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-/* Attempt to rescue carrier `c`'s local buffer, having just observed its
- * blocking record stuck at `since` for longer than the configured timeout.
- * Safe to call even if `c` has since become unstuck -- see the re-check
- * under the lock below, which is what makes that true. */
-static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c, uint64_t since) {
+/* How long a green thread may run before the monitor moves what is queued
+ * behind it, in its carrier's local buffer, back to the shared queue. */
+#define RT_COMPUTE_HOLD_NS (10ull * 1000 * 1000)
+
+/* Move carrier `c`'s local buffer back to the shared queue, having just
+ * observed `*word` at `seen` for too long: its blocking record (one blocking
+ * call), or its dispatch count (one green thread that computes). Safe to
+ * call even if `c` has since moved on -- see the re-check under the lock
+ * below, which is what makes that true. */
+static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c,
+                        _Atomic uint64_t *word, uint64_t seen) {
     rt_green_t *drained_buf[256]; /* fuel_size is realistically tiny
                                     * (default 4; design doc's own
                                     * reasoning never argues for anything
@@ -1765,7 +1774,9 @@ static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c, uint64_t since) {
     uint32_t n = 0;
 
     pthread_mutex_lock(&c->local_lock);
-    /* Re-check UNDER THE LOCK: the whole point. If this carrier's blocking
+    /* Re-check UNDER THE LOCK: the whole point. (For the dispatch count a
+     * change only means the buffer is being worked off again; the lock
+     * alone makes the move itself safe.) If this carrier's blocking
      * call returned in the time it took to get here, `blocking_since_ns`
      * is either 0 (it finished and exited_blocking) or a DIFFERENT nonzero
      * value (a brand new blocking call started since) -- either way, this
@@ -1773,9 +1784,7 @@ static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c, uint64_t since) {
      * on a stale observation is exactly the race this lock exists to
      * close (see rt_carrier_t's and scheduler.h's own comments). Abandon
      * cleanly; the next poll will re-evaluate whatever is actually true. */
-    uint64_t still = atomic_load_explicit(&c->blocking_rec.blocking_since_ns,
-                                           memory_order_acquire);
-    if (still != since) {
+    if (atomic_load_explicit(word, memory_order_acquire) != seen) {
         pthread_mutex_unlock(&c->local_lock);
         return;
     }
@@ -1806,8 +1815,8 @@ static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c, uint64_t since) {
      * second thread type is needed. */
     for (uint32_t i = 0; i < n; i++) {
         squeue_push(&s->global, drained[i]);
+        notify_new_work(s); /* each may run on a carrier of its own */
     }
-    notify_new_work(s);
 
     atomic_fetch_add_explicit(&s->total_handoffs, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&s->total_handoff_items, n, memory_order_relaxed);
@@ -1817,10 +1826,28 @@ static void try_handoff(rt_scheduler_t *s, rt_carrier_t *c, uint64_t since) {
 
 static void *monitor_main(void *argp) {
     rt_scheduler_t *s = (rt_scheduler_t *)argp;
+    /* Per carrier, the dispatch count last seen and the latest time at which
+     * it was still a different one: the running green thread started after
+     * `since_ns`, so the hold below is never longer than its limit plus one
+     * poll. Kept here, so a dispatch pays nothing for it. */
+    struct { uint64_t count, since_ns; } *run = calloc(s->n_carriers, sizeof *run);
+    if (run == NULL) rt_trap("out of memory: scheduler monitor");
+    uint64_t last_poll_ns = monitor_now_ns();
 
     while (!atomic_load_explicit(&s->monitor_stop, memory_order_relaxed)) {
+        uint64_t poll_ns = monitor_now_ns();
         for (uint32_t i = 0; i < s->n_carriers; i++) {
             rt_carrier_t *c = &s->carriers[i];
+            uint64_t count = atomic_load_explicit(&c->dispatched,
+                                                   memory_order_acquire);
+            if (count != run[i].count) {
+                run[i].count = count;
+                run[i].since_ns = last_poll_ns;
+            } else if (poll_ns - run[i].since_ns >= RT_COMPUTE_HOLD_NS &&
+                       !atomic_load_explicit(&c->idle, memory_order_relaxed)) {
+                try_handoff(s, c, &c->dispatched, count);
+            }
+
             uint64_t since = atomic_load_explicit(
                 &c->blocking_rec.blocking_since_ns, memory_order_acquire);
             if (since == 0) continue;
@@ -1830,8 +1857,9 @@ static void *monitor_main(void *argp) {
              * treat it as "not yet timed out" rather than wrapping a
              * uint64_t subtraction into a huge number. */
             if (now <= since || now - since < s->monitor_timeout_ns) continue;
-            try_handoff(s, c, since);
+            try_handoff(s, c, &c->blocking_rec.blocking_since_ns, since);
         }
+        last_poll_ns = poll_ns;
 
         /* Heap watch's tick (runtime/heapwatch.c): the program's minute
          * clock, the control page, the suspect scan. This thread is the one
@@ -1847,6 +1875,7 @@ static void *monitor_main(void *argp) {
         ts.tv_nsec = (long)(s->monitor_poll_ns % 1000000000ull);
         nanosleep(&ts, NULL);
     }
+    free(run);
     return NULL;
 }
 

@@ -28,13 +28,14 @@
  *      confirming a green thread parked via rt_reactor_wait actually wakes
  *      and observes the correct data.
  *
- *   3. test_blocking_ffi_handoff -- a green thread that calls a genuinely
+ *   3. test_handoff -- a green thread that calls a genuinely
  *      blocking operation (nanosleep, wrapped in rt_enter_blocking/
  *      rt_exit_blocking exactly as compiled code around a `prim` call now
  *      does -- src/back/emit_c/mod.rs) long enough to trigger the monitor, with
  *      several sibling green threads queued behind it on the SAME carrier,
  *      confirming those siblings complete via the backup carrier WHILE the
- *      blocker is still asleep, rather than stalling behind it.
+ *      blocker is still asleep, rather than stalling behind it. The same
+ *      again with a green thread that computes and makes no blocking call.
  *
  * A note on carrier counts, up front, in case the git history around this
  * comment is confusing: test_park_unpark_race and test_reactor_real_pipe_
@@ -58,7 +59,7 @@
  * "Known gap" entry for its verification (100+ consecutive clean runs of
  * this exact file at these exact carrier counts under TSan, zero
  * recurrences of the internal crash, zero new false-positive race
- * reports). test_blocking_ffi_handoff genuinely needs two carriers
+ * reports). test_handoff genuinely needs two carriers
  * unconditionally (one gets stuck, the other is the backup) and always
  * had them, in every build; it never hit this gap in the first place, for
  * reasons also explained where it is used.
@@ -416,7 +417,7 @@ static void test_park_unpark_race(void) {
  * point -- see scheduler.h's own "park/unpark" section) -- Phase 2's own
  * `rt_sched_yield` never migrates a thread between carriers at all, and
  * even this phase's OTHER new mechanism, the blocking-FFI handoff
- * (test_blocking_ffi_handoff, runtime/scheduler.c), only ever moves
+ * (test_handoff, runtime/scheduler.c), only ever moves
  * green threads that have NOT started running yet (a fresh, never-dispatched
  * rt_ctx_t), never a suspended, mid-execution one. Narrowing to one carrier,
  * specifically and only under TSan (RT_PHASE3_TSAN_BUILD), removes the
@@ -572,11 +573,22 @@ typedef struct {
     _Atomic bool started;
     _Atomic bool finished;
     int          sleep_ms;
+    bool         computes; /* spin, with no blocking call around it */
 } blocker_arg_t;
 
 static void blocker_worker(void *argp) {
     blocker_arg_t *a = (blocker_arg_t *)argp;
     atomic_store_explicit(&a->started, true, memory_order_release);
+    if (a->computes) {
+        struct timespec t0, t;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        do {
+            clock_gettime(CLOCK_MONOTONIC, &t);
+        } while ((t.tv_sec - t0.tv_sec) * 1000 +
+                 (t.tv_nsec - t0.tv_nsec) / 1000000 < a->sleep_ms);
+        atomic_store_explicit(&a->finished, true, memory_order_release);
+        return;
+    }
     /* Exactly the shape src/back/emit_c/mod.rs now wraps every `prim` call site in
      * (rt.h's rt_enter_blocking/rt_exit_blocking) -- here called directly,
      * since this test exercises the runtime mechanism itself rather than
@@ -602,7 +614,7 @@ static void sibling_worker(void *argp) {
     free(a);
 }
 
-static void test_blocking_ffi_handoff(void) {
+static void test_handoff(bool computes) {
     /* Large enough that one carrier's single draw covers the whole
      * [blocker + siblings] batch below -- the point is to prove the
      * monitor rescues green threads that were genuinely sitting in a
@@ -646,7 +658,7 @@ static void test_blocking_ffi_handoff(void) {
      * accumulate in the shared global queue -- neither carrier's own loop
      * is even running right now to draw it. Blocker first, so it is
      * dispatched before any sibling once a carrier is released. */
-    blocker_arg_t blocker = { false, false, 500 };
+    blocker_arg_t blocker = { false, false, 500, computes };
     rt_sched_spawn(s, blocker_worker, &blocker);
 
     const uint32_t n_siblings = 5;
@@ -686,7 +698,7 @@ static void test_blocking_ffi_handoff(void) {
      * the first carrier stuck, drained its local buffer, and pushed them
      * to where the now-free second carrier could pick them up -- a
      * timeout well under the blocker's 500ms sleep, comfortably above the
-     * monitor's ~40-50ms detection latency. */
+     * monitor's detection latency (10 ms plus one poll). */
     WAIT_UNTIL(atomic_load_explicit(&sib_completed, memory_order_acquire) ==
                    n_siblings,
                300, &ok);
@@ -1112,7 +1124,8 @@ static void test_timeout_fairness(void) {
 int main(void) {
     test_park_unpark_race();
     test_reactor_real_pipe_wakeup();
-    test_blocking_ffi_handoff();
+    test_handoff(false);
+    test_handoff(true);
     test_timeout_basic();
     test_timeout_spurious_wake();
     test_timeout_race();
