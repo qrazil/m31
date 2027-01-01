@@ -374,7 +374,7 @@ where it used to call `rt_print_float`, `rt_float_to_str` and
 `rt_str_parse_float`. `print` formats and then prints the string.
 
 **Formatting is Schubfach** -- the shortest decimal that reads back, from
-three 128-bit products and no loop -- then laid out in the format the C
+one 128-bit product and no loop, or three where one cannot tell -- then laid out in the format the C
 runtime always printed, byte for byte: C's `%.{p}g` at the smallest `p` that
 reads back, with a whole number below 1e17 written out in full. That rule is
 not quite "shortest": at 46 powers of two the closest shortest-length decimal

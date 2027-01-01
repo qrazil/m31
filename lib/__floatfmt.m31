@@ -9,21 +9,17 @@
  * itself -- and the compiler refuses to lower one inside this module.
  *
  * Formatting is Schubfach (Raffaello Giulietti, 2020): the shortest decimal
- * that reads back as the same float, from three 128-bit products and no
- * loop. Parsing is Eisel-Lemire (Daniel Lemire, 2021): one or two 128-bit
- * products settle every input of up to 19 significant digits, and a longer
- * input that they cannot settle is decided exactly, by comparing it against
- * the halfway point between two floats with big integers.
+ * that reads back as the same float, from one 128-bit product and no loop, or
+ * from three where one cannot tell. Parsing is Eisel-Lemire (Daniel Lemire,
+ * 2021): one or two 128-bit products settle every input of up to 19
+ * significant digits, and a longer input that they cannot settle is decided
+ * exactly, by comparing it against the halfway point between two floats with
+ * big integers. Digits are written and read eight at a time, as the bytes of
+ * one int.
  *
  * There is no unsigned type, so the 64-bit unsigned arithmetic both need is
  * spelt on `int` with the bit operators and the wrapping methods: equal bits,
  * with the logical shift and the unsigned comparison written out below. */
-
-/// A decimal `digits * 10^exp`, with no trailing zeros in `digits`.
-type Decimal {
-    int digits;
-    int exp;
-}
 
 /** The text of a float -- the one place a float becomes text, so `print` and
  * `to_str` cannot disagree.
@@ -35,78 +31,235 @@ type Decimal {
  * `2.5e+03`: `3`, `2500`, `0.1`, `1e+17`, `1.5e-05`, `5e-324`, `-0`, `inf`,
  * `nan`. */
 pub str format(float x) {
-    bytes out = [];
+    // Room for the longest text, so the buffer does not grow.
+    bytes out = [0; 32];
+    out.clear();
     append(x, out);
+    return text_of(out);
+}
+
+str text_of(bytes out) {
     match (out.utf8()) {
         case Some(str text): {
             return text;
         }
         case None: {
-            trap("__floatfmt.format: not text");
+            trap("__floatfmt: not text");
         }
     }
 }
 
-/* `format(x)` written onto the end of `out`, with no `str` made on the way. */
+/* `format(x)` written onto the end of `out`, with no `str` made on the way.
+ *
+ * The digits are handled as one int of exactly 17 digits, `shortest`, the
+ * first digit never 0: one leading digit and two groups of eight, each group a
+ * word with a digit per byte (`digit_bytes`). The zeros at its end are not
+ * part of the number, and the words say how many there are without a division
+ * per zero. */
 pub void append(float x, bytes out) {
     int bits = x.to_bits();
-    // Every NaN prints the same, whatever its sign or payload.
-    if ((bits & ~(1 << 63)) > inf_bits()) {
-        append_text(out, "nan");
+    int magnitude = bits & ~(1 << 63);
+    if (magnitude >= INF_BITS) {
+        append_special(out, bits, magnitude);
         return;
     }
-    if (bits < 0) {
-        out.push('-');
-        bits = bits & ~(1 << 63);
-    }
-    if (bits == inf_bits()) {
-        append_text(out, "inf");
+    if (magnitude == 0) {
+        append_template(out, bits, 1);
         return;
     }
-    if (bits == 0) {
-        out.push('0');
-        return;
+    int ieee_exp = magnitude >> 52;
+    int fraction = magnitude & HIDDEN_BIT - 1;
+    int significand = fraction;
+    int binary_exponent = -1074;
+    if (ieee_exp != 0) {
+        significand = fraction | HIDDEN_BIT;
+        binary_exponent = ieee_exp - 1075;
+        /* `%g` switches to an exponent once the exponent reaches the
+         * precision, so the shortest 2500 is 2.5e+03. A whole number below
+         * 10^17 is written in full instead, and `int` states it exactly. */
+        if (binary_exponent > -53 && is_short_whole(magnitude, significand, binary_exponent)) {
+            if (bits < 0) {
+                out.push('-');
+            }
+            append_int(int(float.from_bits(magnitude)), out);
+            return;
+        }
     }
-    Decimal decimal = shortest(bits);
-    int digit_length = digit_count(decimal.digits);
+    int scale = floor_log10_pow2(binary_exponent);
+    int shortest = -1;
+    if (fraction != 0 && ieee_exp != 0) {
+        shortest = shortest_normal(significand, scale, binary_exponent + floor_log2_pow10(-scale) + 1);
+    }
+    if (shortest >= 0) {
+        // 2^52 to 10 * 2^53 before the rounding: 16 digits or 17.
+        if (shortest < 10000000000000000) {
+            shortest = shortest * 10;
+            scale = scale - 1;
+        }
+    } else {
+        /* At a power of two the float below is half as far away as the float
+         * above, so the rounding interval is lopsided; the smallest normal
+         * float is the exception. */
+        bool is_lopsided = fraction == 0 && ieee_exp > 1;
+        if (is_lopsided) {
+            scale = floor_log10_three_quarters_pow2(binary_exponent);
+        }
+        shortest = schubfach(significand, binary_exponent, is_lopsided, scale);
+        int count = digit_count(shortest);
+        shortest = shortest * POW10_INT[17 - count];
+        scale = scale + count - 17;
+        if (is_lopsided) {
+            shortest = printf_digits(binary_exponent, shortest, scale + 16);
+        }
+    }
     // The power of ten of the leading digit: 2 for 250, -3 for 0.00125.
-    int point = decimal.exp + digit_length - 1;
-    /* `%g` switches to an exponent once the exponent reaches the precision,
-     * so the shortest 2500 is 2.5e+03. For a whole number a reader would
-     * write out in full, the digits are the number itself -- every float from
-     * 2^53 up is whole, and below that a shortest form ending before the
-     * point names a whole number exactly -- so `int` states it exactly. */
-    if (point >= digit_length && float.from_bits(bits) < 100000000000000000.0) {
-        append_int(int(float.from_bits(bits)), out);
-        return;
+    int point = scale + 16;
+    int nine = shortest / 100000000;
+    int lead = nine / 100000000;
+    int upper = digit_bytes(nine - lead * 100000000);
+    int lower = digit_bytes(shortest - nine * 100000000);
+    int digits = count_significant(upper, lower);
+    bool is_exponent = point < -4 || point >= digits;
+    // How many digits stand before the point.
+    int before = point + 1;
+    if (is_exponent) {
+        before = 1;
     }
-    if (point < -4 || point >= digit_length) {
-        append_fraction(out, decimal.digits, digit_length - 1);
-        out.push('e');
-        int magnitude = point;
-        if (point < 0) {
-            out.push('-');
-            magnitude = -point;
+    /* The digits as text in three words, for 8, 8 and 2 bytes. `indent` is
+     * what the template's `0.` and zeros take before them. */
+    int head = lead | upper << 8;
+    int middle = upper >> 56 & 15 | lower << 8;
+    int tail = lower >> 56 & 15;
+    int size = digits;
+    int indent = 0;
+    if (before >= 1 && before <= 7) {
+        /* The point goes into the first word: what is behind it moves up one
+         * byte, and the byte left empty, `0` like all of them, becomes `.`.
+         * A lone digit is written without the point. */
+        int whole = (1 << 8 * before) - 1;
+        tail = lower >> 48 & 0x0F0F;
+        middle = head >> 56 & 15 | (upper >> 56 & 15) << 8 | lower << 16;
+        head = head & whole | (head & ~whole) << 8 | ('0' ^ '.') << 8 * before;
+        if (digits > 1) {
+            size = digits + 1;
+        }
+    } else if (before > 0) {
+        indent = 1;
+    } else {
+        indent = 2 - before;
+    }
+    int start = append_template(out, bits, indent + size);
+    int first = start + indent;
+    if (size > 8) {
+        put_bytes(out, first, head, 8);
+        if (size > 16) {
+            put_bytes(out, first + 8, middle, 8);
+            put_bytes(out, first + 16, tail, size - 16);
         } else {
-            out.push('+');
+            put_bytes(out, first + 8, middle, size - 8);
         }
-        // At least two exponent digits, as C writes them.
-        if (magnitude < 10) {
-            out.push('0');
+    } else {
+        put_bytes(out, first, head, size);
+    }
+    if (indent == 1) {
+        // Eight digits or more before the point move back over the gap.
+        for (int slot in start .. start + before) {
+            out[slot] = out[slot + 1];
         }
-        append_int(magnitude, out);
-        return;
+        out[start + before] = '.';
     }
-    if (point >= 0) {
-        append_fraction(out, decimal.digits, digit_length - 1 - point);
-        return;
+    if (is_exponent) {
+        append_exponent(out, point);
     }
-    out.push('0');
-    out.push('.');
-    for (int zero in 0 .. -point - 1) {
+}
+
+/* Whether the normal float is a whole number below 10^17. */
+bool is_short_whole(int magnitude, int significand, int binary_exponent) {
+    if (binary_exponent > 0) {
+        return float.from_bits(magnitude) < 100000000000000000.0;
+    }
+    return significand & (1 << -binary_exponent) - 1 == 0;
+}
+
+// `nan`, whatever its sign or payload, and the two infinities.
+void append_special(bytes out, int bits, int magnitude) {
+    if (magnitude > INF_BITS) {
+        append_text(out, "nan");
+    } else if (bits < 0) {
+        append_text(out, "-inf");
+    } else {
+        append_text(out, "inf");
+    }
+}
+
+// The `e+17` or `e-07` after the digits.
+void append_exponent(bytes out, int point) {
+    out.push('e');
+    int magnitude = point;
+    if (point < 0) {
+        out.push('-');
+        magnitude = -point;
+    } else {
+        out.push('+');
+    }
+    // At least two exponent digits, as C writes them.
+    if (magnitude < 10) {
         out.push('0');
     }
-    append_digits(out, decimal.digits, digit_length);
+    append_int(magnitude, out);
+}
+
+/* Room for `size` bytes at the end of `out`, and a `-` before them when
+ * `bits` has the sign set. What it holds is `0.000...` until it is written
+ * over. The answer is where the room starts. */
+int append_template(bytes out, int bits, int size) {
+    int start = out.size();
+    if (bits < 0) {
+        out.extend_str(TEMPLATE, 0, size + 1);
+        return start + 1;
+    }
+    out.extend_str(TEMPLATE, 1, size + 1);
+    return start;
+}
+
+const str TEMPLATE = "-0.0000000000000000000000000000";
+
+/* The eight digits of `value`, below 10^8, one per byte with the first digit
+ * in the lowest byte: 12 is 0x0201000000000000. Four digits are split from
+ * four, then each two from two and each one from one, all lanes of a step in
+ * one multiplication. No lane reaches the next, and nothing wraps. */
+int digit_bytes(int value) {
+    int top = value / 10000;
+    int fours = top | value - top * 10000 << 32;
+    int hundreds = (fours.wrapping_mul(10486) & ~(1 << 63)) >> 20 & 0x0000_007F_0000_007F;
+    int twos = hundreds | fours.wrapping_sub(hundreds.wrapping_mul(100)) << 16;
+    int tens = (twos.wrapping_mul(103) & ~(1 << 63)) >> 10 & 0x000F_000F_000F_000F;
+    return tens | twos.wrapping_sub(tens.wrapping_mul(10)) << 8;
+}
+
+// How many of the 17 digits are left without the zeros at the end.
+int count_significant(int upper, int lower) {
+    if (lower != 0) {
+        return 17 - (lower.leading_zeros() >> 3);
+    }
+    if (upper != 0) {
+        return 9 - (upper.leading_zeros() >> 3);
+    }
+    return 1;
+}
+
+/* The first `count` digits of a word from `digit_bytes`, from `out[first]` on.
+ * `0x30` in every byte makes them text at once (and a byte that holds
+ * '0' ^ '.' a point), and the mask says to the C compiler that no shift here
+ * meets a sign bit. */
+void put_bytes(bytes out, int first, int word, int count) {
+    int rest = (word ^ 0x3030_3030_3030_3030) & 0x3F3F_3F3F_3F3F_3F3F;
+    // Never negative, and said so the C compiler drops half of each check.
+    int begin = first & ~(1 << 63);
+    for (int slot in begin .. begin + count) {
+        out[slot] = rest & 255;
+        rest = rest >> 8;
+    }
 }
 
 const int INT_MIN = -0x7FFF_FFFF_FFFF_FFFF - 1;
@@ -123,65 +276,27 @@ pub void append_int(int value, bytes out) {
         out.push('-');
         rest = -value;
     }
-    append_digits(out, rest, digit_count(rest));
+    int count = digit_count(rest);
+    put_digits(out, append_template(out, 0, count), rest, count);
 }
 
 void append_text(bytes out, str text) {
     out.extend_str(text, 0, text.size());
 }
 
-/* The digits of `value`, with a `.` before the last `places` of them when
- * there are any. */
-void append_fraction(bytes out, int value, int places) {
-    int count = digit_count(value);
-    if (places == 0) {
-        append_digits(out, value, count);
-        return;
-    }
-    // A zero before the point when the value has no whole part.
-    if (count <= places) {
-        count = places + 1;
-    }
-    // One pass, backwards: the fraction, the point, then the whole part.
-    int start = out.size();
-    out.extend(ZEROS);
-    out.truncate(start + count + 1);
+/* The non-negative `value` in exactly `count` digits, zeros first, from
+ * `out[first]` on: eight at a time from the end. */
+void put_digits(bytes out, int first, int value, int count) {
     int rest = value;
-    int slot = start + count;
-    for (int place in 0 .. places) {
-        int next = rest / 10;
-        out[slot] = '0' + (rest - next * 10);
+    int left = count;
+    while (left > 8) {
+        int next = rest / 100000000;
+        put_bytes(out, first + left - 8, digit_bytes(rest - next * 100000000), 8);
         rest = next;
-        slot = slot - 1;
+        left = left - 8;
     }
-    out[slot] = '.';
-    while (rest > 0) {
-        slot = slot - 1;
-        int next = rest / 10;
-        out[slot] = '0' + (rest - next * 10);
-        rest = next;
-    }
+    put_bytes(out, first, digit_bytes(rest) >> 8 * (8 - left), left);
 }
-
-/* The non-negative `value` in exactly `count` digits, zeros first. */
-void append_digits(bytes out, int value, int count) {
-    int start = out.size();
-    out.extend(ZEROS);
-    out.truncate(start + count);
-    int rest = value;
-    int slot = start + count - 1;
-    while (rest > 0) {
-        int next = rest / 10;
-        out[slot] = '0' + (rest - next * 10);
-        rest = next;
-        slot = slot - 1;
-    }
-}
-
-const bytes ZEROS = [
-    '0', '0', '0', '0', '0', '0', '0', '0', '0', '0',
-    '0', '0', '0', '0', '0', '0', '0', '0', '0', '0'
-];
 
 /** `x.to_fixed(places)`: `x` with exactly `places` digits after the point,
  * correctly rounded -- the digits of the exact value of the double, rounded
@@ -208,34 +323,32 @@ pub str fixed(float x, int places) {
         sign = "-";
         bits = bits & ~(1 << 63);
     }
-    if (bits > inf_bits()) {
+    if (bits > INF_BITS) {
         return "nan";
     }
-    if (bits == inf_bits()) {
+    if (bits == INF_BITS) {
         return sign + "inf";
     }
     int ieee_exp = bits >> 52;
-    int significand = bits & hidden_bit() - 1;
+    int significand = bits & HIDDEN_BIT - 1;
     int binary_exponent = -1074;
     if (ieee_exp != 0) {
-        significand = significand | hidden_bit();
+        significand = significand | HIDDEN_BIT;
         binary_exponent = ieee_exp - 1075;
     }
-    str digits = "";
     int small = fixed_small(significand, binary_exponent, places);
     if (small >= 0) {
-        digits = small.to_str();
-    } else {
-        List<int> scaled = [significand & mask32(), significand >> 32];
-        mul_pow5(scaled, places);
-        int shift = binary_exponent + places;
-        if (shift >= 0) {
-            scaled = shift_left(scaled, shift);
-        } else {
-            scaled = shift_right_even(scaled, -shift);
-        }
-        digits = big_decimal(scaled);
+        return fixed_text(sign, small, places);
     }
+    List<int> scaled = [significand & mask32(), significand >> 32];
+    mul_pow5(scaled, places);
+    int shift = binary_exponent + places;
+    if (shift >= 0) {
+        scaled = shift_left(scaled, shift);
+    } else {
+        scaled = shift_right_even(scaled, -shift);
+    }
+    str digits = big_decimal(scaled);
     if (places > 0) {
         if (digits.size() <= places) {
             digits = "0".repeat(places + 1 - digits.size()) + digits;
@@ -248,6 +361,31 @@ pub str fixed(float x, int places) {
         return digits;
     }
     return sign + digits;
+}
+
+/* `sign`, and `value` with a point before the last `places` of its digits,
+ * written into one buffer of the final size. */
+str fixed_text(str sign, int value, int places) {
+    int count = digit_count(value);
+    // A zero before the point when the value has no whole part.
+    if (count <= places) {
+        count = places + 1;
+    }
+    int start = sign.size();
+    int point = start + count - places;
+    int end = point;
+    if (places > 0) {
+        end = start + count + 1;
+    }
+    bytes out = ['-'; end];
+    put_digits(out, end - count, value, count);
+    if (places > 0) {
+        for (int slot in start .. point) {
+            out[slot] = out[slot + 1];
+        }
+        out[point] = '.';
+    }
+    return text_of(out);
 }
 
 /* `fixed`'s integer, `significand * 5^places * 2^(binary_exponent + places)`
@@ -266,14 +404,13 @@ int fixed_small(int significand, int binary_exponent, int places) {
     for (int step in 0 .. places) {
         power = power * 5;
     }
-    int largest = 0x7FFF_FFFF_FFFF_FFFF;
-    if (significand > largest / power) {
+    int product = significand.wrapping_mul(power);
+    if (product < 0 || significand.unsigned_mul_high(power) != 0) {
         return -1;
     }
-    int product = significand * power;
     int shift = binary_exponent + places;
     if (shift >= 0) {
-        if (shift >= 63 || product > largest >> shift) {
+        if (shift >= 63 || product > 0x7FFF_FFFF_FFFF_FFFF >> shift) {
             return -1;
         }
         return product << shift;
@@ -385,7 +522,7 @@ pub Option<float> parse(str text) {
     }
     if (text_length - index == 3) {
         if (text.byte_at(index) == 'i' && text.byte_at(index + 1) == 'n' && text.byte_at(index + 2) == 'f') {
-            return Option<float>.Some(float.from_bits(sign | inf_bits()));
+            return Option<float>.Some(float.from_bits(sign | INF_BITS));
         }
         // The quiet NaN C's strtod gives, sign included.
         if (text.byte_at(index) == 'n' && text.byte_at(index + 1) == 'a' && text.byte_at(index + 2) == 'n') {
@@ -394,20 +531,16 @@ pub Option<float> parse(str text) {
     }
     int start = index;
     int dot = -1;
-    int count = 0;
     int frac = 0;
-    while (index < text_length && is_digit(text.byte_at(index))) {
-        index = index + 1;
-        count = count + 1;
-    }
+    index = digits_end(text, start);
+    int count = index - start;
+    int mantissa = read_digits(text, start, index, 0);
     if (index < text_length && text.byte_at(index) == '.') {
         dot = index;
-        index = index + 1;
-        while (index < text_length && is_digit(text.byte_at(index))) {
-            index = index + 1;
-            count = count + 1;
-            frac = frac + 1;
-        }
+        index = digits_end(text, dot + 1);
+        frac = index - dot - 1;
+        count = count + frac;
+        mantissa = read_digits(text, dot + 1, index, mantissa);
     }
     if (count == 0) {
         return Option<float>.None;
@@ -442,6 +575,16 @@ pub Option<float> parse(str text) {
     if (index != text_length) {
         return Option<float>.None;
     }
+    // Up to 19 digits fit 64 unsigned bits, and that is nearly every number.
+    if (count <= 19) {
+        int quick = from_decimal(mantissa, exp - frac);
+        if (quick == INF_BITS) {
+            return Option<float>.None;
+        }
+        if (quick >= 0) {
+            return Option<float>.Some(float.from_bits(sign | quick));
+        }
+    }
     /* The significant digits run from the first nonzero digit to the last.
      * Leading zeros change nothing, and each trailing zero dropped moves the
      * exponent up by one, so `digits * 10^e10` is the exact value with
@@ -466,7 +609,7 @@ pub Option<float> parse(str text) {
         significant_digits = significant_digits - 1;
     }
     int bits = decimal_bits(text, first, last, significant_digits, exp - frac + trailing);
-    if (bits == inf_bits()) {
+    if (bits == INF_BITS) {
         return Option<float>.None;
     }
     return Option<float>.Some(float.from_bits(sign | bits));
@@ -476,53 +619,89 @@ bool is_digit(int octet) {
     return octet >= '0' && octet <= '9';
 }
 
-/* The bits of +infinity. Every positive float's bits are below it, and every
- * NaN's are above. */
-int inf_bits() {
-    return 0x7FF0_0000_0000_0000;
+/* Where the run of digits starting at `from` ends. Eight bytes at a time: a
+ * digit's high half is 3, and its low half does not reach 16 with 6 added, so
+ * the lowest bit of `other` is in the first byte that is no digit. */
+int digits_end(str text, int from) {
+    int index = from;
+    while (index + 8 <= text.size()) {
+        int word = text.word_at(index);
+        int highs = word & ~0x0F0F_0F0F_0F0F_0F0F ^ 0x3030_3030_3030_3030;
+        int other = highs | (word & 0x0F0F_0F0F_0F0F_0F0F) + 0x0606_0606_0606_0606 & 0x1010_1010_1010_1010;
+        if (other != 0) {
+            return index + (other.trailing_zeros() >> 3);
+        }
+        index = index + 8;
+    }
+    while (index < text.size() && text.byte_at(index) >= '0' && text.byte_at(index) <= '9') {
+        index = index + 1;
+    }
+    return index;
 }
 
-// 2^52: the implicit leading bit of a normal float's significand.
-int hidden_bit() {
-    return 0x0010_0000_0000_0000;
+/* `mantissa` with the digits `from .. end` of the text written after it,
+ * modulo 2^64. */
+int read_digits(str text, int from, int end, int mantissa) {
+    int value = mantissa;
+    int index = from;
+    while (index + 8 <= end) {
+        value = value.wrapping_mul(100000000).wrapping_add(eight_digits(text.word_at(index)));
+        index = index + 8;
+    }
+    while (index < end) {
+        value = value.wrapping_mul(10).wrapping_add(text.byte_at(index) - 48);
+        index = index + 1;
+    }
+    return value;
 }
+
+/* The number eight digit bytes spell, the first byte the most significant
+ * (Lemire's SWAR): neighbours are joined into pairs, then the pairs into the
+ * whole with two multiplications. */
+int eight_digits(int word) {
+    int digits = word.wrapping_sub(0x3030_3030_3030_3030);
+    int pairs = digits.wrapping_mul(10).wrapping_add(digits >> 8);
+    int odd = (pairs & 0x0000_00FF_0000_00FF).wrapping_mul(100 + (1000000 << 32));
+    int even = (pairs >> 16 & 0x0000_00FF_0000_00FF).wrapping_mul(1 + (10000 << 32));
+    return odd.wrapping_add(even) >> 32 & 0xFFFF_FFFF;
+}
+
+/* The bits of +infinity. Every positive float's bits are below it, and every
+ * NaN's are above. */
+const int INF_BITS = 0x7FF0_0000_0000_0000;
+// 2^52: the implicit leading bit of a normal float's significand.
+const int HIDDEN_BIT = 0x0010_0000_0000_0000;
 
 int mask32() {
     return 0xFFFF_FFFF;
 }
 
+/* The decimal digits of a non-negative int, 1 for 0. The bit length gives
+ * floor(log10) or one more than it (1233 / 4096 is just above log10(2)), and
+ * one comparison tells which. */
 int digit_count(int value) {
-    int digits = 1;
-    int rest = value / 10;
-    while (rest > 0) {
-        digits = digits + 1;
-        rest = rest / 10;
+    int guess = (64 - (value | 1).leading_zeros()) * 1233 >> 12;
+    if ((value | 1) >= POW10_INT[guess]) {
+        return guess + 1;
     }
-    return digits;
+    return guess;
 }
 
-int pow10_int(int exponent) {
-    int power = 1;
-    for (int step in 0 .. exponent) {
-        power = power * 10;
-    }
-    return power;
-}
+// 10^0 to 10^18, every power of ten an int holds.
+const Array<int> POW10_INT = [
+    1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000,
+    1000000000, 10000000000, 100000000000, 1000000000000, 10000000000000,
+    100000000000000, 1000000000000000, 10000000000000000, 100000000000000000,
+    1000000000000000000
+];
 
 // ---------------------------------------------------------------------------
-/* 64-bit unsigned arithmetic on `int`.
- * `x >> n` with zeros shifted in rather than copies of the sign bit, for n in
- * 1..63. */
-int lsr(int x, int shift) {
-    return x >> shift & ~(-1 << 64 - shift);
-}
-
-/* `a < b` with both read as unsigned. Flipping the sign bit maps the
- * unsigned order onto the signed one. */
-bool is_unsigned_less(int left, int right) {
-    return left ^ 1 << 63 < right ^ 1 << 63;
-}
-
+/* 64-bit unsigned arithmetic on `int`. `a < b` with both read as unsigned is
+ * `a ^ 1 << 63 < b ^ 1 << 63`: flipping the sign bit maps the unsigned order
+ * onto the signed one.
+ *
+ * It is written out where it is used. A function that calls no other function
+ * of the program has no stack check (src/middle/probe.rs). */
 /* The top 64 bits of the 192-bit product g * cp, where g = ghi * 2^64 + glo,
  * rounded to odd: the lowest bit is set if anything below it was not zero.
  * That one sticky bit is what lets Schubfach compare the scaled value with
@@ -533,10 +712,10 @@ int round_to_odd(int ghi, int glo, int multiplier) {
     int y_hi = ghi.unsigned_mul_high(multiplier);
     int sum_low = y_lo.wrapping_add(x_hi);
     int sum_high = y_hi;
-    if (is_unsigned_less(sum_low, x_hi)) {
+    if (sum_low ^ 1 << 63 < x_hi ^ 1 << 63) {
         sum_high = sum_high + 1;
     }
-    if (is_unsigned_less(1, sum_low)) {
+    if (sum_low & ~1 != 0) {
         return sum_high | 1;
     }
     return sum_high;
@@ -559,34 +738,44 @@ int floor_log10_three_quarters_pow2(int exponent) {
 
 // ---------------------------------------------------------------------------
 /* Formatting: Schubfach.
- * The Decimal for the positive finite float with these bits, in the digits
- * `format` prints. */
-Decimal shortest(int bits) {
-    int ieee_exp = bits >> 52;
-    int frac = bits & hidden_bit() - 1;
-    int significand = frac;
-    int binary_exponent = -1074;
-    if (ieee_exp != 0) {
-        significand = frac | hidden_bit();
-        binary_exponent = ieee_exp - 1075;
-        /* A whole number below 2^53 is its own shortest form: the floats
-         * either side are at least 1/2 away, so nothing shorter reads back. */
-        if (binary_exponent <= 0 && binary_exponent > -53 && significand & (1 << -binary_exponent) - 1 == 0) {
-            return strip(significand >> -binary_exponent, 0);
-        }
+ *
+ * What `schubfach` answers, for a normal float whose significand is not a
+ * power of two, in one product instead of three. `value` and `part` are the
+ * whole and the fractional part (times 2^64) of c * 2^q / 10^k, which is in
+ * the middle of its rounding interval; half the interval is at least 1/2 and
+ * below 5. So there is a multiple of ten inside when one is nearer than that
+ * half, and only one; otherwise the nearest whole number is inside.
+ *
+ * `offset` and `half` are the distance to the multiple of ten below and that
+ * half, in units of 2^-59, where up to 16 fits an int. Each is less than two
+ * units off, from the bits cut away. A comparison closer than that answers -1
+ * and is left to `schubfach`, which is exact; it is an end of the interval or
+ * a tie, and rare. The shift, 1 to 4, is the one `schubfach` computes. */
+int shortest_normal(int significand, int scale, int shift) {
+    int ghi = POW10_HI[342 - scale];
+    int factor = significand << shift;
+    int carry = factor.unsigned_mul_high(POW10_LO[342 - scale]);
+    int part = factor.wrapping_mul(ghi).wrapping_add(carry);
+    int value = factor.unsigned_mul_high(ghi);
+    if (part ^ 1 << 63 < carry ^ 1 << 63) {
+        value = value + 1;
     }
-    /* At a power of two the float below is half as far away as the float
-     * above, so the rounding interval is lopsided. */
-    bool is_lopsided = frac == 0 && ieee_exp > 1;
-    int scale = floor_log10_pow2(binary_exponent);
-    if (is_lopsided) {
-        scale = floor_log10_three_quarters_pow2(binary_exponent);
+    int tens = value / 10 * 10;
+    int offset = value - tens << 59 | part >> 5 & (1 << 59) - 1;
+    int half = ghi >> 6 - shift & (1 << 58 + shift) - 1;
+    int above = 0x5000_0000_0000_0000 - offset;
+    int middle = part ^ 1 << 63;
+    int below_gap = offset - half;
+    int above_gap = above - half;
+    if (below_gap >= -4 && below_gap <= 4 || above_gap >= -4 && above_gap <= 4 || middle >= -4 && middle <= 4) {
+        return -1;
     }
-    Decimal decimal = strip(schubfach(significand, binary_exponent, is_lopsided, scale), scale);
-    if (is_lopsided) {
-        return printf_digits(binary_exponent, decimal);
-    }
-    return decimal;
+    /* Which of the three it is looks random to the processor, so it is chosen
+     * without a branch: each mask is all ones when its gap is negative. */
+    int nearest = value + 1 - (middle >> 63 & 1);
+    int down = -(below_gap >> 63 & 1);
+    int upward = -(above_gap >> 63 & 1);
+    return nearest + (tens - nearest & down) + (tens + 10 - nearest & upward);
 }
 
 /* The shortest decimal in the rounding interval of c * 2^q, and of those the
@@ -647,16 +836,6 @@ int schubfach(int significand, int binary_exponent, bool is_lopsided, int scale)
     return candidate;
 }
 
-Decimal strip(int digits, int exp) {
-    int trimmed_digits = digits;
-    int trimmed_exponent = exp;
-    while (trimmed_digits % 10 == 0) {
-        trimmed_digits = trimmed_digits / 10;
-        trimmed_exponent = trimmed_exponent + 1;
-    }
-    return Decimal(trimmed_digits, trimmed_exponent);
-}
-
 /* The digits C's `%.{p}g` gives at the smallest precision that reads back,
  * for a power of two -- the one place that is not the shortest form.
  *
@@ -671,32 +850,25 @@ Decimal strip(int digits, int exp) {
  *
  * So the float is scaled to 18 digits, carrying the same sticky bit as
  * Schubfach, and rounded to p digits for each p from the shortest length up
- * until the rounded value is inside the interval. */
-Decimal printf_digits(int binary_exponent, Decimal decimal) {
-    int digit_length = digit_count(decimal.digits);
-    int scale = decimal.exp + digit_length - 1 - 17;
+ * until the rounded value is inside the interval. `shortest` and the answer
+ * have 17 digits, zeros at the end included, and `point` is the power of ten
+ * of the first: no power of two is so close below a power of ten that its
+ * shortest form rounds up to it, which was checked for all of them. */
+int printf_digits(int binary_exponent, int shortest, int point) {
+    int scale = point - 17;
     // 4 * 2^52: the significand of a power of two, times 4 as in Schubfach.
     int center = 0x0040_0000_0000_0000;
     int shift = binary_exponent + floor_log2_pow10(-scale) + 1;
     int ghi = pow10_hi(-scale);
     int glo = pow10_lo(-scale).wrapping_add(1);
     int center_scaled = round_to_odd(ghi, glo, center << shift);
-    /* The shortest form can round up to a power of ten -- 1e23 for a float
-     * just below it -- which puts the float one digit short of 18. One step
-     * further down fixes it. */
-    if (center_scaled < 400000000000000000) {
-        scale = scale - 1;
-        shift = binary_exponent + floor_log2_pow10(-scale) + 1;
-        ghi = pow10_hi(-scale);
-        glo = pow10_lo(-scale).wrapping_add(1);
-        center_scaled = round_to_odd(ghi, glo, center << shift);
-    }
     int lower_scaled = round_to_odd(ghi, glo, center - 1 << shift);
     int upper_scaled = round_to_odd(ghi, glo, center + 2 << shift);
-    int precision = digit_length;
+    int rest = shortest % 10000000000000000;
+    int precision = count_significant(digit_bytes(rest / 100000000), digit_bytes(rest % 100000000));
     while (precision <= 17) {
         int dropped = 18 - precision;
-        int unit = 4 * pow10_int(dropped);
+        int unit = 4 * POW10_INT[dropped];
         int rounded = center_scaled / unit;
         int rem = center_scaled - rounded * unit;
         /* `rem` equal to half is a true tie only when vb is even, i.e.
@@ -709,12 +881,12 @@ Decimal printf_digits(int binary_exponent, Decimal decimal) {
          * it, and a multiple of 4 is compared exactly against an odd vl or
          * vr for the same reason as above. */
         if (lower_scaled <= rounded * unit && rounded * unit <= upper_scaled) {
-            return strip(rounded, scale + dropped);
+            return rounded * POW10_INT[17 - precision];
         }
         precision = precision + 1;
     }
     // Not reached: 17 digits always read back.
-    return decimal;
+    return shortest;
 }
 
 // ---------------------------------------------------------------------------
@@ -722,14 +894,6 @@ Decimal printf_digits(int binary_exponent, Decimal decimal) {
  * The bits of the positive float nearest `digits * 10^e10`, where `digits`
  * is the `significant_digits` significant digits of `text` from `first` to `last` (skipping a
  * `.`), with no zero at either end. */
-/** The bits of the positive float nearest `mantissa * 10^exponent`, for an
- * unsigned `mantissa` of at most 19 digits -- or a negative number when only
- * the text can settle it (`eisel_lemire`). `json.parse` scans a number once
- * and hands the parts here. */
-pub int from_decimal(int mantissa, int exponent) {
-    return eisel_lemire(mantissa, exponent);
-}
-
 int decimal_bits(str text, int first, int last, int significant_digits, int e10) {
     // The first 19 digits always fit in 64 unsigned bits.
     int decimal_mantissa = 0;
@@ -744,7 +908,7 @@ int decimal_bits(str text, int first, int last, int significant_digits, int e10)
         index = index + 1;
     }
     if (significant_digits <= 19) {
-        int got = eisel_lemire(decimal_mantissa, e10);
+        int got = from_decimal(decimal_mantissa, e10);
         if (got >= 0) {
             return got;
         }
@@ -753,8 +917,8 @@ int decimal_bits(str text, int first, int last, int significant_digits, int e10)
     /* Truncated to 19 digits, the value lies between w and w + 1 at this
      * scale. When both round to the same float, so does everything between. */
     int truncated_exponent = e10 + significant_digits - 19;
-    int below = eisel_lemire(decimal_mantissa, truncated_exponent);
-    int above = eisel_lemire(decimal_mantissa.wrapping_add(1), truncated_exponent);
+    int below = from_decimal(decimal_mantissa, truncated_exponent);
+    int above = from_decimal(decimal_mantissa.wrapping_add(1), truncated_exponent);
     if (below >= 0 && below == above) {
         return below;
     }
@@ -764,26 +928,30 @@ int decimal_bits(str text, int first, int last, int significant_digits, int e10)
     return exact_bits(text, first, last, significant_digits, e10, below);
 }
 
-/* The float nearest w * 10^q for an unsigned w, from a 128-bit product with a
- * table entry for 10^q. Either the bits, or -(bits) - 1 when the truncated
+/** The bits of the positive float nearest w * 10^q, for an unsigned w of at
+ * most 19 digits, from a 128-bit product with a table entry for 10^q.
+ * `json.parse` scans a number once and hands the parts here.
+ *
+ * Either the bits, or -(bits) - 1 when the truncated
  * product cannot say which of two floats is nearer and `bits` is only a
  * guess; Mushtak and Lemire proved that never happens for a whole w below
  * 2^64, and it is checked anyway because checking costs nothing.
  *
- * This is fast_float's `compute_float`, line for line. */
-int eisel_lemire(int decimal_mantissa, int decimal_exponent) {
+ * This is fast_float's `compute_float`, line for line. It calls no function,
+ * which saves the stack check; the unsigned operations are spelt out. */
+pub int from_decimal(int decimal_mantissa, int decimal_exponent) {
     if (decimal_mantissa == 0 || decimal_exponent < -342) {
         return 0;
     }
     if (decimal_exponent > 308) {
-        return inf_bits();
+        return INF_BITS;
     }
     int leading_zero_count = decimal_mantissa.leading_zeros();
     int normalized = decimal_mantissa << leading_zero_count;
     /* fast_float's table rounds 10^q up for -27 <= q < 0, where the
      * reciprocal is exact to 128 bits, and down everywhere else. */
-    int thi = pow10_hi(decimal_exponent);
-    int tlo = pow10_lo(decimal_exponent);
+    int thi = POW10_HI[decimal_exponent + 342];
+    int tlo = POW10_LO[decimal_exponent + 342];
     if (decimal_exponent < 0 && decimal_exponent >= -27) {
         tlo = tlo.wrapping_add(1);
     }
@@ -796,13 +964,13 @@ int eisel_lemire(int decimal_mantissa, int decimal_exponent) {
     if ((product_high & 511) == 511) {
         int lo2 = normalized.unsigned_mul_high(tlo);
         product_low = product_low.wrapping_add(lo2);
-        if (is_unsigned_less(product_low, lo2)) {
+        if (product_low ^ 1 << 63 < lo2 ^ 1 << 63) {
             product_high = product_high.wrapping_add(1);
         }
         is_unsure = product_low == -1;
     }
-    int upper = lsr(product_high, 63);
-    int mant = lsr(product_high, upper + 9);
+    int upper = product_high >> 63 & 1;
+    int mant = product_high >> upper + 9 & (1 << 55 - upper) - 1;
     int power2 = (217706 * decimal_exponent >> 16) + 63 + upper - leading_zero_count + 1023;
     int bits = 0;
     if (power2 <= 0) {
@@ -814,29 +982,29 @@ int eisel_lemire(int decimal_mantissa, int decimal_exponent) {
         mant = mant + (mant & 1);
         mant = mant >> 1;
         // Rounding up can carry into the smallest normal exponent.
-        if (mant < hidden_bit()) {
+        if (mant < HIDDEN_BIT) {
             bits = mant;
         } else {
-            bits = hidden_bit() | mant & hidden_bit() - 1;
+            bits = HIDDEN_BIT | mant & HIDDEN_BIT - 1;
         }
     } else {
         /* An exact tie can only come from a small power of ten, and then the
          * low product is zero and the dropped bits are exactly one half:
          * round it to even instead of up. */
-        if (is_unsigned_less(product_low, 2) && decimal_exponent >= -4 && decimal_exponent <= 23 && (mant & 3) == 1) {
+        if (product_low & ~1 == 0 && decimal_exponent >= -4 && decimal_exponent <= 23 && (mant & 3) == 1) {
             if (mant << upper + 9 == product_high) {
                 mant = mant & ~1;
             }
         }
         mant = mant + (mant & 1);
         mant = mant >> 1;
-        if (mant >= 2 * hidden_bit()) {
-            mant = hidden_bit();
+        if (mant >= 2 * HIDDEN_BIT) {
+            mant = HIDDEN_BIT;
             power2 = power2 + 1;
         }
-        mant = mant & hidden_bit() - 1;
+        mant = mant & HIDDEN_BIT - 1;
         if (power2 >= 2047) {
-            return inf_bits();
+            return INF_BITS;
         }
         bits = power2 << 52 | mant;
     }
@@ -875,7 +1043,7 @@ int exact_bits(str text, int first, int last, int significant_digits, int e10, i
         index = index + 1;
     }
     if (held > 0) {
-        mul_add(big, pow10_int(held), chunk);
+        mul_add(big, POW10_INT[held], chunk);
     }
     int scale = e10;
     if (significant_digits > 800) {
@@ -886,7 +1054,7 @@ int exact_bits(str text, int first, int last, int significant_digits, int e10, i
     bool is_moved = true;
     while (is_moved) {
         is_moved = false;
-        if (candidate_bits < inf_bits()) {
+        if (candidate_bits < INF_BITS) {
             int up_comparison = compare_half(big, scale, candidate_bits);
             if (up_comparison > 0 || up_comparison == 0 && (candidate_bits & 1) == 1) {
                 candidate_bits = candidate_bits + 1;
@@ -912,10 +1080,10 @@ int exact_bits(str text, int first, int last, int significant_digits, int e10, i
  * whichever side makes it a multiplication, then line up the powers of 2. */
 int compare_half(List<int> big, int e10, int bits) {
     int ieee_exp = bits >> 52;
-    int significand = bits & hidden_bit() - 1;
+    int significand = bits & HIDDEN_BIT - 1;
     int binary_exponent = -1074;
     if (ieee_exp != 0) {
-        significand = significand | hidden_bit();
+        significand = significand | HIDDEN_BIT;
         binary_exponent = ieee_exp - 1075;
     }
     int odd_significand = 2 * significand + 1;

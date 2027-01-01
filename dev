@@ -39,6 +39,8 @@ usage: ./dev <verb> [args...]
   json-bench ARGS      JSON benchmark: bench/json/run.py --scratch $M31_JSON_SCRATCH
                        [--check|--verify] [--variant simd|scalar] [--m31-env K=V]
                        then: python3 -I bench/json/table.py [--bars] RESULTS
+  json-ab A B [ARGS]   encoding.json of two m31 trees, runs interleaved:
+                       bench/json/ab.py [--files F,G] [--reps N]
   json-profile FILE... where encoding.json spends its time: sampled shares per
                        category (bench/json/profile/profile.py); FILE is a path,
                        a name in $M31_JSON_SCRATCH/corpus, or `all`
@@ -120,6 +122,7 @@ case $verb in
         : "${M31_JSON_SCRATCH:?json-bench needs M31_JSON_SCRATCH (corpus/, refs/, base/)}"
         heavy_run 2G python3 -I bench/json/run.py --scratch "$M31_JSON_SCRATCH" "$@"
         ;;
+    json-ab) heavy_run 2G python3 -I bench/json/ab.py "$@" ;;
     json-profile)
         heavy_run 2G python3 -I bench/json/profile/profile.py "$@"
         ;;
