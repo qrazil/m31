@@ -321,10 +321,9 @@ static MemPage *mem_page(MemHeap *h, unsigned c) {
 /* Cut more blocks from `p`, which has no free one. False when all are. */
 static bool mem_cut(MemPage *p) {
     size_t size = mem_class_size(p->cls);
-    size_t left = (mem_page_size(p->cls) - p->cut) / size;
-    size_t n = size >= MEM_CUT ? 1 : MEM_CUT / size;
-    if (n > left) n = left;
-    if (n == 0) return false;
+    size_t rest = mem_page_size(p->cls) - p->cut;
+    if (rest < size) return false; /* before the divisions, which would show */
+    size_t n = size >= MEM_CUT ? 1 : (rest < MEM_CUT ? rest : MEM_CUT) / size;
     char *at = (char *)p + p->cut;
     char *last = at + (n - 1) * size;
     p->cut += (uint32_t)(n * size);
