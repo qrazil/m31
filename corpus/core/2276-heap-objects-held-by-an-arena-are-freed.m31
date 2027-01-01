@@ -1,0 +1,53 @@
+// An object on the heap that an arena holds is marked, next to the note of
+// which allocator it is from. Small ones and large ones (over 256 bytes)
+// still go back to their own when the arena is gone, or later.
+type Leaf {
+    int v;
+}
+
+type Box {
+    Leaf small;
+    Array<Leaf> large;
+    OrderedMap<int, Leaf> table;
+}
+
+type Node {
+    Box box;
+}
+
+Box make_box(int n) {
+    OrderedMap<int, Leaf> table = {n: Leaf(n)};
+    return Box(Leaf(n), [Leaf(n); 60], table);
+}
+
+int total = 0;
+List<Box> kept = [];
+for (int round in 0..200) {
+    Arena a = Arena();
+    List<Node> nodes = a.make([]);
+    for (int i in 0..20) {
+        Box box = make_box(i);
+        nodes.push(a.make(Node(box)));
+        // Stores into what is marked: a buffer that grows, and a field.
+        for (int k in 0..12) {
+            box.table.set(100 + k, Leaf(k));
+        }
+        box.small = Leaf(i + 1);
+        box.large[3] = box.small;
+        if (i == 7) {
+            kept.push(box);
+        }
+    }
+    total = total + nodes[19].box.small.v + nodes[19].box.table.size();
+}
+print(total);
+// The arenas are gone; these were marked and live on.
+int left = 0;
+for (int i in 0..kept.size()) {
+    Box box = kept[i];
+    box.table.set(1, Leaf(1000));
+    left = left + box.large[3].v + box.table.size();
+}
+print(left);
+kept.clear();
+print(kept.size());

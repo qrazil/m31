@@ -370,6 +370,7 @@ fn a_one_file_git_dependency_reaches_its_own_dependencies() {
 
 #[test]
 fn a_git_conflict_with_a_path_dependency_is_refused() {
+    let _guard = crate::resolve::deps::git_serial();
     let d = scratch();
     let util = remote(
         &d,

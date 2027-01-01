@@ -1,0 +1,1 @@
+trap: an object in an arena cannot hold a channel that can carry the object itself

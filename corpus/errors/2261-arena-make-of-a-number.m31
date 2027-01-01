@@ -1,0 +1,2 @@
+Arena a = Arena();
+int n = a.make(1 + 2);

@@ -1,0 +1,4 @@
+corpus/errors/2260-arena-make-of-a-variable.m31:8:17: `make` builds what is written in its brackets, and this exists already; `make(clone(x))` builds a copy of `x` in the arena
+  |
+8 | Node m = a.make(n);
+  |                 ^

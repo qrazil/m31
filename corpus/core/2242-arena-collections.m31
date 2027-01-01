@@ -1,0 +1,105 @@
+// Lists, arrays, maps and bytes in an arena: their buffers are there too,
+// and what they hold is counted as in any other object of the arena.
+type Res {
+    int id;
+}
+
+void Res.drop() {
+    print("drop " + id.to_str());
+}
+
+interface Named {
+    str name();
+}
+
+type Dog {
+    int n;
+}
+
+str Dog.name() {
+    return "dog " + n.to_str();
+}
+
+type Item {
+    int n;
+    List<Item> parts;
+    Map<str, Item> by_name;
+}
+
+void lists(Arena a) {
+    List<Res> rs = a.make([Res(1), Res(2), Res(3)]);
+    Res held = rs.remove_at(0);
+    print("removed " + held.id.to_str());
+    rs[0] = Res(4);
+    rs.push(Res(5));
+    rs.insert(1, held);
+    print(rs.pop().id);
+    rs.reverse();
+    print(rs.size());
+    rs.clear();
+    print("cleared");
+    rs.push(Res(6));
+}
+
+void maps(Arena a) {
+    Res held = Res(13);
+    Map<str, Res> m = a.make({"a": Res(10), "b": Res(11)});
+    m.set("a", Res(12));
+    m.remove("b");
+    for (int i in 0..40) {
+        m.set("k" + i.to_str(), held);
+    }
+    print(m.size());
+    print(m.size());
+    List<str> keys = m.keys();
+    print(keys.size());
+}
+
+void arrays(Arena a) {
+    Array<Res> xs = a.make([Res(20); 3]);
+    xs[1] = Res(21);
+    Array<int> ns = a.make([7; 100]);
+    ns[99] = 8;
+    print(xs[0].id + xs[2].id + ns[98] + ns[99]);
+    bytes b = a.make([1, 2, 3]);
+    for (int i in 0..3000) {
+        b.push(i & 255);
+    }
+    print(b.size() + b[3002]);
+    List<Named> dogs = a.make([]);
+    for (int i in 0..20) {
+        dogs.push(Dog(i));
+        dogs.push(a.make(Dog(i + 100)));
+    }
+    print(dogs[38].name() + " " + dogs[39].name());
+}
+
+Item graph() {
+    Arena a = Arena();
+    Item top = a.make(Item(0, [], {}));
+    for (int i in 1..50) {
+        Item it = a.make(Item(i, [top], {"top": top}));
+        top.parts.push(it);
+        top.by_name.set(i.to_str(), it);
+    }
+    Item last = top.parts.pop();
+    last.parts.push(last);
+    top.parts.remove_at(3);
+    return last;
+}
+
+Arena a = Arena();
+lists(a);
+maps(a);
+arrays(a);
+a = Arena();
+print("arena gone");
+Item last = graph();
+print(last.parts[1].n);
+match (last.by_name.get("top")) {
+    case Some(Item top): {
+        print(top.parts.size());
+        print(top.by_name.size());
+    }
+    case None: { }
+}

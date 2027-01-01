@@ -46,7 +46,7 @@ has to know.
 
 | memory | how the free knows |
 |---|---|
-| a counted object, a channel | the low 8 bits of `spare` in its header: 1 small, 2 middle, 3 large, 0 glibc's (`obj_new`, `obj_free` in `rt.c`); the other bits are not the allocator's |
+| a counted object, a channel | the low 8 bits of `spare` in its header (`RC_SPARE_SOURCE`): 1 small, 2 middle, 3 large, 0 glibc's (`obj_new`, `obj_free` in `rt.c`); the other bits are not the allocator's |
 | the buffer of a List, Map, bytes or Chan | its capacity gives the size (`rt_buf_free`, `rt_buf_resize`) |
 | everything else | always glibc's `malloc` and `free` |
 

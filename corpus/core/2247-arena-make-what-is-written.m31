@@ -1,0 +1,74 @@
+// `make` covers every object written in its brackets, at every depth; a
+// variable stays what it is, and a function's result is where the function
+// put it. Told apart here by what happens to a loop: `Node.next` may only
+// point into the same arena, so a heap part would trap.
+interface Shape {
+    int area();
+}
+
+type Square {
+    int side;
+}
+
+int Square.area() {
+    return side * side;
+}
+
+interface Pick {
+    int of(int n);
+}
+
+int twice(int n) {
+    return n * 2;
+}
+
+type Node {
+    int v;
+    Option<Node> next;
+    List<Node> more = [];
+}
+
+type Scene {
+    Shape shape;
+    Pick pick;
+    Pick named;
+    Node n;
+}
+
+Node made(Arena a, int v) {
+    return a.make(Node(v, Option<Node>.None));
+}
+
+Option<Node> second(Arena a, Node n, Option<Node> other = Option<Node>.None) {
+    return other;
+}
+
+Arena a = Arena();
+Node n = a.make(Node(1, Option<Node>.Some(Node(2, Option<Node>.Some(made(a, 3))))));
+n.more.push(n);
+match (n.next) {
+    case Some(Node x): {
+        x.more.push(n);
+        x.more.push(x);
+        print(x.more.size());
+    }
+    case None: { }
+}
+int k = 10;
+Shape sh = a.make(Square(4));
+Scene s = a.make(Scene(Square(3), (int x) => x + k, twice, a.make(Node(9, Option<Node>.None))));
+print(s.shape.area() + sh.area() + s.pick.of(1) + s.named.of(4) + s.n.v);
+Arena b = Arena();
+Node inb = b.make(Node(a.make(Node(41, Option<Node>.None)).v + 1, second(b, n)));
+print(inb.v);
+List<Node> nodes = a.make([n, a.make(Node(3, Option<Node>.Some(n)))]);
+List<Node> heap = [n, inb, nodes[1]];
+print(heap.size());
+Option<List<int>> o = a.make(Option<List<int>>.Some([1, 2]));
+match (o) {
+    case Some(List<int> xs): {
+        xs.push(3);
+        print(xs.size());
+    }
+    case None: { }
+}

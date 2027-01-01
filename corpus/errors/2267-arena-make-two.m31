@@ -1,0 +1,6 @@
+type P {
+    int x;
+}
+
+Arena a = Arena();
+P p = a.make(P(1), P(2));

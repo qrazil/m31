@@ -1,0 +1,17 @@
+// An arena crosses to another task only whole.
+type Node {
+    int v;
+}
+
+void work(Node n) {
+    print(n.v);
+}
+
+Node build(Arena a) {
+    return a.make(Node(1));
+}
+
+Arena a = Arena();
+Node keep = a.make(Node(2));
+spawn work(build(a));
+print(keep.v);

@@ -1,0 +1,4 @@
+corpus/errors/2268-arena-make-of-a-call.m31:10:14: `make` builds what is written in its brackets, and this exists already; `make(clone(x))` builds a copy of `x` in the arena
+   |
+10 | P p = a.make(build());
+   |              ^

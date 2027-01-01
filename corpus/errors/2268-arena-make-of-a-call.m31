@@ -1,0 +1,10 @@
+type P {
+    int x;
+}
+
+P build() {
+    return P(1);
+}
+
+Arena a = Arena();
+P p = a.make(build());

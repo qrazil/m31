@@ -1,0 +1,50 @@
+// What an object in an arena refers to outside is released when the arena
+// ends, or at once when the field is given something else: a value with a
+// destructor on the heap, and an object in a second arena.
+type Res {
+    str name;
+}
+
+void Res.drop() {
+    print("drop " + name);
+}
+
+type Leaf {
+    int n;
+    Res r;
+}
+
+type Node {
+    str name;
+    Res r;
+    Leaf leaf;
+}
+
+Node build() {
+    Arena a = Arena();
+    Arena b = Arena();
+    Res in_b = Res("in b");
+    Leaf leaf = b.make(Leaf(7, in_b));
+    Res first = Res("first");
+    Node n = a.make(Node("n", first, leaf));
+    first = n.r;
+    first = Res("other");
+    n.r = Res("second");
+    print("field replaced");
+    Leaf other = b.make(Leaf(8, leaf.r));
+    n.leaf = other;
+    return n;
+}
+
+void run() {
+    Node n = build();
+    print(n.name + " " + n.r.name + " " + n.leaf.r.name + " " + n.leaf.n.to_str());
+    n.leaf = Leaf(9, Res("on the heap"));
+    print("b is gone");
+    n.leaf = n.leaf;
+    n.r = n.r;
+    print(n.leaf.r.name);
+}
+
+run();
+print("end");

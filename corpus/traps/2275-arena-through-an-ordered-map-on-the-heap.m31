@@ -1,0 +1,14 @@
+// A node holds an OrderedMap on the heap, which is fine until the map is to
+// hold something of the node's own arena.
+type Leaf {
+    int v;
+}
+
+type Node {
+    OrderedMap<int, Leaf> leaves;
+}
+
+Arena a = Arena();
+OrderedMap<int, Leaf> leaves = {1: Leaf(1)};
+Node n = a.make(Node(leaves));
+leaves.set(2, a.make(Leaf(2)));

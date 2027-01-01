@@ -8,10 +8,10 @@ import date;
 int ordered(OrderedMap<str, int> map) {
     List<int> values = map.values();
     int sum = 0;
-    int at = 0;
+    int place = 0;
     for (str key in map.keys()) {
-        sum = sum + key.size() + values[at];
-        at = at + 1;
+        sum = sum + key.size() + values[place];
+        place = place + 1;
     }
     return sum;
 }

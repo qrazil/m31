@@ -1,0 +1,20 @@
+// The types do not show this one: no type here leads back to itself, but
+// each arena would keep the other, and neither would ever end.
+type Leaf {
+    int v;
+}
+
+type Node {
+    Leaf leaf;
+}
+
+Arena a = Arena();
+Arena b = Arena();
+Arena c = Arena();
+Leaf in_a = a.make(Leaf(1));
+Leaf in_b = b.make(Leaf(2));
+Leaf in_c = c.make(Leaf(3));
+Node first = a.make(Node(in_b));
+Node second = b.make(Node(in_c));
+print(first.leaf.v + second.leaf.v);
+Node third = c.make(Node(in_a));

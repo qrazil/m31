@@ -385,6 +385,9 @@ pub(crate) struct Ledger<'a> {
     /// (or 0, from a program that predates sampling) counts every object.
     pub sample_bytes: u32,
     pub program: String,
+    /// Arenas alive now, their bytes, and how many of those are in outgrown
+    /// buffers and in reach from outside.
+    pub arenas: [u64; 4],
 }
 
 impl<'a> Ledger<'a> {
@@ -423,6 +426,7 @@ impl<'a> Ledger<'a> {
             edges_dropped: u32_at(b, h + 144),
             sample_bytes: u32_at(b, h + 148),
             program: cstr_at(b, h + 152, 128),
+            arenas: [1048, 1056, 1064, 1072].map(|at| u64_at(b, h + at)),
         };
         if l.count_size != 320 || l.off_shards + l.n_shards as usize * l.stride > b.len() {
             return Err("the ledger's layout does not match its size".into());
@@ -637,7 +641,7 @@ pub(crate) fn memory_report(l: &Ledger, all: bool) -> String {
 }
 
 /// The whole report, as text.
-fn report(l: &Ledger, path: &Path, all: bool) -> String {
+pub(crate) fn report(l: &Ledger, path: &Path, all: bool) -> String {
     let mut o = String::new();
     let now = now_unix();
     let state = if !l.running {
@@ -786,6 +790,18 @@ fn report(l: &Ledger, path: &Path, all: bool) -> String {
             } else {
                 String::new()
             }
+        ));
+    }
+    let [arenas, bytes, outgrown, reachable] = l.arenas;
+    if arenas > 0 {
+        let kb = |n: u64| n.div_ceil(1024);
+        o.push_str(&format!(
+            "{arenas} arena{}: {} KB, of which {} KB in reach from outside when last looked at \
+             and {} KB in outgrown buffers\n",
+            if arenas == 1 { "" } else { "s" },
+            kb(bytes),
+            kb(reachable),
+            kb(outgrown),
         ));
     }
     if l.lost_slots > 0 {

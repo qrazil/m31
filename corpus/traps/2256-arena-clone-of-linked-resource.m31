@@ -1,0 +1,18 @@
+// clone(n) would have to copy the value with a destructor that leads back.
+type Res {
+    List<Node> users;
+}
+
+void Res.drop() {
+    print(users.size());
+}
+
+type Node {
+    Res r;
+}
+
+Arena a = Arena();
+Node n = a.make(Node(Res([])));
+n.r.users.push(n);
+Node c = clone(n);
+print(c.r.users.size());

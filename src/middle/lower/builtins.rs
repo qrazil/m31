@@ -1296,7 +1296,11 @@ impl Lowerer {
             tid,
             tag,
             args: payload.into_iter().collect(),
+            arena: None,
         });
+        if let (Some(v), true) = (payload, self.arena_made.contains(&d)) {
+            self.arena_hold(d, v);
+        }
         self.stmt_temps.push(d);
         d
     }

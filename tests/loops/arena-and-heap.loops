@@ -1,0 +1,7 @@
+Node (1 type)
+  loop:
+    Node.next -> List<Node> -> Node  (arena-and-heap.m31:5)
+  built on the heap:
+    Node  arena-and-heap.m31:9
+
+1 loop group: 1 type, built in 1 place

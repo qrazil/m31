@@ -249,7 +249,17 @@ impl Lowerer {
             func: "rt_check_unique".to_string(),
             args: vec![obj],
         });
+        self.arena_unhold(obj, v.val());
         self.push(Inst::EnumTake { obj, tid, tag, idx });
+        // An enum in an arena stays there and is let go of here, so its
+        // arena does not cross with a payload that is in it too.
+        if self.arenas {
+            self.push(Inst::Call {
+                dst: None,
+                func: "rt_check_unique".to_string(),
+                args: vec![v.val()],
+            });
+        }
         // Heap watch: the payload alone leaves this task's books -- the
         // enum stays here and is released here.
         self.push(Inst::Call {

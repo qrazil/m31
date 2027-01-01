@@ -1,0 +1,73 @@
+// `clone` takes along what a value is linked to inside its loop group, and
+// shares everything else. Alone it builds a new arena; `a.make(clone(x))`
+// builds in `a`.
+type Tag {
+    str name;
+}
+
+void Tag.drop() {
+    print("drop " + name);
+}
+
+type Node {
+    int v;
+    Tag tag;
+    List<Node> next;
+}
+
+Node ring(Arena a, int n, Tag tag) {
+    Node first = a.make(Node(0, tag, []));
+    Node last = first;
+    for (int i in 1..n) {
+        Node x = a.make(Node(i, tag, []));
+        last.next.push(x);
+        last = x;
+    }
+    last.next.push(first);
+    return first;
+}
+
+int total(Node start) {
+    int t = start.v;
+    Node at = start.next[0];
+    while (at.v != start.v) {
+        t = t + at.v;
+        at = at.next[0];
+    }
+    return t;
+}
+
+void run() {
+    Arena a = Arena();
+    Node r = ring(a, 5, Tag("shared"));
+    Node c = clone(r);
+    c.next[0].v = 100;
+    print(total(r));
+    print(total(c));
+    Arena b = Arena();
+    Node d = b.make(clone(c.next[0]));
+    d.next[0].v = 1000;
+    print(total(d));
+    Node own = b.make(Node(1, Tag("own"), [d]));
+    print(total(own.next[0]));
+    a = Arena();
+    r = c;
+    print("first ring gone");
+    List<int> heap = [1, 2, 3];
+    List<int> ns = b.make(clone(heap));
+    ns.push(4);
+    Map<str, int> table = {"x": 1};
+    Map<str, int> m = b.make(clone(table));
+    bytes raw = b.make(clone("abc".to_bytes()));
+    raw.push(100);
+    print(ns.size() + heap.size() + m.size() + raw.size());
+}
+
+run();
+// A chain far deeper than any stack.
+Arena a = Arena();
+Node first = ring(a, 200000, Tag("long"));
+Node copy = clone(first);
+a = Arena();
+first = copy;
+print(total(copy));

@@ -1,0 +1,20 @@
+// Built in an arena only: nothing to report.
+enum Tree {
+    Leaf;
+    Branch(Tree, Tree);
+}
+
+type Node {
+    int v;
+    Option<Node> next;
+    List<Node> others = [];
+}
+
+Arena a = Arena();
+Tree t = a.make(Tree.Branch(Tree.Branch(Tree.Leaf, Tree.Leaf), Tree.Leaf));
+Node n = a.make(Node(1, Option<Node>.None));
+Node m = a.make(Node(2, Option<Node>.Some(n)));
+Node c = clone(m);
+Node d = Arena().make(clone(m));
+List<Node> all = [n, m, c, d];
+print(all.size());

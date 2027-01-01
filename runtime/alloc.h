@@ -43,8 +43,7 @@
 #define RT_SMALL_MAX 256
 #define RT_MIDDLE_MAX 32768
 
-/* Obj.spare & RT_SPARE_KIND. Values that are the allocator's alone. */
-#define RT_SPARE_KIND   0xFFu
+/* The kind, as the RC_SPARE_SOURCE part (rt.h) of an object's `spare`. */
 #define RT_SPARE_GLIBC  0
 #define RT_SPARE_SMALL  1
 #define RT_SPARE_MIDDLE 2

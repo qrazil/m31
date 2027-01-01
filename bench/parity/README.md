@@ -92,6 +92,12 @@ m31 Branch is an object header plus tag plus two pointers, where the C node
 is 16 bytes. m31 frees each node when its count reaches zero, C in one
 `release()` walk.*
 
+**trees_arena** is **trees** with every tree in an arena of its own
+(docs/reference.md §7.6), against the same C twin.
+*Fairness: same algorithm and shape; C frees each branch, m31 the arena. That
+is the question it asks: what a tree that is built, used and thrown away
+together costs in each language as one would write it.*
+
 **records** measures the allocator without recursion: a million flat
 three-field objects pushed on a list, read once and dropped, 20 times. The C
 twin mallocs each struct, keeps the pointers in an array that grows as the

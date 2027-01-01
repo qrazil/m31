@@ -93,7 +93,11 @@ impl Lowerer {
             .ty_named(&self.typedefs[tid as usize].name.clone())
             .expect("the wrapper type was just declared");
         let d = self.new_val(IrTy::Ref(Rt::User(tid)));
-        self.push(Inst::Alloc { dst: d, tid });
+        self.push(Inst::Alloc {
+            dst: d,
+            tid,
+            arena: None,
+        });
         self.stmt_temps.push(d);
         Ok(Some(Val::new(d, ty, true)))
     }
@@ -157,6 +161,7 @@ impl Lowerer {
         self.type_ir.insert(tname.clone(), IrTy::Ref(Rt::User(tid)));
         self.typedefs.push(TypeDef {
             ordered: false,
+            group: 0,
             name: tname.clone(),
             fields: Vec::new(),
             variants: Vec::new(),
@@ -746,6 +751,7 @@ impl Lowerer {
         self.type_ir.insert(tname.clone(), IrTy::Ref(Rt::User(tid)));
         self.typedefs.push(TypeDef {
             ordered: false,
+            group: 0,
             name: tname.clone(),
             fields: caps
                 .iter()

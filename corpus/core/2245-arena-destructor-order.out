@@ -1,0 +1,15 @@
+end of run
+holder of b
+drop c2 sees 3, first is c0, log log 0
+  released log 2
+drop c1 sees 3, first is c0, log log 0
+  released log 1
+drop c0 sees 3, first is c0, log log 0
+  released log 0
+drop b sees 1, first is b, log log b
+  released log b
+  released late c2
+  released late c1
+  released late c0
+  released late b
+end

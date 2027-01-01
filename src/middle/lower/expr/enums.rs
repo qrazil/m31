@@ -116,8 +116,14 @@ impl Lowerer {
             dst: d,
             tid,
             tag: tag as u32,
-            args: vals,
+            args: vals.clone(),
+            arena: None,
         });
+        if self.arena_made.contains(&d) {
+            for v in vals {
+                self.arena_hold(d, v);
+            }
+        }
         self.stmt_temps.push(d);
         Ok(Val::new(d, ty, true))
     }

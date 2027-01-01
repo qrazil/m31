@@ -245,6 +245,22 @@ fn a_survivor_far_older_than_its_sites_lifetime_is_counted_as_such() {
 // ---- the store hook, sends and receives (trace and epoch close) ---------
 
 #[test]
+fn arenas_are_reported_in_one_line() {
+    use crate::tools::heapwatch::{report, Ledger};
+    let path = std::path::Path::new("x.ledger");
+    let mut b = ledger(1, [1, 1], &[], &[]);
+    assert!(!report(&Ledger::parse(&b).unwrap(), path, false).contains("arena"));
+    for (i, v) in [2u64, 4096, 1024, 2048].iter().enumerate() {
+        let at = 4096 + 1048 + 8 * i;
+        b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    let text = report(&Ledger::parse(&b).unwrap(), path, false);
+    let want = "2 arenas: 4 KB, of which 2 KB in reach from outside when last looked at and \
+                1 KB in outgrown buffers\n";
+    assert!(text.contains(want), "{text}");
+}
+
+#[test]
 fn a_reference_field_store_tells_heap_watch_first() {
     let c = c_of("type S { str name; int n; }\nS s = S(\"a\", 1);\ns.name = \"b\";\ns.n = 2;");
     let hook = c.find("rt_hw_store(").expect("a store hook");
