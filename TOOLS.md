@@ -52,7 +52,8 @@ A verb whose script does not exist yet prints `not yet` and exits 2.
 ## Phase 2
 
 New corpus cases take their number from the milestone's block in
-`corpus/README.md`.
+`corpus/README.md`. The numbers to compare a milestone with are in
+`bench/baselines/phase2.md`.
 
 Run the gates as `GATE_LOAD_BASE=origin/master ./dev gates-quick` (or
 `gates`). The load gate compares with the merge base of `master`, and a local
