@@ -236,6 +236,9 @@ run "simd equivalence" bash tests/simd/equiv.sh
 # plus one dedicated ASan+UBSan build -- see runtime/tests/greenthread_test.c's
 # header for what is and is not reachable from a pure-C test at this phase.
 run "green threads, Phase 1" bash runtime/tests/greenthread_test.sh
+# The allocator for small blocks (docs/allocator.md): random operations
+# against a shadow table, on one thread and eight, under each sanitizer.
+run "allocator" bash runtime/tests/alloc_test.sh
 
 # Phase 2 of docs/concurrency-decision.md: the scheduler itself (shared
 # global queue with real backpressure, per-carrier local buffers with no

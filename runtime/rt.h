@@ -48,7 +48,9 @@
  *   bits  0..31  count   references; bit 31 is the overflow bit
  *   bits 32..39  flags   RC_F_*, below
  *   bits 40..47  tag     an enum's variant; 0 for everything else
- *   bits 48..63  spare   0 today; an arena object's distance to its chunk
+ *   bits 48..63  spare   1 when the object is a block of our own allocator,
+ *                        0 when it is glibc's or static (runtime/alloc.h);
+ *                        an arena object's distance to its chunk
  *
  * The parts are separate fields rather than shifts of one 64-bit word. Each
  * is read and written at its own width, so no load is ever wider than the

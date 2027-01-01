@@ -1,0 +1,38 @@
+/* records: a million small objects built, read once and dropped, 20 times.
+ * A Record is flat and no type refers to itself, so this is the allocator
+ * and the list that holds the objects, without the recursion of `trees`. */
+const int RECORDS = 1000000;
+const int ROUNDS = 20;
+
+type Record {
+    int id;
+    int amount;
+    int kind;
+}
+
+int run(int round) {
+    List<Record> records = [];
+    int index = 0;
+    while (index < RECORDS) {
+        records.push(Record(index, index * 7 + round, index & 3));
+        index = index + 1;
+    }
+    int total = 0;
+    index = 0;
+    while (index < RECORDS) {
+        Record record = records[index];
+        if (record.kind == 1) {
+            total = total + record.amount;
+        }
+        index = index + 1;
+    }
+    return total;
+}
+
+int sum = 0;
+int round = 0;
+while (round < ROUNDS) {
+    sum = sum + run(round);
+    round = round + 1;
+}
+print(sum);

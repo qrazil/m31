@@ -40,13 +40,15 @@ static int layout(void) {
 
     /* Counting leaves the other parts alone. */
     Obj *s = rt_int_to_str(12345);
-    CHECK(s->rc == 1 && s->flags == 0 && s->tag == 0 && s->spare == 0);
+    unsigned spare = s->spare; /* where its memory is from (alloc.h) */
+    CHECK(s->rc == 1 && s->flags == 0 && s->tag == 0 && spare <= 1);
     s->tag = 0xFF;
     s->spare = 0xFFFF;
     for (int i = 0; i < 1000; i++) rc_inc(s);
     CHECK(s->rc == 1001 && s->flags == 0 && s->tag == 0xFF && s->spare == 0xFFFF);
     for (int i = 0; i < 1000; i++) rc_dec(s, &rt_str_type);
     CHECK(s->rc == 1);
+    s->spare = (uint16_t)spare;
     rc_dec(s, &rt_str_type);
     return 0;
 }

@@ -33,7 +33,8 @@ pub static SPEC: cli::Spec = cli::Spec {
             short: None,
             kind: cli::Kind::Flag,
             placeholder: "",
-            help: "list every site with live objects, not only the ones worth a look",
+            help: "list every site with live objects, not only the ones worth a look, \
+                   and every size class of the allocator",
         },
         cli::Opt {
             long: "trace",
@@ -90,6 +91,7 @@ const PAGE: usize = 4096;
 const LEVELS: usize = 7;
 const CELLS: usize = 8;
 const LIFE: usize = 16;
+const MEM_CLASSES: usize = 33;
 const SLOT_FOREVER: u32 = 1;
 const SLOT_LIMIT: u32 = 2;
 
@@ -450,6 +452,19 @@ impl<'a> Ledger<'a> {
         }
     }
 
+    /// What the allocator for small blocks holds (runtime/alloc.h,
+    /// RtMemUse): bytes held and, of those, unused, by class of 8 bytes;
+    /// entry 0 is its spare pages. All zero in a file from before it, and in
+    /// a program built with -DRT_ALLOC_GLIBC=1.
+    pub fn memory(&self) -> Vec<(u64, u64)> {
+        (0..MEM_CLASSES)
+            .map(|c| {
+                let at = PAGE + 280 + c * 16;
+                (u64_at(self.b, at), u64_at(self.b, at + 8))
+            })
+            .collect()
+    }
+
     /// The epochs that closed with leaks: (name, times, minute, last).
     pub fn epochs(&self) -> Vec<(String, u64, u32, String)> {
         let mut out = Vec::new();
@@ -589,6 +604,32 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// What the allocator keeps for small blocks without using it: one line,
+/// and with `all` one more for each size class.
+pub(crate) fn memory_report(l: &Ledger, all: bool) -> String {
+    let memory = l.memory();
+    let held: u64 = memory.iter().map(|m| m.0).sum();
+    let unused: u64 = memory.iter().map(|m| m.1).sum();
+    if held == 0 {
+        return String::new();
+    }
+    let mut o = format!("allocator: {unused} of {held} bytes held for small blocks are unused\n");
+    if !all {
+        return o;
+    }
+    for (class, (held, unused)) in memory.iter().enumerate() {
+        if *held == 0 {
+            continue;
+        }
+        let name = match class {
+            0 => "spare pages".to_string(),
+            c => format!("{} bytes", c * 8),
+        };
+        o.push_str(&format!("  {name:<12} {unused:>12} of {held:>12} unused\n"));
+    }
+    o
+}
+
 /// The whole report, as text.
 fn report(l: &Ledger, path: &Path, all: bool) -> String {
     let mut o = String::new();
@@ -709,6 +750,7 @@ fn report(l: &Ledger, path: &Path, all: bool) -> String {
     if rows.is_empty() {
         o.push_str("nothing to report\n");
     }
+    o.push_str(&memory_report(l, all));
     for (name, times, minute, last) in l.epochs() {
         let s = if times == 1 { "" } else { "s" };
         o.push_str(&format!(
