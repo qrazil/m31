@@ -20,10 +20,10 @@
  *     (real backpressure, not silent unbounded growth).
  *   - Each carrier (one OS thread per core by default) keeps a small local
  *     buffer: a claimed batch of work, never a landing spot for new spawns.
- *     No carrier ever reaches into another carrier's local buffer -- no
- *     stealing. Only the monitor thread does (below): it moves a buffer
- *     whose carrier is stuck back to the shared queue, under that buffer's
- *     lock.
+ *     NOTHING ever reaches into another carrier's local buffer -- no
+ *     stealing, in any form, anywhere. The local buffer is a plain,
+ *     unsynchronized ring buffer for exactly this reason: only the owning
+ *     carrier's own OS thread ever touches it, so it needs no lock.
  *   - Self-service draw: when a carrier's local buffer empties, it draws
  *     from the shared queue, with no minimum threshold: one item while any
  *     carrier is idle, so that green threads woken together run side by
@@ -92,8 +92,8 @@ uint32_t rt_sched_spawn(rt_scheduler_t *s, void (*entry)(void *), void *arg);
  * rt_sched_spawn). Suspends the calling green thread, marks it Runnable
  * again, and switches back to this green thread's OWN carrier's scheduling
  * loop so it can run something else -- the green thread resumes later, on
- * the SAME carrier, unless the monitor (below) moves it because the green
- * thread ahead of it holds that carrier too long. Traps if called from outside a green thread
+ * the SAME carrier, never any other (no migration, which is part of what
+ * "no stealing" means here). Traps if called from outside a green thread
  * (e.g. from a carrier's own loop, or an ordinary OS thread). */
 void rt_sched_yield(void);
 
@@ -307,11 +307,6 @@ uint32_t rt_sched_queue_len(rt_scheduler_t *s);
  * completely ordinary self-service draw -- no new "backup carrier" type is
  * needed; an already-running sibling carrier IS the backup.
  *
- * The same monitor also covers a green thread that computes: one that has
- * run for about 10 ms without a pause (at most one poll longer) gives up
- * what is queued behind it in the same way. It keeps running itself; there
- * is no preemption.
- *
  * Opt-in, not automatic: rt_sched_create does not start this on its own,
  * so every existing Phase 2 test and use of this scheduler is unaffected
  * unless it explicitly asks for monitoring. */
@@ -333,7 +328,7 @@ void rt_sched_start_blocking_monitor(rt_scheduler_t *s, uint64_t timeout_ns,
  * needed, the same discipline rt_sched_shutdown already asks for. */
 void rt_sched_stop_blocking_monitor(rt_scheduler_t *s);
 
-/* How many times the monitor has actually drained a carrier's local
+/* How many times the monitor has actually drained a stuck carrier's local
  * buffer (only counted when there was at least one other green thread
  * queued there to rescue), and the total number of green threads rescued
  * that way across the scheduler's whole life. Test-visible proof the
