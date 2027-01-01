@@ -978,6 +978,8 @@ pub struct Module {
     /// True only as the lowering leaves it: the loop passes move code, and
     /// do not keep it up. src/middle/views.rs reads it before them.
     pub sources: Vec<Source>,
+    /// The locks src/middle/views.rs put around calls, for `-v`.
+    pub locks: Vec<super::views::Lock>,
 }
 
 /// Where a function, its parameters and its instructions are written.

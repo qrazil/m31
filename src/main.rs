@@ -2,7 +2,7 @@
 //!
 //! Usage (the grammar is Oro's `args`, docs/cli-conventions.md; `m31c --help`
 //! is generated from the tables below):
-//!     m31c -emit-c  <source> [--out <out.c>]
+//!     m31c -emit-c  <source> [--out <out.c>] [--v]
 //!     m31c -emit-ir <source> [--out <out.ir>]
 //!     m31c -loops <source> [--links]
 //!     m31c -fmt [--check] [--recursive] <file|dir>...
@@ -45,6 +45,14 @@ const OUT: Opt = Opt {
     help: "write here instead of standard output",
 };
 
+const VERBOSE: Opt = Opt {
+    long: "verbose",
+    short: Some('v'),
+    kind: Kind::Flag,
+    placeholder: "",
+    help: "list on standard error each lock the compiler put around a call in a loop",
+};
+
 static SOURCE_OPERAND: [Operand; 1] = [Operand {
     name: "source",
     need: Need::Required,
@@ -54,7 +62,7 @@ static SOURCE_OPERAND: [Operand; 1] = [Operand {
 static EMIT_C: Spec = Spec {
     prog: "m31c -emit-c",
     summary: "compile to C",
-    opts: &[OUT],
+    opts: &[OUT, VERBOSE],
     operands: &SOURCE_OPERAND,
     commands: &[],
     version: None,
@@ -238,8 +246,11 @@ fn real_main() -> ExitCode {
             let mut failed = false;
             for (word, parsed) in &commands {
                 let code = match word.as_str() {
-                    "emit-c" => emit_main("c", &parsed.operands[0], parsed.value("out")),
-                    "emit-ir" => emit_main("ir", &parsed.operands[0], parsed.value("out")),
+                    "emit-c" => {
+                        let verbose = parsed.flag("verbose");
+                        emit_main("c", &parsed.operands[0], parsed.value("out"), verbose)
+                    }
+                    "emit-ir" => emit_main("ir", &parsed.operands[0], parsed.value("out"), false),
                     "loops" => loops_main(&parsed.operands[0], parsed.flag("links")),
                     "fmt" => fmt_main(parsed),
                     "lint" => lint::run(parsed),
@@ -258,12 +269,12 @@ fn real_main() -> ExitCode {
 }
 
 /// `-emit-c` and `-emit-ir`: compile `path`, to `out` or standard output.
-fn emit_main(mode: &str, path: &str, output: Option<&str>) -> ExitCode {
+fn emit_main(mode: &str, path: &str, output: Option<&str>, verbose: bool) -> ExitCode {
     if let Err(e) = std::fs::read_to_string(path) {
         eprintln!("cannot read {path}: {e}");
         return ExitCode::FAILURE;
     }
-    let out = match compile(path, mode) {
+    let out = match compile(path, mode, verbose) {
         Ok(s) => s,
         Err(modules::Located { path: p, diag }) => {
             // The diagnostic has to name the file it came from: with several
@@ -439,13 +450,13 @@ fn reformat(src: &str, module: &str) -> Result<String, diag::Diag> {
     Ok(fmt::format(&prog, lexed, &p.parens))
 }
 
-fn compile(entry: &str, mode: &str) -> Result<String, modules::Located> {
+fn compile(entry: &str, mode: &str, verbose: bool) -> Result<String, modules::Located> {
     // One program, assembled from however many files it imports. Cycles are
     // refused here -- see docs/modules-decision.md.
     let loaded = modules::load(entry)?;
     let paths = loaded.paths;
     let files = site_files(entry, &paths);
-    finish_in(loaded.program, mode, &files).map_err(|d| locate(d, &paths, entry))
+    finish_in(loaded.program, mode, &files, verbose).map_err(|d| locate(d, &paths, entry))
 }
 
 /// A diagnostic raised after the merge knows which MODULE it is in, not which
@@ -500,7 +511,7 @@ fn site_files(
 /// filesystem -- they test the compiler, not the loader.
 #[cfg(test)]
 fn finish(prog: ast::Program, mode: &str) -> Result<String, diag::Diag> {
-    finish_in(prog, mode, &std::collections::HashMap::new())
+    finish_in(prog, mode, &std::collections::HashMap::new(), false)
 }
 
 /// `finish`, with the file each module's allocation sites are reported in
@@ -509,6 +520,7 @@ fn finish_in(
     prog: ast::Program,
     mode: &str,
     files: &std::collections::HashMap<String, String>,
+    verbose: bool,
 ) -> Result<String, diag::Diag> {
     // Hidden, for tests, until the loop error is on for everybody (L1e).
     let refuse = std::env::var_os("M31C_LOOPS").is_some_and(|v| v == "error");
@@ -516,6 +528,9 @@ fn finish_in(
     let mut module = lower_stage(prog, refuse.then_some(&mut graph))?;
     if let Some(d) = loop_error(&graph, files) {
         return Err(d);
+    }
+    if verbose {
+        eprint!("{}", locks_in_loops(&module.locks, files));
     }
     module.name_site_files(files);
     Ok(match mode {
@@ -535,6 +550,24 @@ fn lower_stage(
     lower::check_reserved_decls(&prog)?;
     let prog = mono::Mono::run(prog)?;
     lower::lower_program(&prog, graph)
+}
+
+/// One line for each lock that src/middle/views.rs put around a call in a
+/// loop: it walks all the argument leads to, every time.
+fn locks_in_loops(
+    locks: &[middle::views::Lock],
+    files: &std::collections::HashMap<String, String>,
+) -> String {
+    let lines = locks.iter().filter(|l| l.in_loop).map(|l| {
+        format!(
+            "{}: `{}` is called in a loop, and {} is locked for each call: another argument \
+             could be a second name for a part of it\n",
+            shown_place(files, &(l.module.clone(), l.span)),
+            l.callee,
+            l.what
+        )
+    });
+    lines.collect()
 }
 
 /// The refusal of a program that builds a type on the heap that can lead

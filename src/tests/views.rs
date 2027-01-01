@@ -239,3 +239,25 @@ fn what_cannot_be_a_second_name_is_not_locked() {
         0
     );
 }
+
+#[test]
+fn a_store_checks_only_what_can_be_locked() {
+    // Nothing in this program locks anything.
+    let out = fine("bump(P(1));\n");
+    assert!(!out.contains("rt_check_mutable"), "{out}");
+    // A `const` block on an `H` locks the `P` in it.
+    let out = fine("void g(H h) { const h { print(h.p.x); } }\n");
+    assert!(func(&out, "bump").contains("rt_check_mutable"), "{out}");
+    // Except where the object is this function's own.
+    let out = fine(
+        "void g(H h) { const h { print(h.p.x); } }\n\
+         int own() { P p = P(1); p.x = 2; return p.x; }\n",
+    );
+    assert!(!func(&out, "own").contains("rt_check_mutable"), "{out}");
+    // A lock the compiler puts in counts like one that is written.
+    let out = fine(
+        "void add(const H from, H to) { to.p.x = from.p.x; }\n\
+         void g(H a, H b) { add(a, b); }\n",
+    );
+    assert!(func(&out, "add").contains("rt_check_mutable"), "{out}");
+}

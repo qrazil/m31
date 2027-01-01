@@ -1607,6 +1607,7 @@ impl Lowerer {
             natives,
             locs: self.locs,
             sources: self.sources,
+            locks: Vec::new(),
         })
     }
 

@@ -18,16 +18,29 @@
 //!
 //! Every pass after this one, and the lowering itself (`frozen_place`), then
 //! reads through a view without holding or checking anything.
+//!
+//! `drop_checks` is the other half of the same idea: a store into an object
+//! tests the lock only if an object of that type can be locked at all.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::hoist;
-use super::ir::{Block, BlockId, Func, Inst, IrTy, Module, Source, Term, Value};
+use super::ir::{Block, BlockId, Func, Inst, IrTy, Module, Rt, Source, Term, Value};
 use super::keeps::{changes_first, made_here, prim_writes, Fate, Keeps, Made};
-use super::loops::Doms;
+use super::loops::{loop_headers, natural_loop, predecessors, Doms};
 use super::reach::{Set, Types};
 use crate::front::ast::bare;
 use crate::front::diag::{Diag, Span};
+
+/// A lock the compiler put around a call, for `-v`.
+#[derive(Debug, Clone)]
+pub struct Lock {
+    pub module: String,
+    pub span: Span,
+    pub callee: String,
+    pub what: String,
+    pub in_loop: bool,
+}
 
 /// Whether any function of the program has a view.
 fn any(m: &Module) -> bool {
@@ -40,11 +53,17 @@ pub fn settle(m: &mut Module) -> Result<Result<(), BTreeSet<String>>, Diag> {
     let types = Types::of(m, false);
     front(m, &types);
     if !any(m) {
+        drop_checks(m, &types, None);
         return Ok(Ok(()));
     }
     let keeps = Keeps::views(m, &types, &[]);
     check(m, &types, &keeps)?;
-    Ok(lock(m, &types, &keeps))
+    match lock(m, &types, &keeps) {
+        Ok(locks) => m.locks = locks,
+        Err(names) => return Ok(Err(names)),
+    }
+    drop_checks(m, &types, Some(&keeps));
+    Ok(Ok(()))
 }
 
 /// A view may be put into an object the function makes itself: keeps.rs
@@ -601,6 +620,9 @@ fn steady(f: &Func) -> HashSet<Value> {
     out
 }
 
+/// In the name of a function `front` makes, before the slot's number.
+const FRONT: &str = "$view";
+
 /// Give a method that says `const` where its interface does not a function to
 /// stand in front of it: dispatch reaches that one, and the call in it is
 /// where `lock` locks. The caller cannot, since another type's method may be
@@ -633,7 +655,7 @@ fn front(m: &mut Module, types: &Types) {
                 let mut types: Vec<IrTy> = f.params.iter().map(|p| f.ty_of(*p)).collect();
                 types.extend(f.ret);
                 let dst = f.ret.map(|_| Value(n));
-                let name = format!("{}$view{s}", f.name);
+                let name = format!("{}{FRONT}{s}", f.name);
                 let call = Inst::Call {
                     dst,
                     func: f.name.clone(),
@@ -678,7 +700,7 @@ fn front(m: &mut Module, types: &Types) {
 /// Put the lock of a `const` block around every call that lends an argument
 /// to a view while another argument could be a second name for a part of it.
 /// `Err` names value enums that have to be objects first, to be locked.
-fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<(), BTreeSet<String>> {
+fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<Vec<Lock>, BTreeSet<String>> {
     let index: HashMap<&str, usize> = m
         .funcs
         .iter()
@@ -785,6 +807,27 @@ fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<(), BTreeSet<Str
     if !boxed.is_empty() {
         return Err(boxed);
     }
+    let hot = if todo.is_empty() {
+        HashSet::new()
+    } else {
+        fronts_in_loops(m)
+    };
+    let mut out = Vec::new();
+    for (fi, bi, k, locks) in todo.iter() {
+        let f = &m.funcs[*fi];
+        let src = &m.sources[*fi];
+        out.push(Lock {
+            module: src.module.clone(),
+            span: src.insts[*bi][*k],
+            callee: match &f.blocks[*bi].insts[*k] {
+                Inst::CallIface { name, .. } => name.clone(),
+                Inst::Call { func, .. } => called(func),
+                _ => unreachable!("a call"),
+            },
+            what: what(m, &f.blocks[*bi].insts[*k], locks, &index),
+            in_loop: in_loop(f, *bi) || hot.contains(f.name.as_str()),
+        });
+    }
     // From the back, so that the positions in front stay right.
     for (fi, bi, k, locks) in todo.into_iter().rev() {
         let f = &mut m.funcs[fi];
@@ -812,7 +855,7 @@ fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<(), BTreeSet<Str
         insts.splice(k..k, before);
         spans.splice(k..k, std::iter::repeat_n(at, 2 * n));
     }
-    Ok(())
+    Ok(out)
 }
 
 /// `out`, without what the callee's whole call tree never writes.
@@ -821,6 +864,27 @@ fn narrowed(types: &Types, out: &Set, reached: &Set) -> Set {
         return out.clone();
     }
     out.and(reached)
+}
+
+/// The names of the parameters the locked arguments go to.
+fn what(m: &Module, call: &Inst, locks: &[Value], index: &HashMap<&str, usize>) -> String {
+    let (args, src): (_, Option<&Source>) = match call {
+        Inst::Call { func, args, .. } => (args, index.get(func.as_str()).map(|i| &m.sources[*i])),
+        Inst::CallIface { args, .. } => (args, None),
+        _ => unreachable!("a call"),
+    };
+    let names: Vec<String> = locks
+        .iter()
+        .map(|v| {
+            let k = args.iter().position(|a| a == v).expect("an argument");
+            match src.map(|s| s.params[k].name.split('`').nth(1).unwrap_or_default()) {
+                Some(name) if !name.contains('.') => format!("`{name}`"),
+                _ if k == 0 => "the receiver".to_string(),
+                _ => format!("argument {k}"),
+            }
+        })
+        .collect();
+    names.join(" and ")
 }
 
 /// The value an interface value was made from.
@@ -866,4 +930,95 @@ fn in_block(f: &Func, b: usize, k: usize, v: Value) -> bool {
         }
     }
     false
+}
+
+/// The functions `front` made that some loop calls through their interface:
+/// a lock in one is a lock in that loop.
+fn fronts_in_loops(m: &Module) -> HashSet<&str> {
+    let mut slots = HashSet::new();
+    for f in &m.funcs {
+        for (bi, b) in f.blocks.iter().enumerate() {
+            let called = b.insts.iter().filter_map(|i| match i {
+                Inst::CallIface { slot, .. } => Some(*slot as usize),
+                _ => None,
+            });
+            let mut called = called.peekable();
+            if called.peek().is_some() && in_loop(f, bi) {
+                slots.extend(called);
+            }
+        }
+    }
+    let of = |t: &'_ super::ir::TypeDef| -> Vec<usize> {
+        (0..t.vtable.len()).filter(|s| slots.contains(s)).collect()
+    };
+    (m.types.iter())
+        .flat_map(|t| of(t).into_iter().filter_map(|s| t.vtable[s].as_deref()))
+        .filter(|f| f.contains(FRONT))
+        .collect()
+}
+
+fn in_loop(f: &Func, b: usize) -> bool {
+    let (preds, doms) = (predecessors(f), Doms::new(f));
+    let id = f.blocks[b].id;
+    loop_headers(f, &doms)
+        .iter()
+        .flat_map(|(h, latches)| latches.iter().map(move |l| (*h, *l)))
+        .any(|(h, l)| natural_loop(&preds, h, l).contains(&id))
+}
+
+/// Take out the test of a field store whose object can never be locked:
+/// nothing in the program locks an object of its type, or the function made
+/// the object itself and never gave a reference to it away.
+///
+/// A struct is never marked as being sorted or searched, so the lock is all
+/// the test is for. A collection's test sits in the runtime and stays.
+fn drop_checks(m: &mut Module, types: &Types, keeps: Option<&Keeps>) {
+    let mut locked = Set::default();
+    for f in &m.funcs {
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            match i {
+                Inst::KConst { dst, .. } => {
+                    locked.join(&types.reach(f.ty_of(*dst)));
+                }
+                Inst::Call { func, args, .. }
+                    if func == "rt_freeze_enter" || func == "rt_snapshot" =>
+                {
+                    locked.join(&types.reach(f.ty_of(args[0])));
+                }
+                _ => {}
+            }
+        }
+    }
+    let index: HashMap<String, usize> = (m.funcs.iter().enumerate())
+        .map(|(i, f)| (f.name.clone(), i))
+        .collect();
+    let index: HashMap<&str, usize> = index.iter().map(|(n, i)| (n.as_str(), *i)).collect();
+    for f in &mut m.funcs {
+        let mut free: HashMap<Value, bool> = HashMap::new();
+        for bi in 0..f.blocks.len() {
+            let mut k = 0;
+            while k < f.blocks[bi].insts.len() {
+                let obj = match &f.blocks[bi].insts[k] {
+                    Inst::Call { func, args, .. } if func == "rt_check_mutable" => args[0],
+                    _ => {
+                        k += 1;
+                        continue;
+                    }
+                };
+                let t = f.ty_of(obj);
+                let plain = matches!(t, IrTy::Ref(Rt::User(_)));
+                let never = plain && !types.meet(&types.held(t), &locked);
+                let drop = never
+                    || (plain
+                        && *free
+                            .entry(obj)
+                            .or_insert_with(|| private(f, obj, keeps, &index)));
+                if drop {
+                    f.blocks[bi].insts.remove(k);
+                } else {
+                    k += 1;
+                }
+            }
+        }
+    }
 }

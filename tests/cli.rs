@@ -456,3 +456,32 @@ fn the_program_at_the_nesting_limit_compiles_on_a_small_main_stack() {
         assert_eq!(code(&o), 0, "stack {kb} KB: {}", err(&o));
     }
 }
+
+#[test]
+fn verbose_lists_the_locks_in_loops() {
+    let dir = scratch("verbose");
+    let src = dir.join("a.m31");
+    let program = "type B { int n; }\n\
+        void add(const B from, B to) { to.n = to.n + from.n; }\n\
+        void go(B a, B b) {\n\
+            add(a, b);\n\
+            for (int i in 0 .. 3) {\n\
+                add(a, b);\n\
+            }\n\
+        }\n\
+        go(B(1), B(2));\n";
+    std::fs::write(&src, program).unwrap();
+    let out = dir.join("a.c");
+    let run = |more: &[&str]| {
+        let (src, out) = (src.to_str().unwrap(), out.to_str().unwrap());
+        let mut args = vec!["-emit-c", src, "--out", out];
+        args.extend(more);
+        err(&m31c(&args))
+    };
+    assert_eq!(run(&[]), "");
+    assert_eq!(
+        run(&["--verbose"]),
+        "a.m31:6: `add` is called in a loop, and `from` is locked for each call: \
+         another argument could be a second name for a part of it\n"
+    );
+}
