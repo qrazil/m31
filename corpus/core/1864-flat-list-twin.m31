@@ -1,0 +1,126 @@
+/* Random operations on a FlatList and on a List beside it: both must hold the
+ * same after each. STEPS is small here; the long run has ten million. */
+const int STEPS = 20000;
+
+type Item {
+    int number;
+    str name;
+    List<int> marks;
+    bool is_set;
+}
+
+int Item.cmp(Item other) {
+    return number - other.number;
+}
+
+type Random {
+    int state;
+}
+
+int Random.below(int limit) {
+    state = (state * 48271) % 2147483647;
+    return state % limit;
+}
+
+type Twin {
+    FlatList<Item> flat;
+    List<Item> plain;
+    Random random;
+}
+
+void Twin.push_new() {
+    int number = random.below(1000000);
+    flat.push(Item(number, "i" + number.to_str(), [number], number % 2 == 0));
+    plain.push(Item(number, "i" + number.to_str(), [number], number % 2 == 0));
+}
+
+void Twin.change(int place) {
+    int number = random.below(1000000);
+    Item one = flat[place];
+    Item two = plain[place];
+    int kind = random.below(4);
+    if (kind == 0) {
+        one.number = number;
+        two.number = number;
+    } else if (kind == 1) {
+        one.name = "n" + number.to_str();
+        two.name = "n" + number.to_str();
+    } else if (kind == 2) {
+        one.marks.push(number);
+        two.marks.push(number);
+    } else {
+        flat[place] = Item(number, one.name, [1, 2], false);
+        plain[place] = Item(number, two.name, [1, 2], false);
+    }
+}
+
+void Twin.compare() {
+    if (flat.size() != plain.size()) {
+        trap("sizes differ");
+    }
+    for (int place in 0 .. plain.size()) {
+        if (!is_equal(flat[place], plain[place])) {
+            trap("item " + place.to_str() + " differs");
+        }
+    }
+}
+
+int Twin.step() {
+    int kind = random.below(1000);
+    if (kind < 400) {
+        push_new();
+    } else if (kind < 700) {
+        if (plain.size() > 0) {
+            change(random.below(plain.size()));
+        }
+    } else if (kind < 900) {
+        if (plain.size() > 0) {
+            Item one = flat.pop();
+            if (!is_equal(one, plain.pop())) {
+                trap("popped items differ");
+            }
+        }
+    } else if (kind < 940) {
+        if (plain.size() > 0) {
+            int place = random.below(plain.size());
+            Item copy = clone(flat[place]);
+            flat.push(clone(copy));
+            plain.push(clone(plain[place]));
+        }
+    } else if (kind < 970) {
+        if (plain.size() > 0) {
+            int size = plain.size() - random.below(5);
+            if (size >= 0) {
+                flat.truncate(size);
+                while (plain.size() > size) {
+                    plain.pop();
+                }
+            }
+        }
+    } else if (kind < 990) {
+        flat.reserve(random.below(200));
+    } else if (kind < 995) {
+        flat.sort();
+        plain.sort();
+    } else if (kind < 997) {
+        flat = clone(flat);
+    } else if (plain.size() > 150) {
+        flat.clear();
+        plain.clear();
+    }
+    return kind;
+}
+
+bool is_equal(Item one, Item two) {
+    return one.number == two.number && one.name == two.name && one.is_set == two.is_set && one.marks.size() == two.marks.size() && one.marks[one.marks.size() - 1] == two.marks[two.marks.size() - 1];
+}
+
+Twin twin = Twin([], [], Random(20270101));
+for (int step in 0 .. STEPS) {
+    twin.step();
+    if (step % 64 == 0) {
+        twin.compare();
+    }
+}
+twin.compare();
+print("equal");

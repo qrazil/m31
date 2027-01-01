@@ -1,0 +1,4 @@
+corpus/errors/1868-flat-list-item-stored-in-field.m31:14:5: `here` (line 13) is an item inside a FlatList and is stored in another object here; the list may move or drop it, so keep a copy: `clone(..)`
+   |
+14 |     board.best = here;
+   |     ^

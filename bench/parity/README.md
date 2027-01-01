@@ -98,6 +98,13 @@ is 16 bytes. m31 frees each node when its count reaches zero, C in one
 is the question it asks: what a tree that is built, used and thrown away
 together costs in each language as one would write it.*
 
+**points** measures a `FlatList` (docs/reference.md §3.9a): a million points
+side by side, built once, then each one changed and read in 200 rounds.
+*Fairness: same algorithm, and the C sums are checked for overflow as m31's
+are. Representation: an item has the 8-byte header of an object, so a point
+is 24 bytes, where the C struct is 16. With a third word in the C struct the
+two are about 5 % apart.*
+
 **records** measures the allocator without recursion: a million flat
 three-field objects pushed on a list, read once and dropped, 20 times. The C
 twin mallocs each struct, keeps the pointers in an array that grows as the

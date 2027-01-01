@@ -1,0 +1,15 @@
+size 10 total 570
+77 102 50 8 6
+9 4 total 1426
+popped 2 4
+kept 77
+first -5
+sorted -5 0 0
+copy 1 -5 13
+after truncate 3
+after clear 0 0
+again 77
+true
+true
+true
+false

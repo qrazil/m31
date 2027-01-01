@@ -133,7 +133,9 @@ impl Mono {
         };
         let seq_elem = written
             .as_ref()
-            .filter(|e| matches!(e.name.as_str(), "List" | "Array") && e.args.len() == 1)
+            .filter(|e| {
+                matches!(e.name.as_str(), "List" | "Array" | "FlatList") && e.args.len() == 1
+            })
             .map(|e| e.args[0]);
         match a {
             Expr::SeqLit(items, _) => {

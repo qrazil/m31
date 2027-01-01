@@ -373,17 +373,21 @@ impl Lowerer {
     /// instruction, so a value enum reaching a site that would have retained
     /// it costs nothing and cannot emit `rc_inc` on a struct. The IR verifier
     /// checks that no `rc_inc` escaped this. Nobody counts the references to
-    /// an object in the frame (stack.rs).
+    /// an object in the frame (stack.rs) or to an item of a FlatList (flat.rs).
     pub(super) fn rc_inc(&mut self, val: Value) {
-        if !self.on_stack(val) && self.ir_managed(self.types[val.0 as usize]) {
+        if self.counted(val) {
             self.push(Inst::RcInc { val });
         }
     }
 
     pub(super) fn rc_dec(&mut self, val: Value) {
-        if !self.on_stack(val) && self.ir_managed(self.types[val.0 as usize]) {
+        if self.counted(val) {
             self.push(Inst::RcDec { val });
         }
+    }
+
+    fn counted(&self, val: Value) -> bool {
+        !self.on_stack(val) && !self.is_item(val) && self.ir_managed(self.types[val.0 as usize])
     }
 
     /// Give up on representing `t` as a value and ask for the whole program

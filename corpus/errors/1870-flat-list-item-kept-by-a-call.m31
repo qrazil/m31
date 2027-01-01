@@ -1,0 +1,17 @@
+// Nor may it be given to a function that keeps it.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+type Board {
+    List<Point> seen;
+}
+
+void note(Board board, Point here) {
+    board.seen.push(here);
+}
+
+FlatList<Point> points = [Point(1, 2)];
+Board board = Board([]);
+note(board, points[0]);

@@ -1,0 +1,4 @@
+corpus/errors/1872-flat-list-push-while-in-use.m31:9:7: this changes the size of the list that `here` (line 8) is an item of, and it is used after this; use a copy, `clone(..)`, or do this when it is not used any more
+  |
+9 | points.push(Point(3, 4));
+  |       ^

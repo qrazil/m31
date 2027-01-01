@@ -1,0 +1,10 @@
+// Another thread could use it while the list changes.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+FlatList<Point> points = [Point(1, 2)];
+Chan<Point> channel = Chan<Point>(1);
+Point here = points[0];
+send(channel, here);

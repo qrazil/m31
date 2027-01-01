@@ -1,0 +1,4 @@
+corpus/errors/1870-flat-list-item-kept-by-a-call.m31:17:1: `points[..]` is an item inside a FlatList and `note` may keep it; the list may move or drop it, so keep a copy: `clone(..)`
+   |
+17 | note(board, points[0]);
+   | ^

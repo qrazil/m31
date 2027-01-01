@@ -1,0 +1,10 @@
+// And one that has an object of its own cannot be made to refer to an item.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+FlatList<Point> points = [Point(1, 2)];
+Point best = Point(0, 0);
+best = points[0];
+print(best.xpos);

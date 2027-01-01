@@ -225,7 +225,7 @@ pub fn frame_objects(f: &Func, types: &[TypeDef]) -> BTreeMap<Value, FrameObject
             _ => continue,
         };
         // The header is 16 bytes with heap watch, a collection's own part at
-        // most 56 (runtime/rt.h, Map).
+        // most 72 (runtime/rt.h, Flat; a Map has 56).
         let own = match f.ty_of(dst) {
             IrTy::Ref(Rt::User(t)) => {
                 let t = &types[t as usize];
@@ -236,6 +236,7 @@ pub fn frame_objects(f: &Func, types: &[TypeDef]) -> BTreeMap<Value, FrameObject
                     sum.saturating_add(c_size(t, types, 0).next_multiple_of(8))
                 })
             }
+            IrTy::Ref(Rt::FlatList(_)) => 72,
             _ => 56,
         };
         let size = (words.saturating_mul(8)).saturating_add(own + 16);

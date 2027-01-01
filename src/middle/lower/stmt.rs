@@ -10,13 +10,14 @@ use std::collections::HashMap;
 
 impl Lowerer {
     pub(super) fn lower_block(&mut self, stmts: &[Stmt]) -> Result<(), Diag> {
-        for s in stmts {
+        for (k, s) in stmts.iter().enumerate() {
             if self.terminated() {
                 // Unreachable code after return. Silently dropping it would
                 // hide a real mistake.
                 return Err(Diag::new(stmt_span(s), "unreachable statement"));
             }
             self.lower_stmt(s)?;
+            self.refuse_reassigned_item(s, &stmts[k + 1..])?;
         }
         Ok(())
     }
@@ -44,6 +45,11 @@ impl Lowerer {
                     return Err(Diag::new(init.span(), self.mismatch(*ty, val.ty)));
                 }
                 self.check_shadow(name, *span)?;
+                if val.v.is_some_and(|v| self.is_item(v)) {
+                    self.bind_item(name, *ty, init, val.val(), *is_const, *span)?;
+                    self.flush_temps();
+                    return Ok(());
+                }
                 let mut snapshot = *is_const && self.const_snapshots(*ty);
                 if snapshot {
                     self.refuse_const_resource(*ty, *span)?;
@@ -208,6 +214,16 @@ impl Lowerer {
                 let mut val = self.lower_expr_as(value, ty)?;
                 if !self.accept(&mut val, ty) {
                     return Err(Diag::new(value.span(), self.mismatch(ty, val.ty)));
+                }
+                if val.v.is_some_and(|v| self.is_item(v)) {
+                    return Err(Diag::new(
+                        value.span(),
+                        format!(
+                            "this is an item inside a FlatList, and `{name}` is a variable that \
+                             is given more than one object; remember the index of the item, or \
+                             assign a copy with `clone(..)`"
+                        ),
+                    ));
                 }
                 if self.is_ref(ty) {
                     if val.owned {
@@ -382,6 +398,9 @@ impl Lowerer {
                     self.rt_void("rt_bytes_set", vec![o.val(), i, v]);
                     self.flush_temps();
                     return Ok(());
+                }
+                if let Some(item) = self.flat_elem(o.ty) {
+                    return self.set_item(&o, item, index, value);
                 }
                 let Some(elem) = self.seq_elem(o.ty) else {
                     return Err(Diag::new(
@@ -861,15 +880,18 @@ impl Lowerer {
         // A `bytes` iterates like a List<int>: the same loop, with the
         // runtime calls that read a byte rather than a slot.
         let is_bytes = self.underlying(coll.ty) == Ty::Bytes;
+        let flat = self.flat_elem(coll.ty);
         let (len_fn, get_fn) = if is_bytes {
             ("rt_bytes_len", "rt_bytes_get")
+        } else if flat.is_some() {
+            ("rt_flat_len", "rt_flat_at")
         } else {
             ("rt_len_of", "rt_index_get")
         };
         let elem = if is_bytes {
             Some(Ty::Int)
         } else {
-            self.seq_elem(coll.ty)
+            self.seq_elem(coll.ty).or(flat)
         };
         let Some(elem) = elem else {
             self.scopes.pop();
@@ -986,10 +1008,13 @@ impl Lowerer {
             func: get_fn.to_string(),
             args: vec![coll.val(), idx],
         });
+        if flat.is_some() {
+            self.loop_item(e, coll.val(), name, span);
+        }
         let e = self.coerce(Val::new(e, elem, false), ty).val();
         // The element is borrowed from the collection, so the loop variable
         // retains it for the duration of the body, exactly like a binding.
-        if self.is_ref(elem) {
+        if self.is_ref(elem) && flat.is_none() {
             self.rc_inc(e);
             self.owned.last_mut().unwrap().push(name.to_string());
         }

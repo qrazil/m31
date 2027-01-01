@@ -1,0 +1,26 @@
+// The method that changes the list does not know who refers into it.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+type Board {
+    FlatList<Point> points;
+}
+
+void Board.drop_last() {
+    points.pop();
+}
+
+int Board.total() {
+    int sum = 0;
+    for (Point here in points) {
+        drop_last();
+        sum = sum + here.xpos;
+    }
+    return sum;
+}
+
+Board board = Board([Point(1, 2), Point(3, 4)]);
+print(board.points.size());
+print(board.total());

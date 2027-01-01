@@ -46,6 +46,10 @@ pub enum Rt {
     Bytes,
     Array(u32),
     List(u32),
+    /// A list that holds its items themselves, side by side. A `Ref` to an
+    /// item is the address of its place in the list: see
+    /// src/middle/flat.rs.
+    FlatList(u32),
     Map(u32),
     /// A map that keeps the order its keys were set in. The IR calls its
     /// operations by the names a Map's have, `rt_map_set`; the emitter picks
@@ -66,6 +70,7 @@ impl IrTy {
             IrTy::Ref(r) => match r {
                 Rt::Array(i)
                 | Rt::List(i)
+                | Rt::FlatList(i)
                 | Rt::Map(i)
                 | Rt::OrderedMap(i)
                 | Rt::Chan(i)
@@ -409,7 +414,14 @@ impl TypeDef {
         let mut objects = parts.filter(|t| {
             matches!(
                 t,
-                IrTy::Ref(Rt::User(_) | Rt::List(_) | Rt::Map(_) | Rt::OrderedMap(_) | Rt::Bytes)
+                IrTy::Ref(
+                    Rt::User(_)
+                        | Rt::List(_)
+                        | Rt::FlatList(_)
+                        | Rt::Map(_)
+                        | Rt::OrderedMap(_)
+                        | Rt::Bytes
+                )
             )
         });
         let first = objects.next().filter(|_| self.is_value)?;
@@ -839,6 +851,16 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_list_insert",
         "rt_list_remove_at",
         "rt_list_clear",
+        "rt_flat_at",
+        "rt_flat_clear",
+        "rt_flat_done",
+        "rt_flat_len",
+        "rt_flat_push",
+        "rt_flat_reserve",
+        "rt_flat_set",
+        "rt_flat_sort",
+        "rt_flat_truncate",
+        "rt_flat_use",
         "rt_array_put",
         "rt_map_get",
         "rt_map_has",
@@ -1119,6 +1141,10 @@ pub struct Source {
     /// of a reference type, for src/middle/stack.rs.
     pub stack: Vec<StackSite>,
     pub assigned: Vec<Assigned>,
+    /// The values that refer to an item of a FlatList, and what the program
+    /// calls them ("`p`"), for src/middle/flat.rs. A later entry for the
+    /// same value counts.
+    pub items: Vec<(Value, String, Span)>,
 }
 
 /// One object built in the frame.
@@ -1130,6 +1156,9 @@ pub struct StackSite {
     pub span: Span,
     /// How deep the block is that it ends with.
     pub depth: usize,
+    /// It is moved into a FlatList at once, and so does not end here:
+    /// `push(f(x))`.
+    pub moved: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1390,6 +1419,10 @@ impl Module {
                         "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_chan_recv",
                         Rt::Array(t) | Rt::List(t) | Rt::Chan(t),
                     ) => dst.iter().map(|d| (*d, field(t, 0))).collect(),
+                    ("rt_flat_push" | "rt_flat_set", Rt::FlatList(t)) => vec![(*last, field(t, 0))],
+                    ("rt_flat_at" | "rt_flat_pop", Rt::FlatList(t)) => {
+                        dst.iter().map(|d| (*d, field(t, 0))).collect()
+                    }
                     ("rt_map_set", Rt::Map(t) | Rt::OrderedMap(t)) => {
                         vec![(args[1], field(t, 0)), (args[2], field(t, 1))]
                     }
@@ -1440,6 +1473,7 @@ pub fn arena_call(func: &str) -> Option<&str> {
             | "rt_bytes_fill"
             | "rt_bytes_new"
             | "rt_clone"
+            | "rt_flat_new"
             | "rt_list_new"
             | "rt_list_repeat"
             | "rt_map_new"
@@ -1463,6 +1497,7 @@ pub fn stack_call(func: &str) -> Option<&str> {
             | "rt_bytes_fill"
             | "rt_bytes_new"
             | "rt_clone"
+            | "rt_flat_new"
             | "rt_list_new"
             | "rt_list_repeat"
             | "rt_map_new"

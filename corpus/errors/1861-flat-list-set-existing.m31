@@ -1,0 +1,9 @@
+// So would setting an item to one.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+FlatList<Point> points = [Point(1, 2)];
+Point here = Point(3, 4);
+points[0] = here;

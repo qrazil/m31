@@ -1,0 +1,18 @@
+// A const block keeps the list, and its items, as they are.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+void grow(FlatList<Point> points) {
+    points.push(Point(3, 4));
+}
+
+void look(FlatList<Point> points) {
+    const points {
+        print(points[0].xpos);
+        grow(points);
+    }
+}
+
+look([Point(1, 2)]);

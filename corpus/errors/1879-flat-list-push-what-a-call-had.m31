@@ -1,0 +1,12 @@
+// A function that gives back an object it did not build has none to put there.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+Point first(List<Point> points) {
+    return points[0];
+}
+
+FlatList<Point> copies = [];
+copies.push(first([Point(1, 2)]));

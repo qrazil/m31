@@ -493,6 +493,7 @@ impl Lowerer {
         self.types.clear();
         self.arena_made.clear();
         self.frame = Default::default();
+        self.items = Default::default();
         self.blocks.clear();
         self.scopes.clear();
         self.owned.clear();
@@ -570,6 +571,7 @@ impl Lowerer {
         }
         let mut assigned = Vec::new();
         Self::assigned_names(&f.body, &mut assigned);
+        self.items.assigned = assigned.iter().cloned().collect();
         // Written by the program, and once: a generic function says `const`
         // for every type it may be used with, and not every one is here.
         let generic = |n: &str| n.contains('$');
@@ -689,6 +691,8 @@ impl Lowerer {
             source.terms.push(b.term_span);
         }
         source.stack = std::mem::take(&mut self.frame.sites);
+        source.stack.append(&mut self.items.moved);
+        source.items = std::mem::take(&mut self.items.shown);
         source.assigned = std::mem::take(&mut self.frame.assigned);
         self.sources.push(source);
         let blocks: Vec<Block> = self

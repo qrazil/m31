@@ -220,25 +220,7 @@ impl Lowerer {
             }
             _ => matches!(self.types[made.0 as usize], IrTy::Val(_)),
         };
-        let room = self.new_val(t);
-        match &mut self.blocks[cur].insts[at] {
-            Inst::Call {
-                func: name, args, ..
-            }
-            | Inst::CallIface { name, args, .. } => {
-                name.push_str(ir::IN_ROOM);
-                args.push(room);
-            }
-            _ => unreachable!("matched above"),
-        }
-        let call_span = self.blocks[cur].spans[at];
-        let give = Inst::Call {
-            dst: Some(room),
-            func: "rt_stack_room".to_string(),
-            args: Vec::new(),
-        };
-        self.blocks[cur].insts.insert(at, give);
-        self.blocks[cur].spans.insert(at, call_span);
+        let room = self.room_for(at, t);
         let n = self.enter(room, None, maybe, span);
         if !matches!(self.types[made.0 as usize], IrTy::Val(_)) {
             self.frame.index.insert(made, n);
@@ -246,6 +228,31 @@ impl Lowerer {
         }
         self.copies(room);
         Ok(true)
+    }
+
+    /// Have call number `at` of the current block build its result, of type
+    /// `t`, in a place in this frame, which is given back.
+    pub(super) fn room_for(&mut self, at: usize, t: IrTy) -> Value {
+        let room = self.new_val(t);
+        let block = &mut self.blocks[self.cur];
+        match &mut block.insts[at] {
+            Inst::Call {
+                func: name, args, ..
+            }
+            | Inst::CallIface { name, args, .. } => {
+                name.push_str(ir::IN_ROOM);
+                args.push(room);
+            }
+            _ => unreachable!("only a call can be given a place"),
+        }
+        let give = Inst::Call {
+            dst: Some(room),
+            func: "rt_stack_room".to_string(),
+            args: Vec::new(),
+        };
+        block.insts.insert(at, give);
+        block.spans.insert(at, block.spans[at]);
+        room
     }
 
     /// Whether `v` is an object of this function's frame.
@@ -376,6 +383,7 @@ impl Lowerer {
             shown,
             span,
             depth: self.owned.len(),
+            moved: false,
         });
         // Released with the locals of the block, in its place among them.
         self.owned
@@ -389,6 +397,7 @@ impl Lowerer {
     pub(super) fn see(&mut self, i: &Inst) {
         // A concrete object seen as an interface is the same object.
         if let Inst::ToIface { dst, src } = i {
+            self.same_item(*dst, *src);
             if let Some(n) = self.frame.index.get(src).copied() {
                 self.frame.index.insert(*dst, n);
             }
@@ -473,7 +482,7 @@ impl Lowerer {
     }
 
     /// `obj` was filled with what another object holds.
-    fn copies(&mut self, obj: Value) {
+    pub(super) fn copies(&mut self, obj: Value) {
         let Some(&o) = self.frame.index.get(&obj) else {
             return;
         };

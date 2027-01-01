@@ -1,0 +1,4 @@
+corpus/errors/1879-flat-list-push-what-a-call-had.m31:12:13: what `first` returns cannot be built in a FlatList: it may return an object that exists already (line 8); put a copy in it with `clone(..)`
+   |
+12 | copies.push(first([Point(1, 2)]));
+   |             ^

@@ -1,0 +1,4 @@
+corpus/errors/1865-flat-list-of-enum.m31:7:1: a FlatList holds the items themselves, so they have to be structs with fields; `Tree` is an enum, whose variants differ in size: use `List<Tree>`
+  |
+7 | FlatList<Tree> trees = [];
+  | ^

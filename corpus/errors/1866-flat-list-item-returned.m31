@@ -1,0 +1,13 @@
+// An item is inside its list, and a caller could keep it.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+Point first(FlatList<Point> points) {
+    Point here = points[0];
+    print(here.xpos);
+    return here;
+}
+
+print(first([Point(1, 2)]).xpos);
