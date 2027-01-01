@@ -1,0 +1,19 @@
+// `slot` stays the name of place 0. What is there after the sort is another
+// item's content, so what was found out about `slot.at` is old.
+type Slot { int at; }
+int Slot.cmp(Slot other) {
+    return other.at - at;
+}
+int pick(FlatList<Slot> slots, List<int> held, bool is_sorting) {
+    Slot slot = slots[0];
+    if (slot.at >= 0 && slot.at < held.size()) {
+        if (is_sorting) {
+            slots.sort();
+        }
+        return held[slot.at];
+    }
+    return 0 - 1;
+}
+FlatList<Slot> slots = [Slot(1), Slot(7)];
+print(pick(slots, [10, 20], false));
+print(pick(slots, [10, 20], true));

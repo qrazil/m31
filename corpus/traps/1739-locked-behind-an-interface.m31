@@ -1,0 +1,18 @@
+// The store runs because of a call through an interface, while a `const`
+// block holds the object.
+interface Step { void run(); }
+type Count { int n = 0; }
+type Add { Count to; }
+void Add.run() {
+    to.n = to.n + 1;
+}
+void twice(List<Count> held, Step step) {
+    step.run();
+    const held {
+        step.run();
+    }
+}
+Count count = Count();
+twice([], Add(count));
+print(count.n);
+twice([count], Add(count));

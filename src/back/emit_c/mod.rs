@@ -29,6 +29,9 @@ pub fn emit(m: &Module) -> String {
     if !m.types.iter().any(TypeDef::is_arena) {
         o.push_str("#define RT_NO_ARENA 1\n");
     }
+    if crate::middle::ir::keep_checks() {
+        o.push_str("#define RT_KEEP_CHECKS 1\n");
+    }
     o.push_str("#include \"rt.h\"\n#include <stdint.h>\n#include <stdlib.h>\n\n");
 
     simd::emit_prelude_if_used(&mut o, m);

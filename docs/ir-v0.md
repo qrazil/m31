@@ -138,6 +138,28 @@ language; a call per add would be indefensible.
 Verified 2026-09-18: identical values and identical trap behaviour under gcc
 and clang at `-O0` and `-O2`, exit status 134, no warnings.
 
+**Checks that cannot fire** are removed by `src/middle/prove.rs`, from what
+`src/middle/facts.rs` knows of each number: its range, which comparisons
+hold where it is used, and how long an `Array`, a `str` and, between two
+changes, a `List` or `bytes` is. The instruction then says so: `iadd.plain`
+(`isub` `imul` `idiv` `irem` `ishl` `ishr` likewise, and `udiv` `urem` for two
+operands that are never negative) is the plain C operator on `int64_t`, and
+`rt_index_get_known_i` is `rt_index_get` with an index known to be in range
+(`v`: a value known to be a byte; `m`: an object known not to be locked).
+What a function is given is known too, because the program is complete:
+`src/middle/world.rs` collects what every call, return and store passes on,
+`src/middle/classes.rs` says which names can be one object, and
+`src/middle/locks.rs` which objects can be locked while a function runs.
+Nothing is ever assumed: a check stays wherever the proof is missing. A
+function of the runtime counts as one that changes every length and every
+field, and as one that may put anything into what it is given, until it is
+named in `SAFE_CALLS` (`src/middle/hoist.rs`) or in `KEEPS_FIRST`
+(`src/middle/classes.rs`). With
+`M31C_KEEP_CHECKS=assert` in the environment of `m31c`, the program makes the
+removed checks too, and one that fires ends it with `internal error: a
+removed check was needed`. That is a bug of the compiler, and the build to
+run the corpus with after a change to either file.
+
 **Consequence for the oracle:** Go wraps here, so an overflowing program
 cannot have a Go twin — the twin would print `-9223372036854775808` and be
 confidently wrong about us. Overflow cases live in `corpus/traps/` with an

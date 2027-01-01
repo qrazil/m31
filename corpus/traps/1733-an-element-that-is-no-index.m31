@@ -1,0 +1,22 @@
+// `follow` of corpus/core/1730. The element that is too large is stored
+// through another name of the array, in another function.
+void follow(Array<int> next, Array<int> seen) {
+    int at = 0;
+    for (int step in 0 .. 8) {
+        at = next[at];
+        seen[at] = step;
+    }
+}
+void spoil(Array<int> other, int at) {
+    other[at] = 8;
+}
+Array<int> next = [0; 8];
+for (int i in 0 .. 8) {
+    next[i] = (i + 3) & 7;
+}
+Array<int> seen = [0; 8];
+follow(next, seen);
+print(seen[3]);
+Array<int> same = next;
+spoil(same, 6);
+follow(next, seen);

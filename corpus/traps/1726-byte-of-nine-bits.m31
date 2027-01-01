@@ -1,0 +1,7 @@
+// A mask one bit wider than a byte.
+bytes out = [0; 3];
+List<int> xs = [1, 255, 256];
+for (int i in 0 .. 3) {
+    out[i] = xs[i] & 511;
+}
+print(out.hex());

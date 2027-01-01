@@ -353,8 +353,9 @@ name the chains. A directory and a
 dependency with the same name under one root are an error. `m31c -fmt [--check]
 -r <dir>` formats or checks every `.m31` file under a directory, skipping
 `.m31-deps`, `.git` and `target`. With `--fix` it also writes `const` before
-each parameter the function never changes (§4.2). It does not mark methods: a
-receiver that is never changed is left as it is.
+each parameter the function never changes (§4.2), and before a method that
+never changes the object it is called for. It does not mark the methods of an
+interface.
 
 Module names are therefore unique across a program: two files called
 `util.m31` in different directories are a collision rather than two modules,
@@ -2352,6 +2353,17 @@ unary `-`, on every target. Division and remainder by zero trap too, as does
 2^64 and need wrapping, so it exists — as the methods `wrapping_add`,
 `wrapping_sub` and `wrapping_mul` (§6.5a), whose names put every wrap in
 plain sight at the place it happens.
+
+The compiler leaves a check out where the program itself shows that it cannot
+fire: an index that a comparison keeps below the length, a sum of two small
+numbers. It looks at the whole program for that, so what every caller passes
+counts. What a program does is the same with and without the check. `m31c
+-emit-c FILE --verbose` lists the checks that are left in loops, each with its
+line, the reason and what would make it unnecessary:
+
+```text
+main.m31:12: the index is checked in a loop: it could be negative; test that it is `>= 0`
+```
 
 Overflow trapping is why an overflowing program cannot have a Go twin in the
 corpus: Go wraps, so the twin would be confidently wrong. Those cases live in

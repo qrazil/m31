@@ -1,0 +1,13 @@
+// `first_even` as in corpus/core/1730, and it can say that there is none.
+int first_even(Array<int> xs) {
+    for (int i in 0 .. xs.size()) {
+        if (xs[i] % 2 == 0) {
+            return i;
+        }
+    }
+    return 0 - 1;
+}
+Array<int> xs = [1, 2, 3];
+print(xs[first_even(xs)]);
+xs[1] = 5;
+print(xs[first_even(xs)]);

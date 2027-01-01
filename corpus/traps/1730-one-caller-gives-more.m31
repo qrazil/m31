@@ -1,0 +1,6 @@
+// `weight` of corpus/core/1730, called once with a number that is too large.
+int weight(int row, int column) {
+    return (row + column) * (row + column + 1) / 2 + row;
+}
+print(weight(3, 4));
+print(weight(0xFFFF_FFFF, 0xFFFF_FFFF));

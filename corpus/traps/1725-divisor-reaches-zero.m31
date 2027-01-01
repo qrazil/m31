@@ -1,0 +1,11 @@
+// The loop of corpus/core/1720 with `>=`.
+int quotients(int top) {
+    int total = 0;
+    int d = 5;
+    while (d >= 0) {
+        total = total ^ (top / d);
+        d = d - 1;
+    }
+    return total;
+}
+print(quotients(1000));

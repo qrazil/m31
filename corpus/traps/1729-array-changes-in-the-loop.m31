@@ -1,0 +1,13 @@
+// The name `xs` stands for a shorter array from the second round on.
+int up(Array<int> xs, Array<int> shorter) {
+    int total = 0;
+    int size = xs.size();
+    int i = 0;
+    while (i < size) {
+        total = total ^ xs[i];
+        xs = shorter;
+        i = i + 1;
+    }
+    return total;
+}
+print(up([3, 5, 7, 11], [1]));

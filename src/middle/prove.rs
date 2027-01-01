@@ -1,471 +1,220 @@
-//! Post-lowering IR pass: remove the bounds checks that the program's own
-//! comparisons already prove can never fire -- the Go
-//! `prove` pass's idea on a small scale (compiler_opt_audit.md item G).
+//! Post-lowering IR pass: remove the checks that the program itself rules
+//! out -- the Go `prove` pass's idea (compiler_opt_audit.md item G).
 //!
-//! Two kinds of fact, both read off SSA values, which never change:
+//! What is known of a function's numbers is in src/middle/facts.rs. This
+//! pass asks it, for each check, whether its condition can be false:
 //!
-//!   - **guards**: a block reached only through one arm of a `brif` on
-//!     `icmp a, b` knows that comparison's answer, and so does every block
-//!     it dominates. The lowering's `&&` merges a `false` into a block
-//!     parameter; a `brif` on such a parameter knows, on its true arm,
-//!     what every edge that can deliver `true` knew.
-//!   - **non-negative**: a value that can only ever hold 0 or more -- a
-//!     constant, a length, a byte, a sum or product of such values (an
-//!     overflow traps rather than wrapping, so a checked result that exists
-//!     is in range), a block parameter every edge feeds such a value, and a
-//!     load of an `int` field every store of the whole program writes such
-//!     a value to. Computed as the largest consistent set, which is sound
-//!     for these rules because each value is computed from values computed
-//!     before it: a loop counter that starts at 0 and only ever grows by 1
-//!     is non-negative on every iteration by induction.
+//!   - **bounds**: an index below the length and not negative. The access
+//!     keeps its name with `_known_` and the letter `i` behind it
+//!     (`ir::known_call`), and the emitter tells the runtime's accessor not
+//!     to look. The same goes for a byte's value (`v`).
+//!   - **overflow**: a `+`, `-`, `*`, `/` or `%` whose result fits and whose
+//!     divisor is not zero, and a shift by 0 to 63, becomes the plain C
+//!     operator (`ir::ArithOp::Plain`). Plain and **signed**: a loop counter
+//!     that is a wrapping unsigned sum is one gcc can no longer reason about
+//!     as a counter that never overflows, which cost sha1 11 %
+//!     (docs/perf-board.md, "JF2 measurements").
 //!
-//! What they remove:
+//! Every check that could fire still fires, at the same place. A build with
+//! `M31C_KEEP_CHECKS=assert` in the compiler's environment keeps the removed
+//! ones too, and ends the program with an internal error if one would have
+//! been needed (runtime/rt.h, RT_PROVEN).
 //!
-//!   - `rt_str_byte_at_ptr(p, n, i)` / `rt_str_byte_at(s, i)` where `i` is
-//!     non-negative and a guard says `i < m` for an `m` that is `s`'s
-//!     length (`rt_len` of the same `str`: a `str` never changes, so two
-//!     reads of its length are one number) becomes
-//!     `rt_str_byte_at_raw(p, i)`, a plain load.
-//!
-//! It does NOT turn a proven `+ 1` into a wrapping add, though the same
-//! guards prove it cannot overflow. Measured (docs/perf-board.md, "JF2
-//! measurements"): once src/middle/promote.rs has the field in a register,
-//! gcc already drops that check itself -- the scan loop's machine code was
-//! identical either way -- while the wrapping form cost sha1 11%, because a
-//! loop counter that is a wrapping unsigned sum is one gcc can no longer
-//! reason about as a signed counter that never overflows.
-//!
-//! Every check that could fire still fires, at the same place: a check is
-//! only removed where its condition is false on every execution.
+//! What a function is given by others is in src/middle/world.rs, and which
+//! objects can be locked where in src/middle/locks.rs: a store to one that
+//! cannot be is made without the test for it (`m`).
 
+use crate::middle::classes::Classes;
+use crate::middle::facts::{Facts, Flow, Lengths, Range};
 use crate::middle::ir::{
-    ArithOp, BlockId, Cmp, Func, Inst, IrTy, Module, StaticObj, StaticSlot, Term, Value,
+    keep_checks, known_call, ArithOp, Func, Inst, IrTy, Module, PlainOp, Value,
 };
-use crate::middle::loops::{new_value, predecessors, Doms};
-use std::collections::{HashMap, HashSet};
+use crate::middle::kept::{Kept, Places};
+use crate::middle::locks::Locks;
+use crate::middle::world::World;
 
-pub fn prove(m: &mut Module) {
-    let fields = nonneg_fields(m);
-    for f in &mut m.funcs {
-        prove_in_func(f, &fields);
-    }
-}
-
-/// `int` fields that hold a non-negative value at all times: every
-/// `StoreField` of the program to one stores a value `nonneg_values` (with
-/// its block's guards) proves non-negative, and no static instance holds a
-/// negative one. Largest fixpoint, like the per-value rule.
-fn nonneg_fields(m: &Module) -> HashSet<(u32, u32)> {
-    let mut fields: HashSet<(u32, u32)> = HashSet::new();
-    for (tid, t) in m.types.iter().enumerate() {
-        for (idx, (_, ty)) in t.fields.iter().enumerate() {
-            if *ty == IrTy::I64 {
-                fields.insert((tid as u32, idx as u32));
+/// With `places`, the checks that stay in loops are listed in `m.kept`.
+pub fn prove(m: &mut Module, places: Option<&Places>) {
+    let lengths = Lengths::new(m);
+    let flows: Vec<Flow> = (m.funcs.iter()).map(|f| Flow::new(f, &lengths)).collect();
+    let world = World::of(m, &flows);
+    let locks = Locks::of(m, &world.classes);
+    let mut kept = Kept::new();
+    let mut found: Vec<Vec<Change>> = Vec::new();
+    for (fi, flow) in flows.iter().enumerate() {
+        let mut out = Vec::new();
+        if world.reached(fi) {
+            let facts = Facts::new(fi, flow, &world);
+            let mut left = Vec::new();
+            changes(fi, &facts, &world, &locks, &mut out, &mut left);
+            if let Some(places) = places {
+                places.list(fi, m, &left, &mut kept);
             }
         }
+        found.push(out);
     }
-    for s in &m.statics {
-        if let StaticObj::Struct { tid, slots } = s {
-            for (idx, slot) in slots.iter().enumerate() {
-                if !matches!(slot, StaticSlot::Word(w) if *w >= 0) {
-                    fields.remove(&(*tid, idx as u32));
-                }
-            }
-        }
-    }
-    loop {
-        let mut bad: Vec<(u32, u32)> = Vec::new();
-        for f in &m.funcs {
-            let nn = nonneg_values(f, &fields);
-            let facts = Facts::new(f);
-            for b in &f.blocks {
-                for i in &b.insts {
-                    if let Inst::StoreField { tid, idx, val, .. } = i {
-                        let key = (*tid, *idx);
-                        if fields.contains(&key) && !facts.nonneg(b.id, *val, &nn, f) {
-                            bad.push(key);
-                        }
-                    }
-                }
-            }
-        }
-        if bad.is_empty() {
-            return fields;
-        }
-        for k in bad {
-            fields.remove(&k);
+    m.kept = kept;
+    for (f, found) in m.funcs.iter_mut().zip(found) {
+        for c in found {
+            c.apply(f);
         }
     }
 }
 
-/// The values of `f` that are never negative, given the fields that are
-/// not (see the file comment).
-fn nonneg_values(f: &Func, fields: &HashSet<(u32, u32)>) -> HashSet<Value> {
-    // Every incoming argument of every block parameter.
-    let mut incoming: HashMap<Value, Vec<Value>> = HashMap::new();
-    for b in &f.blocks {
-        let mut edge = |to: BlockId, args: &[Value]| {
-            let params = &f.blocks[to.0 as usize].params;
-            for (p, a) in params.iter().zip(args) {
-                incoming.entry(*p).or_default().push(*a);
-            }
-        };
-        match &b.term {
-            Term::Jump { to, args } => edge(*to, args),
-            Term::Brif {
-                then,
-                then_args,
-                els,
-                els_args,
-                ..
-            } => {
-                edge(*then, then_args);
-                edge(*els, els_args);
-            }
-            Term::Ret { .. } => {}
-        }
-    }
-    // Start from every `int` value that is not a parameter of the entry
-    // block, and remove what its definition does not justify until nothing
-    // changes.
-    let mut set: HashSet<Value> = HashSet::new();
-    let mut defs: HashMap<Value, &Inst> = HashMap::new();
-    for b in &f.blocks {
-        if b.id != f.entry {
-            for &p in &b.params {
-                if f.ty_of(p) == IrTy::I64 && incoming.contains_key(&p) {
-                    set.insert(p);
-                }
-            }
-        }
-        for i in &b.insts {
-            for d in crate::middle::loops::inst_dsts(i) {
-                if f.ty_of(d) == IrTy::I64 {
-                    set.insert(d);
-                    defs.insert(d, i);
-                }
-            }
-        }
-    }
-    loop {
-        let justified = |v: &Value, set: &HashSet<Value>| -> bool {
-            if let Some(args) = incoming.get(v) {
-                if !defs.contains_key(v) {
-                    return args.iter().all(|a| set.contains(a));
-                }
-            }
-            match defs.get(v) {
-                Some(Inst::IConst { val, .. }) => *val >= 0,
-                Some(Inst::Arith { op, lhs, rhs, .. }) => match op {
-                    ArithOp::Add | ArithOp::Mul => set.contains(lhs) && set.contains(rhs),
-                    ArithOp::And => set.contains(lhs) || set.contains(rhs),
-                    _ => false,
-                },
-                Some(Inst::BitCount { .. }) => true,
-                Some(Inst::LoadField { tid, idx, .. }) => fields.contains(&(*tid, *idx)),
-                Some(Inst::Call { func, .. }) => matches!(
-                    func.as_str(),
-                    "rt_len"
-                        | "rt_len_of"
-                        | "rt_bytes_len"
-                        | "rt_map_len"
-                        | "rt_str_byte_at"
-                        | "rt_str_byte_at_ptr"
-                        | "rt_str_byte_at_raw"
-                        | "rt_bytes_get"
-                        | "rt_bytes_get_at"
-                ),
-                _ => false,
-            }
-        };
-        let drop: Vec<Value> = set
-            .iter()
-            .copied()
-            .filter(|v| !justified(v, &set))
-            .collect();
-        if drop.is_empty() {
-            return set;
-        }
-        for v in drop {
-            set.remove(&v);
-        }
-    }
-}
-
-/// `a <op> b` holds, normalised to `Lt`, `Le`, `Eq` or `Ne`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Fact {
-    cmp: Cmp,
-    a: Value,
-    b: Value,
-}
-
-fn fact(cmp: Cmp, a: Value, b: Value, holds: bool) -> Fact {
-    let cmp = if holds {
-        cmp
-    } else {
-        match cmp {
-            Cmp::Eq => Cmp::Ne,
-            Cmp::Ne => Cmp::Eq,
-            Cmp::Lt => Cmp::Ge,
-            Cmp::Le => Cmp::Gt,
-            Cmp::Gt => Cmp::Le,
-            Cmp::Ge => Cmp::Lt,
-        }
-    };
-    match cmp {
-        Cmp::Gt => Fact {
-            cmp: Cmp::Lt,
-            a: b,
-            b: a,
-        },
-        Cmp::Ge => Fact {
-            cmp: Cmp::Le,
-            a: b,
-            b: a,
-        },
-        c => Fact { cmp: c, a, b },
-    }
-}
-
-/// The guards of every block (see the file comment).
-struct Facts {
-    at: HashMap<BlockId, HashSet<Fact>>,
-    consts: HashMap<Value, i64>,
-    lens: HashMap<Value, Value>,
-}
-
-impl Facts {
-    fn new(f: &Func) -> Facts {
-        let doms = Doms::new(f);
-        let preds = predecessors(f);
-        let mut cmps: HashMap<Value, (Cmp, Value, Value)> = HashMap::new();
-        let mut bools: HashMap<Value, bool> = HashMap::new();
-        let mut consts: HashMap<Value, i64> = HashMap::new();
-        let mut lens: HashMap<Value, Value> = HashMap::new();
-        for b in &f.blocks {
-            for i in &b.insts {
+/// Take out each `rt_check_mutable` of an object that nothing in the program
+/// locks. Before the passes over loops, which a check can hold up.
+pub fn drop_lock_checks(m: &mut Module) {
+    let classes = Classes::of(m);
+    let locks = Locks::of(m, &classes);
+    for (fi, f) in m.funcs.iter_mut().enumerate() {
+        let types = &f.types;
+        for b in &mut f.blocks {
+            let mut k = 0;
+            b.insts.retain_mut(|i| {
+                k += 1;
                 match i {
-                    Inst::ICmp { dst, cmp, lhs, rhs } if f.ty_of(*lhs) == IrTy::I64 => {
-                        cmps.insert(*dst, (*cmp, *lhs, *rhs));
+                    Inst::Call { func, args, .. } if func == "rt_check_mutable" => {
+                        let (at, t) = ((fi, b.id.0, k - 1), types[args[0].0 as usize]);
+                        locks.may_hold(&classes, at, args[0], t) || unneeded(func)
                     }
-                    Inst::BConst { dst, val } => {
-                        bools.insert(*dst, *val);
-                    }
-                    Inst::IConst { dst, val } => {
-                        consts.insert(*dst, *val);
-                    }
-                    Inst::Call {
-                        dst: Some(d),
-                        func,
-                        args,
-                    } if func == "rt_len" => {
-                        lens.insert(*d, args[0]);
-                    }
-                    _ => {}
+                    _ => true,
                 }
-            }
+            });
         }
-        // The facts an edge `from -> to` (arm `then`) adds, when `to` has no
-        // other predecessor.
-        let edge_facts = |from: BlockId,
-                          cond: Value,
-                          holds: bool,
-                          end_of: &dyn Fn(BlockId) -> HashSet<Fact>|
-         -> HashSet<Fact> {
-            let mut out = HashSet::new();
-            if let Some(&(c, a, b)) = cmps.get(&cond) {
-                out.insert(fact(c, a, b, holds));
-                return out;
-            }
-            // `x && y` lowered: the true arm of a branch on a merge
-            // parameter knows what every edge that can feed it `true` knew.
-            // Only a parameter of the branching block itself, so nothing runs
-            // between the edge that delivered it and the branch; and only
-            // edges that are not back edges into it, whose facts could be
-            // about an earlier instance of a value the block redefines.
-            if holds {
-                if let Some((m, pos)) = param_of(f, cond).filter(|(m, _)| *m == from) {
-                    let mut acc: Option<HashSet<Fact>> = None;
-                    for &p in preds.get(&m).map(|v| v.as_slice()).unwrap_or(&[]) {
-                        if doms.dominates(m, p) {
-                            acc = Some(HashSet::new());
-                            continue;
+    }
+}
+
+/// Mark an `rt_check_mutable` as removed; whether it stays as an assertion.
+pub fn unneeded(func: &mut String) -> bool {
+    *func = MUTABLE_KNOWN.to_string();
+    keep_checks()
+}
+
+pub const MUTABLE_KNOWN: &str = "rt_check_mutable_known_m";
+
+/// An instruction that needs less of a check than it makes.
+struct Change {
+    at: (usize, usize),
+    to: To,
+}
+
+enum To {
+    Plain(PlainOp),
+    Known(String),
+}
+
+impl Change {
+    fn apply(self, f: &mut Func) {
+        match (&mut f.blocks[self.at.0].insts[self.at.1], self.to) {
+            (Inst::Arith { op, .. }, To::Plain(p)) => *op = ArithOp::Plain(p),
+            (Inst::Call { func, .. }, To::Known(name)) => *func = name,
+            _ => unreachable!("a change is made where it was found"),
+        }
+    }
+}
+
+/// A check that has to stay, and what is known of what it checks.
+pub enum Left {
+    Arith(ArithOp, Range, Range),
+    Index(Range),
+    Byte,
+    Lock(Value),
+}
+
+fn changes(
+    fi: usize,
+    facts: &Facts,
+    world: &World,
+    locks: &Locks,
+    out: &mut Vec<Change>,
+    left: &mut Vec<((usize, usize), Left)>,
+) {
+    let f = &world.m.funcs[fi];
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for (k, i) in b.insts.iter().enumerate() {
+            let at = (b.id.0, k);
+            let mut stays = |why: Left| left.push(((bi, k), why));
+            let to = match i {
+                Inst::Arith { dst, op, lhs, rhs } if f.ty_of(*dst) == IrTy::I64 => {
+                    let Some(checked) = PlainOp::of(*op, false) else {
+                        continue;
+                    };
+                    match facts.cannot_trap(*op, *lhs, *rhs, at) {
+                        Some(positive) => {
+                            PlainOp::of(*op, positive).or(Some(checked)).map(To::Plain)
                         }
-                        for arg in edge_args_to(&f.blocks[p.0 as usize].term, m) {
-                            let a = arg[pos];
-                            if bools.get(&a) == Some(&false) {
-                                continue;
-                            }
-                            let mut here = end_of(p);
-                            if let Some(&(c, x, y)) = cmps.get(&a) {
-                                here.insert(fact(c, x, y, true));
-                            }
-                            acc = Some(match acc {
-                                None => here,
-                                Some(s) => s.intersection(&here).copied().collect(),
-                            });
+                        None => {
+                            stays(Left::Arith(
+                                *op,
+                                facts.range(*lhs, at),
+                                facts.range(*rhs, at),
+                            ));
+                            None
                         }
                     }
-                    return acc.unwrap_or_default();
                 }
-            }
-            out
-        };
-        let mut at: HashMap<BlockId, HashSet<Fact>> = HashMap::new();
-        // Dominator-tree order (reverse postorder) so a block's dominators,
-        // and the predecessors of the blocks the `&&` rule looks at, are
-        // done first wherever they can be.
-        for b in crate::middle::loops::reverse_postorder(f) {
-            let mut s: HashSet<Fact> = HashSet::new();
-            // Inherit the immediate dominator's facts: walk up to it.
-            if let Some(d) = idom_of(&doms, f, b) {
-                if let Some(ds) = at.get(&d) {
-                    s.extend(ds.iter().copied());
-                }
-            }
-            let ps = preds.get(&b).cloned().unwrap_or_default();
-            if ps.len() == 1 {
-                let p = ps[0];
-                if let Term::Brif {
-                    cond, then, els, ..
-                } = &f.blocks[p.0 as usize].term
-                {
-                    if then != els {
-                        let end_of = |x: BlockId| at.get(&x).cloned().unwrap_or_default();
-                        s.extend(edge_facts(p, *cond, *then == b, &end_of));
-                    }
-                }
-            }
-            at.insert(b, s);
-        }
-        Facts { at, consts, lens }
-    }
-
-    fn is_const(&self, v: Value, pred: impl Fn(i64) -> bool) -> bool {
-        self.consts.get(&v).is_some_and(|c| pred(*c))
-    }
-
-    /// `v >= 0` at block `b`.
-    fn nonneg(&self, b: BlockId, v: Value, nn: &HashSet<Value>, f: &Func) -> bool {
-        if nn.contains(&v) || f.ty_of(v) != IrTy::I64 {
-            return nn.contains(&v);
-        }
-        self.at.get(&b).is_some_and(|s| {
-            s.iter().any(|x| {
-                x.b == v
-                    && ((x.cmp == Cmp::Le && (nn.contains(&x.a) || self.is_const(x.a, |c| c >= 0)))
-                        || (x.cmp == Cmp::Lt
-                            && (nn.contains(&x.a) || self.is_const(x.a, |c| c >= -1))))
-            })
-        })
-    }
-
-    /// Whether `a` and `b` are the same `str`'s length.
-    fn same_len(&self, a: Value, b: Value) -> bool {
-        a == b || matches!((self.lens.get(&a), self.lens.get(&b)), (Some(x), Some(y)) if x == y)
-    }
-
-    /// `i < len` at block `b`, for a `len` that is a `str`'s length.
-    fn below(&self, b: BlockId, i: Value, len: Value) -> bool {
-        self.at.get(&b).is_some_and(|s| {
-            s.iter()
-                .any(|x| x.cmp == Cmp::Lt && x.a == i && self.same_len(x.b, len))
-        })
-    }
-}
-
-fn idom_of(doms: &Doms, f: &Func, b: BlockId) -> Option<BlockId> {
-    if b == f.entry {
-        return None;
-    }
-    doms.idom(b)
-}
-
-/// The block whose parameter `v` is, and its position.
-fn param_of(f: &Func, v: Value) -> Option<(BlockId, usize)> {
-    f.blocks
-        .iter()
-        .find_map(|b| b.params.iter().position(|p| *p == v).map(|i| (b.id, i)))
-}
-
-/// The argument lists of every edge of `t` into `to`.
-fn edge_args_to(t: &Term, to: BlockId) -> Vec<Vec<Value>> {
-    match t {
-        Term::Jump { to: x, args } if *x == to => vec![args.clone()],
-        Term::Brif {
-            then,
-            then_args,
-            els,
-            els_args,
-            ..
-        } => {
-            let mut v = Vec::new();
-            if *then == to {
-                v.push(then_args.clone());
-            }
-            if *els == to {
-                v.push(els_args.clone());
-            }
-            v
-        }
-        _ => vec![],
-    }
-}
-
-fn prove_in_func(f: &mut Func, fields: &HashSet<(u32, u32)>) {
-    let nn = nonneg_values(f, fields);
-    let facts = Facts::new(f);
-    for bi in 0..f.blocks.len() {
-        let b = f.blocks[bi].id;
-        let insts = std::mem::take(&mut f.blocks[bi].insts);
-        let mut out = Vec::with_capacity(insts.len());
-        for mut i in insts {
-            match &mut i {
-                Inst::Call {
-                    dst: Some(d),
-                    func,
-                    args,
-                } if func == "rt_str_byte_at_ptr" => {
-                    let (p, n, ix) = (args[0], args[1], args[2]);
-                    if facts.nonneg(b, ix, &nn, f) && facts.below(b, ix, n) {
-                        i = Inst::Call {
-                            dst: Some(*d),
-                            func: "rt_str_byte_at_raw".to_string(),
-                            args: vec![p, ix],
+                Inst::Call { func, args, .. } if known_call(func).is_none() => {
+                    let mut known = String::new();
+                    if let Some((index, len)) = index_of(func) {
+                        let i = args[index];
+                        let below = match len {
+                            Len::At(n) => facts.at_most(i, args[n], -1, at),
+                            Len::Own => facts.below_len(i, args[0], at),
                         };
+                        if below && facts.range(i, at).lo >= 0 {
+                            known.push('i');
+                        } else {
+                            stays(Left::Index(facts.range(i, at)));
+                        }
                     }
-                }
-                Inst::Call {
-                    dst: Some(d),
-                    func,
-                    args,
-                } if func == "rt_str_byte_at" => {
-                    let (s, ix) = (args[0], args[1]);
-                    let len_of_s = facts.at.get(&b).is_some_and(|fs| {
-                        fs.iter().any(|x| {
-                            x.cmp == Cmp::Lt && x.a == ix && facts.lens.get(&x.b) == Some(&s)
-                        })
-                    });
-                    if len_of_s && facts.nonneg(b, ix, &nn, f) {
-                        let d = *d;
-                        let p = new_value(f, IrTy::I64);
-                        out.push(Inst::Call {
-                            dst: Some(p),
-                            func: "rt_str_data_addr".to_string(),
-                            args: vec![s],
-                        });
-                        i = Inst::Call {
-                            dst: Some(d),
-                            func: "rt_str_byte_at_raw".to_string(),
-                            args: vec![p, ix],
-                        };
+                    if matches!(func.as_str(), "rt_bytes_set" | "rt_bytes_set_at") {
+                        let v = *args.last().expect("the byte to store");
+                        if facts.range(v, at).within(Range::new(0, 255)) {
+                            known.push('v');
+                        } else {
+                            stays(Left::Byte);
+                        }
                     }
+                    let sets = matches!(
+                        func.as_str(),
+                        "rt_index_set" | "rt_index_set_at" | "rt_bytes_set" | "rt_bytes_set_at"
+                    );
+                    if sets {
+                        let (place, t) = ((fi, b.id.0, k), f.ty_of(args[0]));
+                        if !locks.may_hold(&world.classes, place, args[0], t) {
+                            known.push('m');
+                        }
+                    }
+                    if func == "rt_check_mutable" || sets && !known.ends_with('m') {
+                        stays(Left::Lock(args[0]));
+                    }
+                    (!known.is_empty()).then(|| To::Known(format!("{func}_known_{known}")))
                 }
-                _ => {}
+                _ => None,
+            };
+            if let Some(to) = to {
+                out.push(Change { at: (bi, k), to });
             }
-            out.push(i);
         }
-        f.blocks[bi].insts = out;
     }
+}
+
+/// Where an access has the length it checks against.
+enum Len {
+    /// In an argument.
+    At(usize),
+    /// In the object, the first argument.
+    Own,
+}
+
+/// Which argument of an access is the index.
+fn index_of(func: &str) -> Option<(usize, Len)> {
+    debug_assert!(known_call(func).is_none(), "{func} is proven already");
+    Some(match func {
+        "rt_index_get" | "rt_index_set" | "rt_bytes_get" | "rt_bytes_set" | "rt_str_byte_at"
+        | "rt_flat_at" => (1, Len::Own),
+        "rt_index_get_at" | "rt_bytes_get_at" | "rt_str_byte_at_ptr" => (2, Len::At(1)),
+        "rt_index_set_at" | "rt_bytes_set_at" => (3, Len::At(2)),
+        _ => return None,
+    })
 }

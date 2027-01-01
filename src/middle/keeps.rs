@@ -268,7 +268,7 @@ fn runtime(func: &str) -> Runtime {
         // Copies deeply, or freezes in place and gives back the same object.
         // `rt_view` gives the same object back, and stands only where nothing
         // changes, keeps or returns it (src/middle/views.rs, `view_locals`).
-        "rt_snapshot" | "rt_view" => Runtime::Reads,
+        "rt_snapshot" | "rt_view" | super::prove::MUTABLE_KNOWN => Runtime::Reads,
         // The list of objects `rt_freeze_enter` gives back ends with the
         // block, on every way out of it.
         "rt_freeze_enter" | "rt_freeze_leave" | "rt_check_mutable" | "rt_is_mutable"

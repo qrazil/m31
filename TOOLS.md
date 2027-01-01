@@ -69,6 +69,7 @@ Run the gates as `GATE_LOAD_BASE=origin/master ./dev gates-quick` (or
 | `gates.sh [--quick]` | every gate; `GATE_LOAD=auto\|1\|0` controls the load-suite gate; `xfail` lines print XFAIL/XPASS and are not counted |
 | `scripts/run.sh` | the differential corpus |
 | `scripts/one.sh [--sanitize] <case>... \| @FILE` | the named corpus cases (or those FILE lists) with run.sh semantics; `--sanitize` runs scripts/sanitize.sh over the same set (`TMPDIR=$PWD/tmp/<label>`) |
+| `M31C_KEEP_CHECKS=assert` before any of these | `m31c` keeps the checks it proved unnecessary, each as an assertion about the compiler: `internal error: a removed check was needed` is a bug in src/middle/facts.rs |
 | `scripts/sanitize.sh` | every corpus program under ASan+UBSan |
 | `scripts/bench.sh` | bench/* vs C/Go/Python, best wall clock |
 | `bench/parity/selftest.sh [--time] [workload...]` | every parity workload's m31 program and C twin (each `c_variants` line) print `expected.txt`; runs `check.sh` hooks; `--time` adds one-run user CPU; heavy 2G; see `bench/parity/README.md` |

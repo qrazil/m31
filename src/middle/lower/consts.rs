@@ -497,6 +497,12 @@ impl Lowerer {
         self.is_managed(ty) && self.underlying(ty) != Ty::Str
     }
 
+    /// Whether `const` before a parameter of this type is allowed and says
+    /// something.
+    pub(super) fn can_be_view(&self, ty: Ty) -> bool {
+        self.const_snapshots(ty) && !self.is_const_type(ty) && self.resource_in(ty).is_none()
+    }
+
     /// Refuse a `const` local of a type whose values can own a resource.
     ///
     /// A resource is what a destructor releases, and a value that owns one

@@ -1,0 +1,9 @@
+// `||` where corpus/core/1720 has `&&`: neither side is known to hold.
+int between(bytes text, int at) {
+    if (at >= 0 || at < text.size()) {
+        return text[at];
+    }
+    return 0 - 1;
+}
+print(between([7, 8, 9], 2));
+print(between([7, 8, 9], 3));
