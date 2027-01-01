@@ -441,6 +441,24 @@ impl TypeDef {
                 .unwrap_or(false)
     }
 
+    /// The variant of this **boxed** enum that is `NULL` instead of an
+    /// object: the payload-free one, if there is exactly one. `Option.None`,
+    /// a tree's `Leaf` and a list's `End` are what it is for: testing for
+    /// one reads no memory.
+    ///
+    /// Only inside a value of the enum's own type. In an interface value the
+    /// object is never `NULL`, so `Inst::ToIface` puts the variant's shared
+    /// static object there (`is_immortal_variant`). A method called through
+    /// the interface gets that object as `this`, so a value of this type can
+    /// be either of the two, and a read of the tag accepts both.
+    pub fn null_variant(&self) -> Option<usize> {
+        let mut free = (0..self.variants.len()).filter(|k| self.is_immortal_variant(*k));
+        match (free.next(), free.next()) {
+            (Some(k), None) => Some(k),
+            _ => None,
+        }
+    }
+
     /// Whether variant `tag` is the OS-errno passthrough variant of one of
     /// the three stdlib error enums the compiler special-cases by name --
     /// `io#Error`, `net#Error`, `term#Error` -- each of which has exactly

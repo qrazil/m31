@@ -2,7 +2,7 @@
 
 use super::types::{
     boxed_tag, elem_info, emit_enum_slot_switch_on, from_slot, object, release, retain, to_slot,
-    type_info, typed,
+    type_info, typed, value_tag,
 };
 use super::*;
 use crate::middle::ir::{BitCount, Rt};
@@ -305,7 +305,13 @@ pub(super) fn emit_inst(
             // one construction from another, so every one of them yields the
             // same shared, immortal object instead of a fresh `rt_alloc` --
             // see `TypeDef::is_immortal_variant` (docs/perf-board.md item 5).
-            // `Option.None` is the case this exists for.
+            // If it is the enum's only one, not even that: NULL says it
+            // (`TypeDef::null_variant`). `Option.None` is the case this
+            // exists for.
+            if types[*tid as usize].null_variant() == Some(*tag as usize) {
+                writeln!(o, "    {dst} = NULL;").unwrap();
+                return;
+            }
             if types[*tid as usize].is_immortal_variant(*tag as usize) {
                 writeln!(o, "    {dst} = &imm_T{tid}_v{tag}.hdr;").unwrap();
                 return;
@@ -344,8 +350,7 @@ pub(super) fn emit_inst(
                 return;
             }
             let t = &types[*tid as usize];
-            let tag = boxed_tag(t, &format!("((T{tid} *){obj})"));
-            writeln!(o, "    {dst} = {tag};").unwrap();
+            writeln!(o, "    {dst} = {};", value_tag(t, *tid, &obj.to_string())).unwrap();
         }
         Inst::EnumPayload {
             dst,
@@ -377,6 +382,12 @@ pub(super) fn emit_inst(
         Inst::EnumClone { dst, src, tid } => {
             let t = &types[*tid as usize];
             let ti = hw.sites.ti(*tid, hw.loc);
+            // NULL has no second object, and needs none.
+            let nullable = t.null_variant().is_some();
+            if nullable {
+                writeln!(o, "    {dst} = NULL;").unwrap();
+                writeln!(o, "    if ({src} != NULL) {{").unwrap();
+            }
             writeln!(o, "    {dst} = rt_alloc(sizeof(T{tid}), {ti});").unwrap();
             let to = boxed_tag(t, &format!("((T{tid} *){dst})"));
             let from = boxed_tag(t, &format!("((T{tid} *){src})"));
@@ -386,9 +397,14 @@ pub(super) fn emit_inst(
                 // and copying the whole of it copies that.
                 writeln!(o, "    ((T{tid} *){dst})->u = ((T{tid} *){src})->u;").unwrap();
             }
-            emit_enum_slot_switch_on(o, t, dst, *tid, |p, _, ty| format!("{};", retain(p, ty)));
+            emit_enum_slot_switch_on(o, t, dst, *tid, |p, _, ty| {
+                format!("{};", retain(types, p, ty))
+            });
             // Heap watch: the clone holds what the original did.
             writeln!(o, "    rt_hw_fresh({dst});").unwrap();
+            if nullable {
+                writeln!(o, "    }}").unwrap();
+            }
         }
         Inst::EnumTake { obj, tid, tag, idx } => {
             // The slot's +1 has gone to whoever read it; clearing it is what
@@ -431,7 +447,16 @@ pub(super) fn emit_inst(
             let IrTy::Ref(Rt::User(tid)) = f.ty_of(*src) else {
                 unreachable!("only a declared type has methods");
             };
-            writeln!(o, "    {dst}.o = {src};").unwrap();
+            // An interface value always has an object, whose method may be
+            // the first thing asked of it (`TypeDef::null_variant`).
+            match types[tid as usize].null_variant() {
+                Some(k) => writeln!(
+                    o,
+                    "    {dst}.o = {src} != NULL ? {src} : &imm_T{tid}_v{k}.hdr;"
+                )
+                .unwrap(),
+                None => writeln!(o, "    {dst}.o = {src};").unwrap(),
+            }
             writeln!(o, "    {dst}.vt = &vt_T{tid}.h;").unwrap();
         }
         Inst::CallIface {
@@ -483,7 +508,7 @@ pub(super) fn emit_inst(
         // (`emit_value_enums`, docs/value-enums.md §7).
         Inst::RcInc { val } => match f.ty_of(*val) {
             IrTy::Val(t) => writeln!(o, "    rcv_inc_T{t}({val});").unwrap(),
-            t => writeln!(o, "    {};", retain(&val.to_string(), t)).unwrap(),
+            t => writeln!(o, "    {};", retain(types, &val.to_string(), t)).unwrap(),
         },
         Inst::RcDec { val } => match f.ty_of(*val) {
             IrTy::Val(t) => writeln!(o, "    rcv_dec_T{t}({val});").unwrap(),

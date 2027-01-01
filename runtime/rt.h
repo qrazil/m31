@@ -303,6 +303,11 @@ struct TypeInfo {
  * `val_ty` in Map), an interface value by its method table. So every
  * function that may release, walk or copy an object takes its type as well.
  *
+ * An enum with exactly one payload-free variant has no object for it: that
+ * variant is NULL (`TypeDef::null_variant`, src/middle/ir.rs). rc_inc and
+ * rc_dec do not test for it -- emitted code does, for those types and no
+ * others -- but everything else here that is given a value accepts it.
+ *
  * A heap watch build keeps the type in `hw`, and one that is also built with
  * -DRC_DEBUG checks it against the type each release was given
  * (RT_CHECK_TY). */
@@ -1719,7 +1724,7 @@ void rt_hw_store_elem_slow(Obj *o, int64_t i, Obj *v);
 
 static inline bool rt_hw_store_needs(const Obj *h, const Obj *v) {
     unsigned w = __atomic_load_n(&rt_hw_watch, __ATOMIC_RELAXED);
-    if (__builtin_expect(w == 0, 1)) return false;
+    if (__builtin_expect(w == 0, 1) || v == NULL) return false;
     /* The EPOCH fields compared in place: a larger one outlives more. An
      * immortal value never needs adopting. */
     return (w & RT_HW_WATCH_TRACE) != 0 ||

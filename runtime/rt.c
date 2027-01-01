@@ -439,7 +439,7 @@ static void held_visit(void *ctx, Obj *c, const TypeInfo *ty) {
 
 int64_t rt_freeze_enter(Obj *o, const TypeInfo *ty) {
     /* An immortal object always has RC_F_FROZEN set too. */
-    if ((o->flags & RC_F_FROZEN) != 0 || ty == &rt_str_type) return 0;
+    if (o == NULL || (o->flags & RC_F_FROZEN) != 0 || ty == &rt_str_type) return 0;
     o->flags |= RC_HELD_BITS;
     if (ty->walk == NULL) return 1;
     Held *h = malloc(sizeof(Held) + 16 * sizeof(RtTyped));
@@ -1088,8 +1088,9 @@ void rt_print_str(Obj *o) {
 /* ---- collections ------------------------------------------------------ */
 
 /* A slot of a collection, or of a channel's buffer, counted, released and
- * walked by the collection's element type (rt.h, Arr). A slot can be NULL
- * only in an array a literal has not filled yet (rt_array_blank). */
+ * walked by the collection's element type (rt.h, Arr). A slot can be NULL:
+ * an enum's NULL variant (rt.h, struct Obj), or an array a literal has not
+ * filled yet (rt_array_blank). */
 
 /* Slots one element takes. */
 static inline int64_t elem_slots(const TypeInfo *elem) {
@@ -3053,7 +3054,7 @@ static void reach_free(Reach *r) {
 }
 
 void rt_check_unique(Obj *o, const TypeInfo *ty) {
-    if ((o->flags & RC_F_IMMORTAL) != 0) return;
+    if (o == NULL || (o->flags & RC_F_IMMORTAL) != 0) return;
 
     /* The common case by far: a leaf the mover alone holds. Answer it
      * without allocating anything. The frozen flag is not part of the count
@@ -3278,7 +3279,7 @@ static void refuse_resource(const TypeInfo *ty) {
 }
 
 Obj *rt_snapshot(Obj *o, const TypeInfo *ty) {
-    if (rc_permanent(o) || ty == &rt_str_type) return o;
+    if (o == NULL || rc_permanent(o) || ty == &rt_str_type) return o;
     if (ty->walk == NULL) {
         refuse_resource(ty);
         /* A leaf a block froze takes the copy below. */

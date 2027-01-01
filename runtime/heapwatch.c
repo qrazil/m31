@@ -1746,8 +1746,8 @@ static void hw_fresh_collection(Obj *o) {
         Map *m = (Map *)o;
         for (int64_t i = 0; i < m->cap; i++) {
             if (m->slots[i].state != SLOT_FULL) continue;
-            if (m->key_ty != NULL) hw_trace_store(o, (Obj *)(intptr_t)m->slots[i].k, HW_WHERE_KEY);
-            if (m->val_ty != NULL) hw_trace_store(o, (Obj *)(intptr_t)m->slots[i].v, HW_WHERE_VALUE);
+            if (m->key_ty != NULL && m->slots[i].k != 0) hw_trace_store(o, (Obj *)(intptr_t)m->slots[i].k, HW_WHERE_KEY);
+            if (m->val_ty != NULL && m->slots[i].v != 0) hw_trace_store(o, (Obj *)(intptr_t)m->slots[i].v, HW_WHERE_VALUE);
         }
     }
 }

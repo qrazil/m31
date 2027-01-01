@@ -55,16 +55,34 @@ pub(super) fn object(expr: &str, t: IrTy) -> String {
     }
 }
 
-/// The call that takes one more reference to `expr`.
-pub(super) fn retain(expr: &str, t: IrTy) -> String {
+/// `stmt`, which needs the object in `expr`, made conditional on there being
+/// one: a value of an enum with a `NULL` variant (`TypeDef::null_variant`)
+/// may have none.
+fn if_any(types: &[TypeDef], expr: &str, t: IrTy, stmt: String) -> String {
     match t {
-        IrTy::Ref(Rt::Chan(_)) => format!("rt_chan_retain({expr})"),
-        _ => format!("rc_inc({})", object(expr, t)),
+        IrTy::Ref(Rt::User(i)) if types[i as usize].null_variant().is_some() => {
+            format!("if ({expr} != NULL) {stmt}")
+        }
+        _ => stmt,
     }
 }
 
-/// The call that gives up a reference to `expr`.
+/// The statement that takes one more reference to `expr`.
+pub(super) fn retain(types: &[TypeDef], expr: &str, t: IrTy) -> String {
+    let call = match t {
+        IrTy::Ref(Rt::Chan(_)) => format!("rt_chan_retain({expr})"),
+        _ => format!("rc_inc({})", object(expr, t)),
+    };
+    if_any(types, expr, t, call)
+}
+
+/// The statement that gives up a reference to `expr`.
 pub(super) fn release(types: &[TypeDef], expr: &str, t: IrTy) -> String {
+    if_any(types, expr, t, release_object(types, expr, t))
+}
+
+/// `release` where `expr` is known not to be `NULL`.
+fn release_object(types: &[TypeDef], expr: &str, t: IrTy) -> String {
     match t {
         IrTy::Ref(Rt::Chan(_)) => format!("rt_chan_release({expr})"),
         _ => format!("rc_dec({})", typed(types, expr, t)),
@@ -198,7 +216,8 @@ pub(super) fn emit_type_support(o: &mut String, m: &Module, sites: &heapwatch::S
             // which clears the slot so that this release does not run on a
             // value the enum no longer owns.
             emit_enum_slot_switch(o, t, |p, _, ty| {
-                format!("if ({} != NULL) {};", object(p, ty), release(types, p, ty))
+                let gone = release_object(types, p, ty);
+                format!("if ({} != NULL) {gone};", object(p, ty))
             });
         }
         for (fname, fty) in &t.fields {
@@ -443,7 +462,7 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
                     if let Some(k) = var.payload.iter().position(|p| p.is_managed()) {
                         let (p, ty) = (format!("v.u.v{tag}.p{k}"), var.payload[k]);
                         let op = match name {
-                            "inc" => retain(&p, ty),
+                            "inc" => retain(&m.types, &p, ty),
                             _ => release(&m.types, &p, ty),
                         };
                         writeln!(o, "    case {tag}: {op}; break;").unwrap();
@@ -464,6 +483,15 @@ pub(super) fn emit_value_enums(o: &mut String, m: &Module) {
     }
     if m.types.iter().any(|t| t.is_value) {
         o.push('\n');
+    }
+}
+
+/// The C expression for the variant of `obj`, a value of boxed enum `tid`.
+pub(super) fn value_tag(t: &TypeDef, tid: u32, obj: &str) -> String {
+    let tag = boxed_tag(t, &format!("((T{tid} *){obj})"));
+    match t.null_variant() {
+        Some(k) => format!("{obj} == NULL ? {k} : {tag}"),
+        None => tag,
     }
 }
 
