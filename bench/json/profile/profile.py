@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Where encoding.json spends its time: sampled shares per category.
 
-    ./dev json-profile FILE... [--op stringify|parse|both] [--seconds 3]
+    ./dev json-profile FILE... [--op stringify|parse|doc|both] [--seconds 3]
                                [--pin 2] [--top N] [--keep DIR]
 
 FILE is a path, or the name of a document in $M31_JSON_SCRATCH/corpus
@@ -19,6 +19,9 @@ are listed under the table. When `other` passes 5 %, teach the category
 functions the new names. --top N lists the N hottest functions per file with
 their inline chain (libc ones with their callers). --keep DIR leaves the
 binary and the .samp files in DIR.
+
+`--op doc` opens the text with json.parse_doc and reads every value through a
+cursor; `both` leaves it out.
 
 The parse loop also frees the previous tree, which json-bench leaves out of
 its parse time. x86-64 Linux with glibc, gcc or clang, and binutils only.
@@ -163,11 +166,13 @@ def stringify_category(f):
 
 
 PARSE = ["allocation", "freeing the old tree", "map insert", "reference counting", "string build", "numbers",
-         "structural index", "list push", "stack probe", "value loop", "other"]
+         "structural index", "list push", "repeated keys", "stack probe", "value loop", "reading", "other"]
 
 
 def parse_category(f):
     callers = " ".join(f.callers)
+    if has(f.inlined + f.caller_inlined, "drop_repeats"):
+        return "repeated keys"
     if (f.lib and has(f.name, "free", "unlink", "consolidate")
             or f.name in ("rc_release_last", "rc_release", "rc_enqueue", "lst_drop_refs", "map_drop")
             or f.name.startswith("drop_T") or not f.lib and "rc_release_last" in f.callers[:2]):
@@ -192,10 +197,12 @@ def parse_category(f):
         return "numbers"
     if "did_index" in f.inlined:
         return "structural index"
-    if f.name in ("rt_list_push", "rt_list_push_ref", "rt_list_take", "rt_list_pop", "rt_list_room"):
+    if f.name in ("rt_list_push", "rt_list_push_ref", "rt_list_take", "rt_list_pop", "rt_list_room", "rt_list_put"):
         return "list push"
     if f.name == "rt_stack_check":
         return "stack probe"
+    if has(f.inlined, "read_all") or f.name.startswith("fn_json____Cursor"):
+        return "reading"
     return "value loop" if "fn_json" in f.inlined else "other"
 
 
@@ -232,7 +239,7 @@ def document(name):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="+", metavar="FILE")
-    ap.add_argument("--op", choices=["stringify", "parse", "both"], default="both")
+    ap.add_argument("--op", choices=["stringify", "parse", "doc", "both"], default="both")
     ap.add_argument("--seconds", type=float, default=3)
     ap.add_argument("--pin", type=int, default=2)
     ap.add_argument("--top", type=int, default=0)
