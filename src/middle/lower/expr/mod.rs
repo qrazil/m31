@@ -389,7 +389,7 @@ impl Lowerer {
                 // out of a place, it is held across the arguments and the
                 // call when either may run user code -- `h.p.m(..)` whose
                 // body replaces `h.p`, or `h.ps.push(f(h))` where `f` does.
-                let later = self.method_runs_code(o.ty, m)
+                let later = self.method_disturbs(o.ty, m)
                     || args.pos.iter().any(|a| self.may_run_code(a, true))
                     || args.named.iter().any(|(_, a)| self.may_run_code(a, true));
                 let o = self.hold(obj, o, later);

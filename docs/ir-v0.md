@@ -266,6 +266,12 @@ construction or `?` can; a field, element or local read, a literal and a
 built-in operator cannot. The rule and its reasoning live in
 `src/middle/lower/hold.rs`.
 
+A call is no such code when the callee changes nothing its caller can see: the
+receiver, if there is one, is `const`, and each parameter is `const` or of a
+type that never changes (`quiet`). Its operands are then held only if a later
+operand asks for it. For a call through an interface the interface's own
+signature decides, and every implementation has to keep to it.
+
 A hold is also skipped when the place cannot be written while the operation
 runs (docs/const-decision.md): the object it is read from is frozen, and a
 store into a frozen object traps before anything is released, or it is a view

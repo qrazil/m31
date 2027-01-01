@@ -1591,6 +1591,14 @@ argument is frozen already or a view of the caller's own.
 **`const` before a method** (§4.3) makes its receiver a view, by the same
 rules: the method assigns no field and changes nothing a field leads to.
 
+A method, or a function, that changes nothing its caller can see is also
+cheaper to call: if the receiver is `const` and every parameter is `const` or
+of a type that never changes, the call counts no reference to an operand read
+out of a field or an element, as in `shapes[i].area()`. Any other method may
+take its own object out of the list it was called through, so the call keeps
+the object alive until it ends. For a call through an interface the interface
+has to say `const`.
+
 A function returning non-`void` must return on every path; falling off the
 end is a compile error. A `while (true)` with no `break` out of it is a path
 that never ends, so a function may finish with one and nothing after it —

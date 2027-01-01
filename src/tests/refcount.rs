@@ -318,3 +318,51 @@ fn the_only_payload_free_variant_is_null() {
     assert!(two.contains("_v0.hdr;"), "{two}");
     assert!(!two.contains("!= NULL) rc_inc("), "{two}");
 }
+
+/// A call that changes nothing its caller can see takes no reference to an
+/// operand read out of a place (src/middle/lower/hold.rs, `quiet`); any other
+/// still does.
+#[test]
+fn only_a_call_that_may_change_something_holds_its_operands() {
+    let decls = "type P { int x; str s; }\n\
+                 const int P.look() { return x; }\n\
+                 const int P.with(const P o, int k) { return x + o.x + k; }\n\
+                 const int P.fill(List<int> out) { out.push(x); return x; }\n\
+                 int P.plain() { return x; }\n\
+                 const str P.to_str() { return s; }\n\
+                 interface Look { const int look(); }\n\
+                 interface Plain { int plain(); }\n\
+                 type H { List<P> ps; List<Look> ls; List<Plain> qs; List<int> ns; }\n\
+                 int read(const P p, str s) { return p.x + s.size(); }\n\
+                 int edit(P p) { p.x = 1; return p.x; }\n\
+                 int text(str s, int n) { return s.size() + n; }\n\
+                 int make(H h) { h.ps.clear(); return 1; }\n";
+    let holds = |e: &str| {
+        let out = compile_str(&format!("{decls}int g(H h) {{ return {e}; }}\n"), "ir")
+            .unwrap_or_else(|d| panic!("{e}\n{d}"));
+        let g = out.split("func ").find(|f| f.starts_with("g(")).unwrap();
+        g.matches("rc_inc").count()
+    };
+    for e in [
+        "h.ps[0].look()",
+        "h.ls[0].look()",
+        "h.ps[0].with(h.ps[1], 2)",
+        "read(h.ps[0], h.ps[1].s)",
+        "text(h.ps[0].s, h.ps[1].look())",
+        "h.ps[0].to_str().size()",
+        "str(h.ps[0]).size()",
+    ] {
+        assert_eq!(holds(e), 0, "{e}");
+    }
+    for (e, n) in [
+        ("h.ps[0].plain()", 1),
+        ("h.qs[0].plain()", 1),
+        ("h.ps[0].fill(h.ns)", 2),
+        ("edit(h.ps[0])", 1),
+        ("h.ps[0].with(h.ps[1], make(h))", 2),
+        ("text(h.ps[0].s, h.ps[1].plain())", 2),
+        ("text(h.ps[0].s, make(h))", 1),
+    ] {
+        assert_eq!(holds(e), n, "{e}");
+    }
+}

@@ -381,3 +381,18 @@ fn a_view_into_an_arena_is_locked_and_a_const_local_of_one_is_copied() {
     );
     assert!(func(&out, "bump").contains("rt_check_mutable"), "{out}");
 }
+
+/// A call through such an interface holds neither the lambda nor the list it
+/// was read from (src/middle/lower/hold.rs, `quiet`).
+#[test]
+fn a_lambda_behind_a_const_method_changes_nothing_it_captured() {
+    for body in ["l.clear()", "l.push(P(1))", "bump(l[0])"] {
+        refused(
+            &format!(
+                "interface Calm {{ const void go(); }}\n\
+                 void f(List<P> l) {{ Calm c = () => {body}; c.go(); }}\n"
+            ),
+            "const",
+        );
+    }
+}

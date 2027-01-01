@@ -193,10 +193,10 @@ header points at a function table. A lambda is a malloc'd object holding
 its capture. objdump shows C keeps both loops as indirect calls, so gcc
 does not devirtualize them.
 *Fairness: same dispatch structure. m31 also does the following, all of it
-measured cost: it retains and releases each element read from the list
-(`rc_inc`/`rc_dec` around every call), bounds-checks `shapes[i]` and
-`ops[i & 3]`, runs a stack probe in every method and lambda, and
-overflow-checks `*`, `+` and `/` in their bodies.*
+measured cost: it bounds-checks `shapes[i]` and `ops[i & 3]`, runs a stack probe in every method and lambda, and
+overflow-checks `*`, `+` and `/` in their bodies. Until 0.16.0 it also
+retained and released the receiver of every call; the methods are `const`
+now, which makes that unnecessary.*
 
 **resopt_opt_int** measures `Option<int>` as a return value. `half(n)` is
 `Some(n / 2)` for even n and `None` otherwise. The loop matches on it 200
