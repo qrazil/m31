@@ -91,14 +91,15 @@ impl Lowerer {
         let module = sig.module.clone();
         let ret = sig.ret;
         let slots = self.bind_args(key, &params, args, span)?;
+        // The method is user code (src/middle/lower/hold.rs).
+        let later = self.later_flags(&slots, &params, !self.quiet(&params));
         let mut vals = Vec::new();
-        for (a, p) in slots.iter().zip(params.iter()) {
+        for (i, (a, p)) in slots.iter().zip(params.iter()).enumerate() {
             let mut v = self.lower_slot(a, p, &module, Place::Heap)?;
             if !self.accept(&mut v, p.ty) {
                 return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
             }
-            // The method itself is user code (src/middle/lower/hold.rs).
-            let v = self.hold(a, v, true);
+            let v = self.hold(a, v, later[i]);
             vals.push(v.val());
         }
         if ret == Ty::Void {
@@ -390,14 +391,15 @@ impl Lowerer {
                 .expect("every interface method has a slot") as u32;
 
             let slots = self.bind_args(&format!("{iname}.{m}"), &decl.params, args, span)?;
+            // The dispatch is user code (src/middle/lower/hold.rs).
+            let later = self.later_flags(&slots, &decl.params, self.method_disturbs(o.ty, m));
             let mut vals = vec![o.val()];
-            for (a, p) in slots.iter().zip(decl.params.iter()) {
+            for (i, (a, p)) in slots.iter().zip(decl.params.iter()).enumerate() {
                 let mut v = self.lower_expr_as(a, p.ty)?;
                 if !self.accept(&mut v, p.ty) {
                     return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
                 }
-                // The dispatch itself is user code (src/middle/lower/hold.rs).
-                let v = self.hold(a, v, true);
+                let v = self.hold(a, v, later[i]);
                 vals.push(v.val());
             }
 
@@ -455,14 +457,15 @@ impl Lowerer {
         // The receiver is the hidden first argument, and is borrowed
         // like every other argument (docs/ir-v0.md §5.1). A defaulted
         // argument is lowered in the method's own module (`lower_slot`).
+        // The method is user code (src/middle/lower/hold.rs).
+        let later = self.later_flags(&slots, &params, self.method_disturbs(o.ty, m));
         let mut vals = vec![o.val()];
-        for (a, p) in slots.iter().zip(params.iter()) {
+        for (i, (a, p)) in slots.iter().zip(params.iter()).enumerate() {
             let mut v = self.lower_slot(a, p, &module, Place::Heap)?;
             if !self.accept(&mut v, p.ty) {
                 return Err(Diag::new(a.span(), self.mismatch(p.ty, v.ty)));
             }
-            // The method itself is user code (src/middle/lower/hold.rs).
-            let v = self.hold(a, v, true);
+            let v = self.hold(a, v, later[i]);
             vals.push(v.val());
         }
 
@@ -680,7 +683,8 @@ impl Lowerer {
                 // address.
                 Ty::User(_) => {
                     // `to_str` is user code, with the value as its receiver.
-                    let a = self.hold(&args.pos[0], a, true);
+                    let later = self.method_disturbs(a.ty, "to_str");
+                    let a = self.hold(&args.pos[0], a, later);
                     let Some(text) = self.call_to_str(&a, args.pos[0].span())? else {
                         return Err(Diag::new(
                             args.pos[0].span(),
@@ -766,7 +770,8 @@ impl Lowerer {
                     ));
                 }
                 // `to_str` is user code, with the value as its receiver.
-                let held = self.hold(&args.pos[0], v, true);
+                let later = self.method_disturbs(v.ty, "to_str");
+                let held = self.hold(&args.pos[0], v, later);
                 if let Some(text) = self.call_to_str(&held, args.pos[0].span())? {
                     return Ok(text);
                 }
@@ -1049,7 +1054,8 @@ impl Lowerer {
         let slots = self.bind_args(name, &params, args, span)?;
         // A primitive or `concat` is the runtime and runs no user code; any
         // other function is the program's.
-        let later = self.later_flags(&slots, &params, !(sig_is_prim || name == "concat"));
+        let runtime = sig_is_prim || name == "concat";
+        let later = self.later_flags(&slots, &params, !runtime && !self.quiet(&params));
 
         let mut vals = Vec::new();
         for (i, (a, p)) in slots.iter().zip(params.iter()).enumerate() {

@@ -1,0 +1,69 @@
+// A call that changes nothing its caller can see takes no reference to what
+// it is given: a `const` method, direct or through an interface, and a
+// function of `const` and unchanging parameters. Every value stays in place.
+interface Shape {
+    const int area(const List<int> scale);
+    const str name();
+}
+
+type Box {
+    str label;
+    List<int> sides;
+}
+
+const int Box.area(const List<int> scale) {
+    int n = 1;
+    for (int s in sides) {
+        n = n * s;
+    }
+    return n * scale[0];
+}
+
+const str Box.name() {
+    return label;
+}
+
+const str Box.to_str() {
+    return "<" + name() + ">";
+}
+
+int longest(str a, str b) {
+    if (a.size() > b.size()) {
+        return a.size();
+    }
+    return b.size();
+}
+
+type Page {
+    List<Shape> shapes;
+    List<Box> boxes;
+    List<int> scale;
+}
+
+Page p = Page([], [], [2]);
+for (int i in 1 .. 4) {
+    Box b = Box("b" + str(i), [i, i + 1]);
+    p.shapes.push(b);
+    p.boxes.push(b);
+}
+int sum = 0;
+for (int i in 0 .. 3) {
+    sum = sum + p.shapes[i].area(p.scale) + p.boxes[i].area(p.scale);
+    sum = sum + longest(p.boxes[i].label, p.shapes[i].name());
+    print(p.boxes[i]);
+}
+print(sum);
+
+// An argument that runs code still has the operands before it held.
+int drop_all(Page p) {
+    p.shapes.clear();
+    p.boxes.clear();
+    return 1;
+}
+
+List<int> scaled(int n, Page p) {
+    return [n * drop_all(p)];
+}
+
+print(p.shapes[2].area(scaled(3, p)));
+print(p.shapes.size());

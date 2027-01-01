@@ -41,6 +41,9 @@
 //!     since every freeze is deep. Anything read through `this` is still
 //!     held, except in a `const` method and in any method of a `const
 //!     type`: see `frozen_place`;
+//!   - an operand of a call that changes nothing its caller can see: to a
+//!     `const` method, or a function, whose parameters are all `const` or of
+//!     types that never change (`quiet`);
 //!   - a place read that nothing after it can disturb: `may_run_code` is false
 //!     for every later operand and the operation itself runs no user code.
 //!     Between the read and its last use only the runtime executes, and the
@@ -315,7 +318,7 @@ impl Lowerer {
                     return true;
                 }
                 match self.static_ty(o, scoped) {
-                    Some(t) => self.method_runs_code(t, m),
+                    Some(t) => self.method_disturbs(t, m),
                     // A module-qualified call, `lib.f()`, lands here too.
                     None => true,
                 }
@@ -369,6 +372,42 @@ impl Lowerer {
             }
         }
         self.releases(t, m)
+    }
+
+    /// The same, but false for a declared method or a dispatch that `quiet`
+    /// answers for.
+    pub(super) fn method_disturbs(&self, t: Ty, m: &str) -> bool {
+        let quiet = self.tdef_of(t).is_some_and(|tid| {
+            let td = &self.typedefs[tid as usize];
+            if td.is_interface {
+                let decl = self.iface_methods[tid as usize]
+                    .iter()
+                    .find(|x| x.name == m);
+                return decl.is_some_and(|d| d.is_const && self.quiet(&d.params));
+            }
+            let sig = self.sigs.get(&format!("{}.{m}", td.name));
+            sig.is_some_and(|s| s.is_const && self.quiet(&s.params))
+        });
+        !quiet && self.method_runs_code(t, m)
+    }
+
+    /// Whether a function with these parameters, and a receiver that is
+    /// `const` if it has one, changes nothing its caller can see: each
+    /// parameter is a `const` view or of a type that never changes. There is
+    /// nothing else to change it through, since a program has no global
+    /// variables, and what the function makes itself or receives from a
+    /// channel has no other name. So no place the caller read an operand from
+    /// gives up its reference during the call, and the operand needs none of
+    /// its own.
+    ///
+    /// That holds for every body an interface call can reach, because each has
+    /// to say `const` where the interface does (`missing_method`). Any other
+    /// call may drop the last reference to its own receiver: an object can
+    /// take itself out of its list.
+    pub(super) fn quiet(&self, params: &[Param]) -> bool {
+        params
+            .iter()
+            .all(|p| p.is_const || !self.const_snapshots(p.ty) || self.is_const_type(p.ty))
     }
 
     /// Whether built-in method `m` on `t` can run a destructor. Only the

@@ -1,0 +1,8 @@
+# ab c2 direct: before vs after m31 binaries, interleaved ABBA
+# date: 2027-01-01T14:39:12-06:00; base: 134911c7781942c475ac7c4395291419744090b4; patch: c2.patch (9abf3ac19192)
+# pinned to core 11 with taskset; rounds: 7 plus one untimed run each
+# load average at start: 1.62 1.88 1.90
+# time = median user+sys CPU seconds; delta% = after/before - 1; spread% = max IQR/median; NOISY when spread% > 10
+# workload            before     after   delta%  spread% load
+dyncall               1.2588    1.0051    -20.2      4.3 1.51
+# load average at end: 1.51 1.83 1.88

@@ -3,7 +3,8 @@
  * call each, 102400000 in all. Part two runs a value through four
  * capturing lambdas, picked in turn from a List<Op>, 100000000 times: again
  * a vtable call each, on the object the compiler synthesises for a lambda's
- * captures. */
+ * captures. Both methods are `const`, as the C functions take a `const`
+ * pointer: the call needs no reference of its own to its receiver. */
 
 const int SHAPES = 1024;
 const int SHAPE_ROUNDS = 100000;
@@ -11,14 +12,14 @@ const int OP_CALLS = 100000000;
 const int MASK = 0xF_FFFF;
 
 interface Shape {
-    int area();
+    const int area();
 }
 
 type Square {
     int side;
 }
 
-int Square.area() {
+const int Square.area() {
     return side * side;
 }
 
@@ -27,7 +28,7 @@ type Rect {
     int height;
 }
 
-int Rect.area() {
+const int Rect.area() {
     return width * height;
 }
 
@@ -36,12 +37,12 @@ type Tri {
     int height;
 }
 
-int Tri.area() {
+const int Tri.area() {
     return base * height / 2;
 }
 
 interface Op {
-    int apply(int x);
+    const int apply(int x);
 }
 
 List<Shape> shapes = [];
