@@ -1,0 +1,27 @@
+// The second name is a variable a lambda captured.
+type Box {
+    int n;
+}
+
+interface Step {
+    void run();
+}
+
+void grow(Box b) {
+    b.n = b.n + 1;
+}
+
+int each(const List<Box> boxes, Step s) {
+    int t = 0;
+    for (Box b in boxes) {
+        s.run();
+        t = t + b.n;
+    }
+    return t;
+}
+
+Box mine = Box(5);
+Box other = Box(0);
+List<Box> boxes = [Box(1), mine];
+print(each(boxes, () => grow(other)));
+print(each(boxes, () => grow(mine)));

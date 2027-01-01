@@ -1,0 +1,37 @@
+// Neither the caller nor the interface says `const`; only one of the bodies
+// does, and the call is locked for it.
+type Box {
+    int n;
+}
+
+interface Mix {
+    void mix(Box a, Box b);
+}
+
+type Swap {
+    int k;
+}
+
+void Swap.mix(Box a, Box b) {
+    int t = a.n;
+    a.n = b.n;
+    b.n = t;
+}
+
+type Pour {
+    int k;
+}
+
+void Pour.mix(const Box a, Box b) {
+    b.n = b.n + a.n * k;
+}
+
+void go(Mix m, Box a, Box b) {
+    m.mix(a, b);
+    print(a.n + b.n);
+}
+
+go(Pour(2), Box(1), Box(2));
+Box one = Box(4);
+go(Swap(0), Box(7), one);
+go(Pour(3), one, one);

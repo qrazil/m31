@@ -23,6 +23,7 @@ which gcc and clang both build clean at `-O0` and `-O2`.
 ./build.sh examples/tour.m31 && ./tour    compile and run a program
 ./target/debug/m31c -fmt <file>          format in place
 ./target/debug/m31c -fmt --check <file>  exit 1 if it is not formatted
+./target/debug/m31c -fmt --fix <file>    also write `const` before parameters never changed
 ./target/debug/m31c --help               every command and option, generated (Oro's grammar: docs/cli-conventions.md)
 ./gates.sh                                every gate
 ./run.sh                                  the corpus alone

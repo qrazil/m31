@@ -1,0 +1,24 @@
+// A lambda that captured a part of a view and changes it.
+type Item {
+    int n;
+}
+
+type Shelf {
+    List<Item> items;
+    Item first;
+}
+
+interface Step {
+    void run();
+}
+
+void grow(List<Item> xs) {
+    xs.push(Item(9));
+}
+
+void f(const Shelf s) {
+    Step g = () => grow(s.items);
+    g.run();
+}
+
+f(Shelf([], Item(1)));

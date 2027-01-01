@@ -352,7 +352,9 @@ resolved once); two different sources, or a dependency cycle, are errors that
 name the chains. A directory and a
 dependency with the same name under one root are an error. `m31c -fmt [--check]
 -r <dir>` formats or checks every `.m31` file under a directory, skipping
-`.m31-deps`, `.git` and `target`.
+`.m31-deps`, `.git` and `target`. With `--fix` it also writes `const` before
+each parameter the function never changes (§4.2). It does not mark methods: a
+receiver that is never changed is left as it is.
 
 Module names are therefore unique across a program: two files called
 `util.m31` in different directories are a collision rather than two modules,
@@ -550,10 +552,9 @@ for parts that are not frozen already; every read after it is free.
     changes its receiver through another method.
   - `this` is frozen in every method of the type, and so is everything
     read through it.
-  - A value of a `const type`, and anything read out of one, passes a
-    `const` parameter's check (§4.2) wherever the compiler can see its
-    type — a call's result included — and is frozen for good, so it may be
-    passed to `spawn` (§5.9).
+  - A value of a `const type` may be read out of a view (§4.2) and then
+    stored or returned, since nobody can change it, and it may be passed to
+    `spawn` (§5.9).
   - `clone(m)` is `m` itself: a copy could never be told from it, and a
     mutable instance of the type cannot exist.
   - **It holds no I/O** (§4.1): a `const type` with a destructor, or with a
@@ -579,8 +580,8 @@ written. The type's own method may still have one, and a direct call on that
 type honours it.
 
 Satisfaction is **structural**: a type that has every listed method with a
-matching signature -- the same types, and `const` (§4.2) on the same
-parameters -- satisfies the interface, with no declaration saying so.
+matching signature -- the same types, and `const` (§4.2) on every parameter,
+and before the method, where the interface has it -- satisfies the interface, with no declaration saying so.
 Assigning such a value to an interface-typed slot is allowed; assigning one
 that does not is a compile error naming the missing method.
 
@@ -1338,6 +1339,15 @@ nothing. A part frozen only by a `const` block (§4.1a) is not one of them:
 it thaws when the block ends, so it is copied like a mutable one, and
 `const T c = b;` inside `const b { .. }` costs a deep copy of `b`. A copied cycle can never be broken — breaking it is a change — so,
 as cycles are not collected (§7.1), it lives until the program ends.
+
+The copy is left out where nobody could tell. `const Record r = records[i];`
+copies nothing, and freezes nothing, if the function does with `r` only what
+it could do with a `const` parameter (§4.2), and nothing that can run from
+there to the end of the function writes to an object of a type `r` leads to,
+or sends one to another thread. In a loop that includes the whole loop.
+
+The rules for the name and its value:
+
   - **A change the compiler can see is an error**: assigning to the name,
     `a[i] = ..`, `a.f = ..`, or a method that changes a built-in collection
     (`push`, `pop`, `insert`, `remove_at`, `clear`, `set`, `remove`,
@@ -1346,7 +1356,7 @@ as cycles are not collected (§7.1), it lives until the program ends.
   - **A change it cannot see traps**: the value passed to a parameter that
     is not `const` (§4.2), or held by another name, or a method that assigns
     a field of its frozen receiver. The trap is `cannot modify
-    a constant`.
+    a constant`, or the one of §4.2 where a `const` block froze it.
   - **`clone(x)` is the copy that can be changed.** It is shallow, like
     every clone: a clone of a frozen `List<Point>` is a new list holding the
     same, still frozen, Points.
@@ -1500,55 +1510,86 @@ The reason for the rule is that a reader should never have to count commas to
 find which parameter a value lands in, and should never meet the same call
 spelled two ways.
 
-**A `const` parameter takes only a value that is already frozen.**
+**A `const` parameter is a deep, read-only view.** The function reads the
+argument and everything it leads to, and changes none of it:
 
 ```c
 int total(const List<int> xs) { .. }
 
-const List<int> c = [1, 2];
-total(c);                   // a `const` local
-total(TABLE);               // a module constant
-const buf { total(buf); }   // a name in an active `const` block
-total(buf);                 // error: `buf` is not frozen here
+List<int> buf = [1, 2];
+total(buf);                 // any argument will do
+buf.push(3);                // and it can be changed again after the call
 ```
 
-At every call the argument must be, as written, a `const` local, a module
-constant, a name inside an active `const` block (§4.1a), a `const`
-parameter of the calling function, a value of a `const type` (§3.3a), or
-a field or List/Array element of any of them, at any depth (`h.ps[0]`,
-`lib.T[i]`). Anything else is
-refused at compile time, with the fix: freeze the value for the call,
-`const buf { total(buf); }`, or bind it to a `const` local. A literal, a
-construction and a call's result are fresh and mutable, so they are
-refused too; so is a value read through `this` or a bare field name, whose
-frozenness is the caller's knowledge. Nothing happens at run time: a
-`const` parameter costs nothing, and a callee cannot outlive its caller's
-block, so the value stays frozen for the whole call.
+The caller does nothing for it. Three things are errors inside the function,
+each at the line that does it:
 
-Inside the function the parameter is a `const` name (§4.1): it cannot be
-assigned, a change through it that the compiler can see is an error, and
-one it cannot see traps. A function that must change its argument cannot
-take it `const`; it returns a new value instead.
+  - **changing** the view or a part of it, through its own name, a local, a
+    loop variable, a lambda, or a function or method that changes what it is
+    given: `xs.push(1)`, `Item i = s.items[0]; i.n = 2;`, `bump(s.items[0])`;
+  - **storing** the view or a part of it where it outlives the call: in a
+    field or a collection of another object, or in a channel;
+  - **returning** it or a part of it. Return a copy: `clone(s.first)`.
+    `clone` is one level deep, so the clone of an object that leads to
+    another mutable one still holds a part of the view.
+
+A part whose type never changes is not meant by any of them: an `int`, a
+`str`, an enum of those or a `const type` (§3.3a) read out of a view may be
+kept and returned. So may a part be put into a local, or into a list or an
+object the function makes itself, as long as it does not leave with it. The
+function has to put it there itself, with a construction, an assignment or a
+built-in method such as `push`: a function or method of the program that
+stores what it is given is refused a part of a view, also when it stores it
+in an object the caller made.
+
+A channel a view leads to is not a part of it, since a channel is how threads
+share: a function may send on it and receive from it. The view itself, or a
+part of it that can change, cannot be sent.
+
+A function or method that does not say `const` may still be called with a
+part of a view: the compiler looks at what it does with it, and at what the
+functions it calls do. Behind an interface it looks at the method of every
+type the program gives to that interface.
+
+**Nothing else changes a view either, while the function runs.** Only another
+argument of the call can be a second name for a part of it, since a program
+has no global variables that change and threads share nothing (§8). Where the
+compiler cannot rule that out, it freezes the argument for the call, as a
+`const` block does (§4.1a), and a change through the second name traps with
+``cannot change an object while it is read through a `const` view``. `m31c
+-emit-c FILE --verbose` lists the calls in loops that do this, by line:
+
+```c
+void add(const Box from, Box to) { to.n = to.n + from.n; }
+
+add(a, b);                  // fine, unless `a` and `b` are one object
+add(a, a);                  // traps in `add`
+```
+
+It is ruled out when nothing is changed through the other argument, when no
+object of a type that is changed can be part of the view, when the other
+argument was made by the caller and never given to anybody, and when the
+argument is frozen already or a view of the caller's own.
 
   - An `int`, `float`, `bool`, `str`, or an enum whose payloads are all of
-    those, is immutable or a copy
-    already, so `const` on one of those takes any argument and only forbids
-    assigning the name.
-  - A default must pass the same check where it is declared, so only a
-    module constant can be the default of a `const` parameter of a
-    collection or user type.
-  - `const` is part of a signature that must match exactly: a method
-    satisfies an interface method (§3.4), and a function or lambda a
-    callback (§6.7), only if each parameter is `const` on both or on
-    neither. A call through the interface is checked against the
-    interface's parameters.
-  - A function started by `spawn` (§5.9) may outlive the statement, so the
-    argument of its `const` parameter must be frozen for good: a module
-    constant or a `const` local, not a block's name or a caller's `const`
-    parameter.
+    those, is immutable or a copy already, so `const` on one of those only
+    forbids assigning the name.
+  - A method satisfies an interface method (§3.4), and a function or lambda a
+    callback (§6.7), only if each parameter that is `const` in the interface
+    is `const` in it. It may say `const` where the interface does not.
+  - A function started by `spawn` (§5.9) takes its `const` arguments like the
+    others: they move to the new thread. The name of a `const` block, or the
+    caller's own `const` parameter, does not: both end while the thread may
+    still be running.
+  - A method called by the language itself (`cmp`, `eq`, `hash`) cannot have
+    its arguments frozen. One that has a view and changes its other operand
+    is refused.
   - A `const` parameter cannot be of a type that can hold a resource
     (§4.4): a constant holds no I/O (§4.1).
-  - A field cannot be `const` (§3.3): a field is frozen with its object.
+  - A field cannot be `const` (§3.3).
+
+**`const` before a method** (§4.3) makes its receiver a view, by the same
+rules: the method assigns no field and changes nothing a field leads to.
 
 A function returning non-`void` must return on every path; falling off the
 end is a compile error. A `while (true)` with no `break` out of it is a path
@@ -2070,9 +2111,9 @@ Calls the named function on a new thread. `spawn` is a statement, not an
 expression: there is no handle and no join. The program waits for every
 spawned thread before exiting (§8.1).
 
-The argument of a `const` parameter (§4.2) must be frozen for good: a
-module constant, or a `const` local, which `spawn` moves like any other.
-A `const` block may end while the new thread still runs.
+The argument of a `const` parameter (§4.2) moves like any other. The name of
+a `const` block, or a `const` parameter of the calling function, is refused:
+the block or the call may end while the new thread still runs.
 
 ---
 
@@ -2518,7 +2559,7 @@ every other binding in the language, and its body is one expression. It has
 no type of its own: the method name, the number of parameters, their types
 and the return type all come from the interface it is given to, and it is
 *checked* against that. Matching is exact — same types in order, `const` on
-the same parameters (§4.2), same return type, no variance — and the receiver is not a parameter, so a function of
+each parameter the interface has it on (§4.2), same return type, no variance — and the receiver is not a parameter, so a function of
 *n* parameters matches a method of *n*.
 
 `?` may not appear in a lambda's body: it returns from the enclosing
@@ -3063,12 +3104,14 @@ enumdecl    = "enum" IDENT [ tparams ] "{" { variant ";" } "}" ;
 variant     = IDENT [ "(" type { "," type } ")" ] ;
 distinct    = "distinct" type IDENT ";" ;
 field       = [ "pub" ] ( type IDENT [ "=" expr ] | type ) ;  (* bare type = embedded *)
-sig         = type IDENT "(" [ sigparams ] ")" ;    (* no defaults, §3.4 *)
+sig         = [ "const" ] type IDENT "(" [ sigparams ] ")" ;
+                                                      (* no defaults, §3.4; const:
+                                                         a read-only receiver, §4.2 *)
 sigparams   = sigparam { "," sigparam } ;
 sigparam    = [ "const" ] type IDENT ;               (* const: §4.2 *)
 
-func        = [ "static" ] type [ IDENT [ tparams ] "." ] IDENT [ tparams ]
-              "(" [ params ] ")" block ;              (* static needs a receiver;
+func        = [ "static" | "const" ] type [ IDENT [ tparams ] "." ] IDENT [ tparams ]
+              "(" [ params ] ")" block ;              (* static and const need a receiver;
                                                          receiver tparams: §3.8 *)
 prim        = "prim" [ STRING [ "nonblocking" ] ] type IDENT "(" [ params ] ")" ";" ;
                                                       (* stdlib source only, §10.1;
@@ -3083,8 +3126,8 @@ bound       = term { "+" term } ;  term = factor { "*" factor } ;
 factor      = INT | IDENT | "(" bound ")" ;         (* IDENT: an int parameter *)
 tparams     = "<" IDENT { "," IDENT } ">" ;
 params      = param { "," param } ;
-param       = [ "const" ] type IDENT [ "=" expr ] ; (* const: a frozen
-                                                         argument, §4.2 *)
+param       = [ "const" ] type IDENT [ "=" expr ] ; (* const: a read-only
+                                                         view, §4.2 *)
 
 type        = "int" | "float" | "bool" | "str" | "bytes" | "void"
             | [ IDENT "." ] IDENT [ "<" type { "," type } ">" ] ;

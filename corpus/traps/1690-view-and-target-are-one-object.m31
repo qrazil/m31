@@ -1,0 +1,17 @@
+// The same object as the view and as the one that is changed.
+type Box {
+    int n;
+}
+
+void add(const Box from, Box to) {
+    to.n = to.n + from.n;
+    to.n = to.n + from.n;
+}
+
+void go(Box a, Box b) {
+    add(a, b);
+    print(b.n);
+    add(a, a);
+}
+
+go(Box(1), Box(2));

@@ -1,0 +1,19 @@
+// A `const` method calls others on its receiver if they change nothing.
+type Item {
+    int n;
+}
+
+type Shelf {
+    List<Item> items;
+    Item first;
+}
+
+int Shelf.take() {
+    return items.pop().n;
+}
+
+const int Shelf.peek() {
+    return take();
+}
+
+print(Shelf([Item(3)], Item(1)).peek());

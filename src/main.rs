@@ -2,10 +2,10 @@
 //!
 //! Usage (the grammar is Oro's `args`, docs/cli-conventions.md; `m31c --help`
 //! is generated from the tables below):
-//!     m31c -emit-c  <source> [--out <out.c>]
+//!     m31c -emit-c  <source> [--out <out.c>] [--v]
 //!     m31c -emit-ir <source> [--out <out.ir>]
 //!     m31c -loops <source> [--links]
-//!     m31c -fmt [--check] [--recursive] <file|dir>...
+//!     m31c -fmt [--check] [--recursive] [--fix] <file|dir>...
 //!     m31c -lint <file|dir>... [--allow NAME...] [--strict] [--summary] [--fix]
 //!     m31c -doc <file|dir>...
 //!     m31c -init [--lib] [--name N] [--prefix P] [dir]
@@ -26,10 +26,11 @@ mod tools;
 
 use back::emit_c;
 use front::{ast, diag, lexer, parser};
+use middle::views::Missing;
 use middle::{lower, mono, type_loops};
 use resolve::{modules, stdlib};
 use tools::cli::{Command, Kind, Need, Operand, Opt, Spec};
-use tools::{cli, doc, fmt, heapwatch, init, lint};
+use tools::{cli, doc, fix, fmt, heapwatch, init, lint};
 
 #[cfg(test)]
 mod tests;
@@ -45,6 +46,14 @@ const OUT: Opt = Opt {
     help: "write here instead of standard output",
 };
 
+const VERBOSE: Opt = Opt {
+    long: "verbose",
+    short: Some('v'),
+    kind: Kind::Flag,
+    placeholder: "",
+    help: "list on standard error each lock the compiler put around a call in a loop",
+};
+
 static SOURCE_OPERAND: [Operand; 1] = [Operand {
     name: "source",
     need: Need::Required,
@@ -54,7 +63,7 @@ static SOURCE_OPERAND: [Operand; 1] = [Operand {
 static EMIT_C: Spec = Spec {
     prog: "m31c -emit-c",
     summary: "compile to C",
-    opts: &[OUT],
+    opts: &[OUT, VERBOSE],
     operands: &SOURCE_OPERAND,
     commands: &[],
     version: None,
@@ -121,6 +130,13 @@ static FMT: Spec = Spec {
             kind: Kind::Flag,
             placeholder: "",
             help: "format every .m31 file under each directory",
+        },
+        Opt {
+            long: "fix",
+            short: None,
+            kind: Kind::Flag,
+            placeholder: "",
+            help: "also write `const` before each parameter the function never changes",
         },
     ],
     operands: &FMT_OPERANDS,
@@ -238,8 +254,11 @@ fn real_main() -> ExitCode {
             let mut failed = false;
             for (word, parsed) in &commands {
                 let code = match word.as_str() {
-                    "emit-c" => emit_main("c", &parsed.operands[0], parsed.value("out")),
-                    "emit-ir" => emit_main("ir", &parsed.operands[0], parsed.value("out")),
+                    "emit-c" => {
+                        let verbose = parsed.flag("verbose");
+                        emit_main("c", &parsed.operands[0], parsed.value("out"), verbose)
+                    }
+                    "emit-ir" => emit_main("ir", &parsed.operands[0], parsed.value("out"), false),
                     "loops" => loops_main(&parsed.operands[0], parsed.flag("links")),
                     "fmt" => fmt_main(parsed),
                     "lint" => lint::run(parsed),
@@ -258,12 +277,12 @@ fn real_main() -> ExitCode {
 }
 
 /// `-emit-c` and `-emit-ir`: compile `path`, to `out` or standard output.
-fn emit_main(mode: &str, path: &str, output: Option<&str>) -> ExitCode {
+fn emit_main(mode: &str, path: &str, output: Option<&str>, verbose: bool) -> ExitCode {
     if let Err(e) = std::fs::read_to_string(path) {
         eprintln!("cannot read {path}: {e}");
         return ExitCode::FAILURE;
     }
-    let out = match compile(path, mode) {
+    let out = match compile(path, mode, verbose) {
         Ok(s) => s,
         Err(modules::Located { path: p, diag }) => {
             // The diagnostic has to name the file it came from: with several
@@ -340,11 +359,24 @@ fn fmt_main(parsed: &cli::Parsed) -> ExitCode {
             files.push(PathBuf::from(path));
         }
     }
+    let found = if parsed.flag("fix") {
+        match fix::const_params(&files) {
+            Ok(found) => found,
+            Err(modules::Located { path, diag }) => {
+                let text = modules::read_source(&path);
+                eprintln!("{}", diag.render_with_source(&path, &text));
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        fix::Found::new()
+    };
     // Every file is attempted, so one run reports everything wrong rather
     // than the first thing.
     let mut ok = true;
     for f in &files {
-        ok &= format_file(&f.to_string_lossy(), check);
+        let missing = found.get(f).map_or(&[][..], Vec::as_slice);
+        ok &= format_file(&f.to_string_lossy(), check, missing);
     }
     if ok {
         ExitCode::SUCCESS
@@ -355,7 +387,8 @@ fn fmt_main(parsed: &cli::Parsed) -> ExitCode {
 
 /// Format one file in place, or with `check` only report whether it already is
 /// formatted. True when the file is fine (and, without `check`, was written).
-fn format_file(path: &str, check: bool) -> bool {
+/// `missing`: the parameters to write `const` before, first.
+fn format_file(path: &str, check: bool, missing: &[Missing]) -> bool {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -363,10 +396,18 @@ fn format_file(path: &str, check: bool) -> bool {
             return false;
         }
     };
-    let formatted = match reformat(&src, &modules::module_name(path)) {
+    if check && !missing.is_empty() {
+        for m in missing {
+            let (line, col) = (m.span.line, m.span.col);
+            eprintln!("{path}:{line}:{col}: {}", missing_const(&m.name));
+        }
+        return false;
+    }
+    let fixed = fix::insert(&src, missing);
+    let formatted = match reformat(&fixed, &modules::module_name(path)) {
         Ok(s) => s,
         Err(d) => {
-            eprintln!("{}", d.render_with_source(path, &src));
+            eprintln!("{}", d.render_with_source(path, &fixed));
             return false;
         }
     };
@@ -386,6 +427,13 @@ fn format_file(path: &str, check: bool) -> bool {
         }
     }
     true
+}
+
+fn missing_const(name: &str) -> String {
+    format!(
+        "the function never changes `{name}`, so write `const` before it; \
+         m31c -fmt --fix does"
+    )
 }
 
 /// Every `.m31` file under `root`, sorted, for `fmt -r`. A file given
@@ -439,13 +487,13 @@ fn reformat(src: &str, module: &str) -> Result<String, diag::Diag> {
     Ok(fmt::format(&prog, lexed, &p.parens))
 }
 
-fn compile(entry: &str, mode: &str) -> Result<String, modules::Located> {
+fn compile(entry: &str, mode: &str, verbose: bool) -> Result<String, modules::Located> {
     // One program, assembled from however many files it imports. Cycles are
     // refused here -- see docs/modules-decision.md.
     let loaded = modules::load(entry)?;
     let paths = loaded.paths;
     let files = site_files(entry, &paths);
-    finish_in(loaded.program, mode, &files).map_err(|d| locate(d, &paths, entry))
+    finish_in(loaded.program, mode, &files, verbose).map_err(|d| locate(d, &paths, entry))
 }
 
 /// A diagnostic raised after the merge knows which MODULE it is in, not which
@@ -500,7 +548,7 @@ fn site_files(
 /// filesystem -- they test the compiler, not the loader.
 #[cfg(test)]
 fn finish(prog: ast::Program, mode: &str) -> Result<String, diag::Diag> {
-    finish_in(prog, mode, &std::collections::HashMap::new())
+    finish_in(prog, mode, &std::collections::HashMap::new(), false)
 }
 
 /// `finish`, with the file each module's allocation sites are reported in
@@ -509,6 +557,7 @@ fn finish_in(
     prog: ast::Program,
     mode: &str,
     files: &std::collections::HashMap<String, String>,
+    verbose: bool,
 ) -> Result<String, diag::Diag> {
     // Hidden, for tests, until the loop error is on for everybody (L1e).
     let refuse = std::env::var_os("M31C_LOOPS").is_some_and(|v| v == "error");
@@ -516,6 +565,9 @@ fn finish_in(
     let mut module = lower_stage(prog, refuse.then_some(&mut graph))?;
     if let Some(d) = loop_error(&graph, files) {
         return Err(d);
+    }
+    if verbose {
+        eprint!("{}", locks_in_loops(&module.locks, files));
     }
     module.name_site_files(files);
     Ok(match mode {
@@ -529,12 +581,49 @@ fn lower_stage(
     prog: ast::Program,
     graph: Option<&mut type_loops::Graph>,
 ) -> Result<middle::ir::Module, diag::Diag> {
-    // Generics are erased before lowering, which is why the IR has never
-    // needed to know about them. See src/middle/mono/.
+    let prog = one_of_each(prog)?;
+    // Hidden, for tests, until the fixer has been over every program: a
+    // parameter that could say `const` has to. The library is not asked,
+    // since a program cannot change it.
+    if std::env::var_os("M31C_CONST").is_some_and(|v| v == "error") {
+        let found = middle::views::missing(&lower::lower_checked(&prog, None)?);
+        let mut own = (found.iter()).filter(|m| stdlib::embedded(&m.module).is_none());
+        if let Some(m) = own.next() {
+            return Err(diag::Diag::new(m.span, missing_const(&m.name)).in_module(&m.module));
+        }
+    }
+    lower::lower_program(&prog, graph)
+}
+
+/// The IR as src/middle/views.rs leaves it, before any pass over loops.
+fn checked_stage(prog: ast::Program) -> Result<middle::ir::Module, diag::Diag> {
+    lower::lower_checked(&one_of_each(prog)?, None)
+}
+
+/// Generics are erased before lowering, which is why the IR has never
+/// needed to know about them. See src/middle/mono/.
+fn one_of_each(prog: ast::Program) -> Result<ast::Program, diag::Diag> {
     lower::check_destructor_decls(&prog)?;
     lower::check_reserved_decls(&prog)?;
-    let prog = mono::Mono::run(prog)?;
-    lower::lower_program(&prog, graph)
+    mono::Mono::run(prog)
+}
+
+/// One line for each lock that src/middle/views.rs put around a call in a
+/// loop: it walks all the argument leads to, every time.
+fn locks_in_loops(
+    locks: &[middle::views::Lock],
+    files: &std::collections::HashMap<String, String>,
+) -> String {
+    let lines = locks.iter().filter(|l| l.in_loop).map(|l| {
+        format!(
+            "{}: `{}` is called in a loop, and for each call it locks {}: another argument \
+             could be a second name for a part of that\n",
+            shown_place(files, &(l.module.clone(), l.span)),
+            l.callee,
+            l.what
+        )
+    });
+    lines.collect()
 }
 
 /// The refusal of a program that builds a type on the heap that can lead

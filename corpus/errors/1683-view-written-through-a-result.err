@@ -1,0 +1,4 @@
+corpus/errors/1683-view-written-through-a-result.m31:20:5: `s` is a `const` parameter, a deep read-only view, and this changes it
+   |
+20 |     i.n = i.n + 1;
+   |     ^

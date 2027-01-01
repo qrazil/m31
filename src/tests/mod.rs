@@ -58,4 +58,5 @@ mod refcount;
 mod simd;
 mod text;
 mod types;
+mod views;
 mod width;

@@ -170,14 +170,14 @@ impl Parser {
                 t.is_const = true;
                 t.doc = doc;
                 types.push(t);
-            } else if self.peek() == &Tok::KwConst {
+            } else if self.peek() == &Tok::KwConst && !self.starts_func_at(1) {
                 // At the top level `const` is always a module constant, in
                 // the entry file as much as in a library: one spelling, one
                 // meaning. A `const` local is written inside a block.
                 let mut c = self.parse_const_decl(is_pub)?;
                 c.doc = doc;
                 consts.push(c);
-            } else if self.starts_func() {
+            } else if self.starts_func_at(usize::from(self.peek() == &Tok::KwConst)) {
                 let mut f = self.parse_func(is_pub)?;
                 f.doc = doc;
                 funcs.push(f);
@@ -235,27 +235,30 @@ impl Parser {
     /// Both can begin with a type: `int f(..) {` declares, `int x = ..;`
     /// does not. The difference is a `(` after the name -- and after any
     /// generic parameter list. Three tokens of lookahead, no backtracking.
-    fn starts_func(&self) -> bool {
+    ///
+    /// `from` is 1 when the word `const` stands before it.
+    fn starts_func_at(&self, from: usize) -> bool {
         // `static` and `prim` can only begin a function declaration, so
         // either settles the question by itself.
-        if self.peek() == &Tok::KwStatic || self.peek() == &Tok::KwPrim {
+        if matches!(self.peek_at(from), Tok::KwStatic | Tok::KwPrim) {
             return true;
         }
         // The return type may be a type parameter the parser has not met yet
         // -- `T unwrap<T>(Wrap<T> b)` -- so accept any identifier here and let
         // the shape decide. A statement can never be IDENT IDENT `(`.
-        if !matches!(self.peek(), Tok::Ident(_)) && Self::ty_of(self.peek()).is_none() {
+        let first = self.peek_at(from);
+        if !matches!(first, Tok::Ident(_)) && Self::ty_of(first).is_none() {
             return false;
         }
-        let mut i = 1;
+        let mut i = from + 1;
         // A return type may be another module's: `io.Buffer fresh()`. That is
         // three tokens, not one, and reading only the first left the name
         // where the type was expected -- so the whole declaration was read as
         // `io.Buffer fresh` the variable, and the `(` was a syntax error. A
         // qualified CALL (`io.buffer()`) is the same three tokens followed by
         // `(` rather than a name, so the test below still tells them apart.
-        if self.peek_at(1) == &Tok::Dot && matches!(self.peek_at(2), Tok::Ident(_)) {
-            i = 3;
+        if self.peek_at(i) == &Tok::Dot && matches!(self.peek_at(i + 1), Tok::Ident(_)) {
+            i += 2;
         }
         // Skip type arguments on the return type: `Wrap<int> f(..)`.
         if self.peek_at(i) == &Tok::Lt {
@@ -429,6 +432,7 @@ impl Parser {
                          `pub` goes on the interface, not on a method",
                     ));
                 }
+                let is_const = self.eat(&Tok::KwConst);
                 let ret = self.expect_ty()?;
                 let (mname, _) = self.expect_ident()?;
                 self.expect(Tok::LParen)?;
@@ -471,6 +475,7 @@ impl Parser {
                     // An interface lists instance methods: a static one has
                     // no receiver, so there is nothing to dispatch on.
                     is_static: false,
+                    is_const,
                     is_prim: false,
                     native: None,
                     recv: Some(name.clone()),
@@ -711,6 +716,8 @@ impl Parser {
                 native_head = Some(nonblocking);
             }
         }
+        // `const int Rect.area()`: the receiver is a read-only view.
+        let is_const = self.eat(&Tok::KwConst);
         let is_static = self.eat(&Tok::KwStatic);
         // the `<T>` list has to be read before the return type. It sits after
         // the name in the source, so scan ahead for it first.
@@ -767,6 +774,14 @@ impl Parser {
                 span,
                 "`static` describes a method on a type; write it as \
                  `static T Type.name(..)`",
+            ));
+        }
+        if is_const && (is_static || recv.is_none()) {
+            return Err(Diag::new(
+                span,
+                "`const` before a method says that it does not change its receiver, \
+                 and this one has none; for an argument, write `const` before the \
+                 parameter",
             ));
         }
         // A free function is qualified by its module the same way a type is,
@@ -827,6 +842,7 @@ impl Parser {
             is_pub,
             ret,
             is_static,
+            is_const,
             is_prim,
             native,
             recv,

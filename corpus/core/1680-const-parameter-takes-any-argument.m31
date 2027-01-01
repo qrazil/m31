@@ -1,0 +1,60 @@
+// A `const` parameter is a view: it takes an argument nobody froze, and the
+// argument can be changed again as soon as the call is over.
+type Item {
+    str name;
+    int weight;
+}
+
+type Shelf {
+    List<Item> items;
+    Map<str, List<int>> notes;
+}
+
+int total(const List<int> xs) {
+    int t = 0;
+    for (int x in xs) {
+        t = t + x;
+    }
+    return t;
+}
+
+int larger(int a, int b) {
+    if (a > b) {
+        return a;
+    }
+    return b;
+}
+
+int heaviest(const Shelf s) {
+    int best = 0;
+    for (Item i in s.items) {
+        best = larger(best, i.weight);
+    }
+    return best;
+}
+
+int fallback(const List<int> xs = [7, 8]) {
+    return total(xs);
+}
+
+List<int> buf = [1, 2];
+print(total(buf));
+buf.push(3);
+print(total(buf));
+print(total([4, 5]));
+print(total(clone(buf)));
+print(fallback());
+Shelf s = Shelf([Item("a", 4), Item("b", 9)], {});
+s.notes.set("n", [1, 2, 3]);
+print(heaviest(s));
+s.items[0].weight = 20;
+print(heaviest(s));
+match (s.notes.get("n")) {
+    case Some(List<int> n): {
+        print(total(n));
+        n.push(10);
+        print(total(n));
+    }
+    case None: {
+    }
+}

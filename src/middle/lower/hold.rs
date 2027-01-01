@@ -39,7 +39,8 @@
 //!     that an active `const` block names, that a `const` declaration
 //!     bound, that is a `const` parameter, or whose type is a `const type`,
 //!     since every freeze is deep. Anything read through `this` is still
-//!     held, except in a method of a `const type`: see `frozen_place`;
+//!     held, except in a `const` method and in any method of a `const
+//!     type`: see `frozen_place`;
 //!   - a place read that nothing after it can disturb: `may_run_code` is false
 //!     for every later operand and the operation itself runs no user code.
 //!     Between the read and its last use only the runtime executes, and the
@@ -110,11 +111,11 @@ impl Lowerer {
             Expr::Var(name, _) => {
                 self.lookup(name).is_some()
                     || (self.recv_field(name).is_none() && self.resolve_const(name).is_some())
-                    // A field of a frozen receiver: `this` is frozen in every
-                    // method of a `const type`, and kept alive by the caller.
+                    // A field of a receiver that does not change, and is
+                    // kept alive by the caller.
                     || (self.lookup(name).is_none()
                         && self.recv_field(name).is_some()
-                        && self.const_recv().is_some())
+                        && self.recv_is_frozen())
             }
             Expr::Field(..) | Expr::Index(..) => self.immortal_place(e) || self.frozen_place(e),
             _ => false,
@@ -147,11 +148,10 @@ impl Lowerer {
     ///     `rt_freeze_enter` froze);
     ///   - or bound by a `const` declaration (`snapshots`, with the binding
     ///     still `const`): `rt_snapshot` returns an object frozen for good;
-    ///   - or a `const` parameter (`const_params`): every call site checked
-    ///     its argument frozen (`refuse_unfrozen_arg`), by something that
-    ///     lasts at least as long as the call -- a snapshot, a module
-    ///     constant, or a `const` block or `const` parameter of a caller,
-    ///     none of which can end while this frame runs;
+    ///   - or a `const` parameter (`const_params`), or the receiver of a
+    ///     `const` method: no code that runs during the call writes to an
+    ///     object it leads to, or the caller locked the argument for the
+    ///     call and such a write traps (src/middle/views.rs);
     ///   - or of a `const type`, whose every instance is frozen for good
     ///     from its construction -- a local or parameter of one, `this` in
     ///     one of its methods, or a bare field of that receiver.
@@ -172,8 +172,7 @@ impl Lowerer {
     /// separate object but reachable from the root, so it is frozen with it.
     ///
     /// Still held: anything read through `this` or a bare field name inside
-    /// a method of a type that is not `const`, because whether the receiver
-    /// is frozen is the caller's knowledge, not this function's; a chain
+    /// a method that is not `const`, of a type that is not; a chain
     /// through an instance of a `const type` out of a mutable root, whose
     /// slot holding the instance can be overwritten; and a step this
     /// function does not know the type of (`static_ty` gives up), since it
@@ -195,7 +194,7 @@ impl Lowerer {
                         return false;
                     }
                     ty
-                } else if self.recv_field(name).is_some() && self.const_recv().is_some() {
+                } else if self.recv_field(name).is_some() && self.recv_is_frozen() {
                     // A bare field of a frozen receiver, which keeps it.
                     let Some(ty) = self.static_ty(obj, true) else {
                         return false;
@@ -205,9 +204,9 @@ impl Lowerer {
                     return false;
                 }
             }
-            // `this` in a method of a `const type`.
+            // `this` in a `const` method, or any method of a `const type`.
             Expr::This(_) => {
-                if self.const_recv().is_none() {
+                if !self.recv_is_frozen() {
                     return false;
                 }
                 let Some(ty) = self.static_ty(obj, true) else {
@@ -244,6 +243,12 @@ impl Lowerer {
             // nothing else can be indexed.
             None => self.seq_elem(ty).is_some(),
         }
+    }
+
+    /// Whether `this` leads to nothing that can change while the method
+    /// being lowered runs: it is a `const` method, or its type a `const type`.
+    fn recv_is_frozen(&self) -> bool {
+        self.recv_view || self.const_recv().is_some()
     }
 
     /// The type of the local or parameter `name` when the object it holds

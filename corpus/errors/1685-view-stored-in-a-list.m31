@@ -1,0 +1,19 @@
+// The same through a list of its own, which another object then keeps.
+type Item {
+    int n;
+}
+
+type Shelf {
+    List<Item> items;
+    Item first;
+}
+
+void f(const Shelf from, Shelf to) {
+    List<Item> picked = [];
+    for (Item i in from.items) {
+        picked.push(i);
+    }
+    to.items = picked;
+}
+
+f(Shelf([Item(1)], Item(1)), Shelf([], Item(2)));

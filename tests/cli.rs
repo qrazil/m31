@@ -379,7 +379,9 @@ fn completions_come_from_the_option_tables() {
     assert!(script.contains("complete -o filenames -F _m31c_complete m31c"));
     assert!(script
         .contains("-emit-c -emit-ir -loops -fmt -lint -doc -init -heapwatch --help --version"));
-    assert!(script.contains("fmt) COMPREPLY=($(compgen -W \"--check --c --recursive --r --help"));
+    assert!(
+        script.contains("fmt) COMPREPLY=($(compgen -W \"--check --c --recursive --r --fix --help")
+    );
     assert_eq!(code(&m31c(&["--completions=fish"])), 0);
     let o = m31c(&["--completions", "zsh"]);
     assert!(out(&o).starts_with("#compdef m31c\n"));
@@ -455,4 +457,152 @@ fn the_program_at_the_nesting_limit_compiles_on_a_small_main_stack() {
             .expect("run sh");
         assert_eq!(code(&o), 0, "stack {kb} KB: {}", err(&o));
     }
+}
+
+#[test]
+fn verbose_lists_the_locks_in_loops() {
+    let dir = scratch("verbose");
+    let src = dir.join("a.m31");
+    let program = "type B { int n; }\n\
+        void add(const B from, B to) { to.n = to.n + from.n; }\n\
+        void go(B a, B b) {\n\
+            add(a, b);\n\
+            for (int i in 0 .. 3) {\n\
+                add(a, b);\n\
+            }\n\
+        }\n\
+        go(B(1), B(2));\n";
+    std::fs::write(&src, program).unwrap();
+    let out = dir.join("a.c");
+    let run = |more: &[&str]| {
+        let (src, out) = (src.to_str().unwrap(), out.to_str().unwrap());
+        let mut args = vec!["-emit-c", src, "--out", out];
+        args.extend(more);
+        err(&m31c(&args))
+    };
+    assert_eq!(run(&[]), "");
+    assert_eq!(
+        run(&["--verbose"]),
+        "a.m31:6: `add` is called in a loop, and for each call it locks `from`: \
+         another argument could be a second name for a part of that\n"
+    );
+}
+
+const FIX_MAIN: &str = "import shapes.area;\n\
+    \n\
+    interface Sink {\n    \
+        void take(List<int> xs);\n\
+    }\n\
+    \n\
+    int total(List<int> xs, int from) {\n    \
+        int t = from;\n    \
+        for (int x in xs) {\n        \
+            t = t + x;\n    \
+        }\n    \
+        return t;\n\
+    }\n\
+    \n\
+    void grow(List<int> xs) {\n    \
+        xs.push(total(xs, 0));\n\
+    }\n\
+    \n\
+    void give(Sink s, List<int> xs) {\n    \
+        s.take(xs);\n\
+    }\n\
+    \n\
+    int reset(List<int> xs) {\n    \
+        xs = [];\n    \
+        return xs.size();\n\
+    }\n\
+    \n\
+    Sink s = (List<int> xs) => print(xs.size());\n\
+    List<int> xs = [1, 2];\n\
+    grow(xs);\n\
+    give(s, xs);\n\
+    print(reset(xs) + total(xs, 1) + area.of(area.Box(2, 3)));\n";
+
+const FIX_AREA: &str = "pub type Box {\n    \
+        pub int w;\n    \
+        pub int h;\n\
+    }\n\
+    \n\
+    pub int of(Box b) {\n    \
+        return b.w * b.h;\n\
+    }\n\
+    \n\
+    pub void widen(Box b) {\n    \
+        b.w = b.w + of(b);\n\
+    }\n";
+
+/// `total` and `of` only read. `grow` and `widen` change, `reset` assigns
+/// the name, and `give` hands on to an interface that promises nothing.
+#[test]
+fn fix_writes_const_where_nothing_changes() {
+    let dir = scratch("fix");
+    std::fs::create_dir(dir.join("shapes")).unwrap();
+    let (main, area) = (dir.join("main.m31"), dir.join("shapes/area.m31"));
+    std::fs::write(&main, FIX_MAIN).unwrap();
+    std::fs::write(&area, FIX_AREA).unwrap();
+    let root = dir.to_str().unwrap();
+
+    let o = m31c(&["-fmt", "--fix", "--check", "--recursive", root]);
+    assert_eq!(code(&o), 1);
+    let told = err(&o);
+    assert_eq!(told.lines().count(), 2, "{told}");
+    assert!(
+        told.contains("main.m31:7:11: the function never changes `xs`")
+            && told.contains("area.m31:6:12: the function never changes `b`"),
+        "{told}"
+    );
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), FIX_MAIN);
+
+    let refused = || {
+        Command::new(env!("CARGO_BIN_EXE_m31c"))
+            .args(["-emit-c", main.to_str().unwrap(), "--out"])
+            .arg(dir.join("main.c"))
+            .env("M31C_CONST", "error")
+            .output()
+            .unwrap()
+    };
+    let o = refused();
+    assert_eq!(code(&o), 1);
+    assert!(err(&o).contains("write `const` before it"), "{}", err(&o));
+
+    let o = m31c(&["-fmt", "--fix", "--recursive", root]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let fixed = FIX_MAIN.replace("int total(List", "int total(const List");
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), fixed);
+    let fixed = FIX_AREA.replace("int of(Box", "int of(const Box");
+    assert_eq!(std::fs::read_to_string(&area).unwrap(), fixed);
+    let o = m31c(&["-fmt", "--fix", "--check", "--recursive", root]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let o = refused();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+}
+
+/// The standard library, in a copy: the fixed files compile, which the
+/// second run shows, and it changes nothing more.
+#[test]
+fn fix_reaches_a_fixed_point_on_the_library() {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let from = e.unwrap().path();
+            let to = to.join(from.file_name().unwrap());
+            if from.is_dir() {
+                copy(&from, &to);
+            } else {
+                std::fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+    let dir = scratch("fix-lib").join("lib");
+    copy(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lib"), &dir);
+    let root = dir.to_str().unwrap();
+    let o = m31c(&["-fmt", "--fix", "--recursive", root]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let text = std::fs::read_to_string(dir.join("args.m31")).unwrap();
+    assert!(text.contains("(const "), "something was there to fix");
+    let o = m31c(&["-fmt", "--fix", "--check", "--recursive", root]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
 }

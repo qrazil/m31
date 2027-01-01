@@ -4067,6 +4067,13 @@ Obj *rt_snapshot_in(RtPlace at, Obj *o, const TypeInfo *ty) {
 
 /* One trap for every flag that forbids a change (rt.h, RC_F_LOCKED). */
 _Noreturn void rt_frozen_trap(unsigned flags) {
+    /* Frozen for a while, by a `const` block or by a lock the compiler put
+     * around a call (src/middle/views.rs), which `m31c -emit-c --verbose`
+     * lists with their lines. */
+    if ((flags & RC_F_HELD) != 0) {
+        rt_trap("cannot change an object while it is read through a `const` view; "
+                "clone() it for a copy that can be changed");
+    }
     if ((flags & RC_F_FROZEN) != 0) {
         rt_trap("cannot modify a constant; clone() it for a copy that can be changed");
     }

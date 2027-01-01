@@ -6,7 +6,9 @@
 
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use crate::front::diag::Span;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IrTy {
     I64,
     F64,
@@ -38,7 +40,7 @@ pub enum IrTy {
 
 /// What a reference refers to. A number is an index into `Module::types`; a
 /// collection's or a channel's element types are its declaration's fields.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Rt {
     Str,
     Bytes,
@@ -310,6 +312,9 @@ pub struct TypeDef {
     /// A distinct type: identical representation to its base, a different
     /// identity to the type checker, and no existence at all at runtime.
     pub is_distinct: bool,
+    /// A `const type`: every object of it is frozen for good from its
+    /// construction.
+    pub is_frozen: bool,
     /// One entry per interface-method slot in the program: the IR name of
     /// this type's implementation, or `None` if it has none.
     pub vtable: Vec<Option<String>>,
@@ -798,6 +803,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_chan_close",
         "rt_check_unique",
         "rt_freeze_enter",
+        "rt_view",
         "rt_freeze_leave",
         "rt_panic",
         "rt_exit",
@@ -957,11 +963,10 @@ pub struct Func {
     /// Type of every value the function defines, indexed by `Value.0`.
     pub types: Vec<IrTy>,
     pub entry: BlockId,
-    /// The parameters declared `const`: each argument is frozen for at
-    /// least the call (docs/const-decision.md, "`const` parameters, as
-    /// implemented"), so nothing the callee runs can change it, and the loop
-    /// passes may read its metadata once across any call
-    /// (src/middle/hoist.rs).
+    /// The parameters declared `const`, a `const` method's receiver among
+    /// them. Nothing the callee runs changes what one leads to
+    /// (src/middle/views.rs sees to that), so the loop passes may read its
+    /// metadata once across any call (src/middle/hoist.rs).
     pub frozen_params: Vec<Value>,
 }
 
@@ -1004,6 +1009,9 @@ pub struct Module {
     /// shape is IR-level, so `int area()` and `Price area()` still share --
     /// the cast is identical and a distinct type is erased.
     pub iface_slots: Vec<Slot>,
+    /// For each slot, whether every interface that declares it says `const`:
+    /// before the method, then before each parameter.
+    pub slot_const: Vec<Vec<bool>>,
     /// The exact set of runtime symbol names (`rt_open`, `rt_read`, ...) that
     /// a `prim` call site's name-transform rule produces (docs/stdlib-seam.md
     /// §2: strip the module qualifier, strip the reserved `__`, prefix
@@ -1031,6 +1039,35 @@ pub struct Module {
     /// file a report names, which is never a path on the machine that
     /// compiled it, so the emitted C is the same everywhere.
     pub locs: Vec<(String, u32)>,
+    /// Where each function's instructions come from, parallel to `funcs`.
+    /// True only as the lowering leaves it: the loop passes move code, and
+    /// do not keep it up. src/middle/views.rs reads it before them.
+    pub sources: Vec<Source>,
+    /// The locks src/middle/views.rs put around calls, for `-v`.
+    pub locks: Vec<super::views::Lock>,
+}
+
+/// Where a function, its parameters and its instructions are written.
+#[derive(Debug, Clone, Default)]
+pub struct Source {
+    pub module: String,
+    /// By block and instruction, then the terminator of each block.
+    pub insts: Vec<Vec<Span>>,
+    pub terms: Vec<Span>,
+    /// Parallel to `Func::params`, the receiver first.
+    pub params: Vec<ParamSource>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParamSource {
+    /// As a diagnostic names it: "`xs` is a `const` parameter".
+    pub name: String,
+    pub span: Span,
+    /// The parameter does not say `const` and could: it is written in a
+    /// function that is not generic, its type can change and owns no
+    /// resource, and the body never assigns it. Whether the body changes
+    /// what it leads to is for src/middle/views.rs to say.
+    pub may_be_const: bool,
 }
 
 /// One `prim "c"`, as the emitter needs it.

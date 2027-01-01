@@ -1,0 +1,41 @@
+// `const` is a promise of the body. A method, a function and a lambda may
+// promise it where the interface does not ask, and a call through the
+// interface then locks an argument that could have a second name.
+interface Sum {
+    int of(List<int> xs, List<int> log);
+}
+
+type Plain {
+    int add;
+}
+
+int Plain.of(List<int> xs, List<int> log) {
+    xs.push(add);
+    return xs.size() + log.size();
+}
+
+type Quiet {
+    int add;
+}
+
+int Quiet.of(const List<int> xs, List<int> log) {
+    log.push(xs.size());
+    return xs.size() + add;
+}
+
+int count(const List<int> xs, const List<int> log) {
+    return xs.size() * 10 + log.size();
+}
+
+void each(List<Sum> all, List<int> xs, List<int> log) {
+    for (Sum s in all) {
+        print(s.of(xs, log));
+    }
+}
+
+List<Sum> all = [Plain(1), Quiet(100), count, (const List<int> a, List<int> b) => a.size() - b.size()];
+List<int> xs = [1, 2];
+List<int> log = [];
+each(all, xs, log);
+print(xs.size());
+print(log.size());

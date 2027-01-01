@@ -255,6 +255,8 @@ pub(super) fn emit_inst(
                 }
             }
             match dst {
+                // The same object under a second name.
+                Some(d) if func == "rt_view" => writeln!(o, "    {d} = {};", args[0]).unwrap(),
                 // A snapshot of an interface value is the same type's object.
                 Some(d) if func == "rt_snapshot" && matches!(f.ty_of(*d), IrTy::Iface(_)) => {
                     let src = args[0];

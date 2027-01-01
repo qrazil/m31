@@ -1,0 +1,19 @@
+// The store may be in a function this one calls.
+type Item {
+    int n;
+}
+
+type Shelf {
+    List<Item> items;
+    Item first;
+}
+
+void Shelf.add(Item i) {
+    items.push(i);
+}
+
+void f(const Shelf from, Shelf to) {
+    to.add(from.first);
+}
+
+f(Shelf([], Item(1)), Shelf([], Item(2)));

@@ -1,0 +1,4 @@
+corpus/errors/1682-view-written-by-a-lambda.m31:21:6: `s` is a `const` parameter, a deep read-only view, and `run` may change what it is given here
+   |
+21 |     g.run();
+   |      ^

@@ -1,0 +1,23 @@
+// The result of a call may be a part of what the call was given.
+type Item {
+    int n;
+}
+
+type Shelf {
+    List<Item> items;
+    Item first;
+}
+
+Item pick(Shelf s, int i) {
+    if (i < 0) {
+        return s.first;
+    }
+    return s.items[i];
+}
+
+void f(const Shelf s) {
+    Item i = pick(s, 0);
+    i.n = i.n + 1;
+}
+
+f(Shelf([Item(2)], Item(1)));

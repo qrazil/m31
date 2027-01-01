@@ -1,0 +1,21 @@
+// A method that changes its receiver is not called on a part of a view.
+type Item {
+    int n;
+}
+
+void Item.clear() {
+    n = 0;
+}
+
+type Shelf {
+    List<Item> items;
+    Item first;
+}
+
+void f(const Shelf s) {
+    for (Item i in s.items) {
+        i.clear();
+    }
+}
+
+f(Shelf([Item(2)], Item(1)));

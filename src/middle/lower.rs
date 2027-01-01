@@ -91,6 +91,8 @@ struct Sig {
     /// The seam to C: no body to lower, and the call goes to a runtime
     /// symbol found by one name transform. See docs/stdlib-seam.md.
     is_prim: bool,
+    /// A method whose receiver is a read-only view (`Func::is_const`).
+    is_const: bool,
     /// For a `prim "c"`: what the call site checks and the emitter lowers
     /// (docs/ffi-decision.md).
     native: Option<Box<crate::front::ast::NativeDecl>>,
@@ -121,6 +123,9 @@ struct BlockBuf {
     params: Vec<Value>,
     insts: Vec<Inst>,
     term: Option<Term>,
+    /// Where each instruction, and the terminator, is written.
+    spans: Vec<Span>,
+    term_span: Span,
     /// The `Inst::Site` last pushed into this block, so the next allocation
     /// at the same line needs none.
     last_loc: Option<u32>,
@@ -243,7 +248,7 @@ pub struct Lowerer {
     /// Objects currently frozen by an active `const` block, innermost last:
     /// the object and what `rt_freeze_enter` returned for it -- the objects
     /// that call froze, which `rt_freeze_leave` thaws and no others
-    /// (docs/const-decision.md, "Corrected 2026-09-27" -- restore, don't
+    /// (docs/const-decision.md, "The deep freeze, as implemented" -- restore, don't
     /// unconditionally clear). Popped back to its length on entry once
     /// `lower_const_block` returns, so it never outlives the Rust call that
     /// pushed it -- the same discipline `scopes` and `owned` already keep.
@@ -259,12 +264,12 @@ pub struct Lowerer {
     /// `is_const` bit -- a mutable local can be assigned the same value and
     /// outlive the freeze -- and cleared per function, like `freezes`.
     snapshots: Vec<Value>,
-    /// The `const` parameters of the function being lowered, by value. A
-    /// `const` parameter's argument was checked frozen at every call site
-    /// (`refuse_unfrozen_arg`), and a callee cannot outlive its caller's
-    /// `const` block, so the object stays frozen for the whole call. Like
-    /// `snapshots`, consulted with the binding's `is_const` bit, which a
-    /// `const` parameter never loses.
+    /// The `const` parameters of the function being lowered, by value, and
+    /// the receiver of a `const` method. Nothing changes what one leads to
+    /// while the function runs: src/middle/views.rs has the caller lock the
+    /// argument wherever it cannot rule that out. Like `snapshots`,
+    /// consulted with the binding's `is_const` bit, which a `const`
+    /// parameter never loses.
     const_params: Vec<Value>,
     loops: Vec<LoopCtx>,
     /// The loop variables of the `for` loops currently being lowered,
@@ -290,6 +295,8 @@ pub struct Lowerer {
     /// reached by bare name, which is safe only because nothing shadows
     /// anything -- see `check_shadow`.
     recv: Option<(u32, Value)>,
+    /// The method being lowered is a `const` one: `this` is a view.
+    recv_view: bool,
     /// Why the function being lowered has no receiver, for the diagnostic
     /// when `this` is written in it anyway: top-level code, a free function
     /// or a static method. Empty inside an instance method.
@@ -337,6 +344,10 @@ pub struct Lowerer {
     /// an allocation was made at so far, numbered for `Inst::Site`
     /// (`ir::Module::locs`). Entry 0 is "unknown".
     cur_line: u32,
+    /// The statement or expression being lowered, for `ir::Source`.
+    cur_span: Span,
+    /// One per function lowered so far (`ir::Module::sources`).
+    sources: Vec<ir::Source>,
     locs: Vec<(String, u32)>,
     loc_ids: HashMap<(String, u32), u32>,
     /// What the loop check needs, when it was asked for
@@ -726,7 +737,36 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
 ///
 /// `graph`, when given, is filled with the program's types for the loop
 /// check (src/middle/type_loops.rs).
-pub fn lower_program(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::Module, Diag> {
+pub fn lower_program(p: &Program, graph: Option<&mut Graph>) -> Result<ir::Module, Diag> {
+    let mut m = lower_checked(p, graph)?;
+    // docs/perf-board.md item 1, second half: hoist an
+    // Array/List/bytes' data pointer and length out of a loop
+    // that does nothing opaque to it. Pure IR-to-IR, after
+    // lowering and before `verify`, so `verify` checks this
+    // pass's output too.
+    // The loop passes of JF2 (compiler_opt_audit.md items B
+    // and G, perf-board item 2) run around it.
+    // Before the hoist: run a copy of a loop without its frozen
+    // checks when nothing in it can freeze anything, then keep
+    // its loop-carried fields in registers, so the hoist sees
+    // the loop without its field traffic. First of all, guard
+    // each loop with a copy of its test, so that the work those
+    // passes put ahead of a loop is skipped with the loop.
+    crate::middle::invert::guard_loops(&mut m);
+    crate::middle::unswitch::unswitch_frozen_checks(&mut m);
+    crate::middle::promote::promote_loop_fields(&mut m);
+    crate::middle::hoist::hoist_seq_metadata(&mut m);
+    // After it: remove the bounds checks the program's own
+    // comparisons prove, once every access has its final shape.
+    crate::middle::prove::prove(&mut m);
+    crate::middle::ordered::mark(&mut m);
+    m.verify();
+    Ok(m)
+}
+
+/// The program as lowered, with the promises of `const` checked and no loop
+/// pass run yet: where `ir::Module::sources` still holds.
+pub fn lower_checked(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::Module, Diag> {
     let mut boxed: BTreeSet<String> = BTreeSet::new();
     loop {
         // Shared with the lowerer, which is consumed by the attempt, so the
@@ -770,28 +810,10 @@ pub fn lower_program(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
                 *graph = g;
             }
         }
-        // docs/perf-board.md item 1, second half: hoist an
-        // Array/List/bytes' data pointer and length out of a loop
-        // that does nothing opaque to it. Pure IR-to-IR, after
-        // lowering and before `verify`, so `verify` checks this
-        // pass's output too.
-        // The loop passes of JF2 (compiler_opt_audit.md items B
-        // and G, perf-board item 2) run around it.
-        // Before the hoist: run a copy of a loop without its frozen
-        // checks when nothing in it can freeze anything, then keep
-        // its loop-carried fields in registers, so the hoist sees
-        // the loop without its field traffic. First of all, guard
-        // each loop with a copy of its test, so that the work those
-        // passes put ahead of a loop is skipped with the loop.
-        crate::middle::invert::guard_loops(&mut m);
-        crate::middle::unswitch::unswitch_frozen_checks(&mut m);
-        crate::middle::promote::promote_loop_fields(&mut m);
-        crate::middle::hoist::hoist_seq_metadata(&mut m);
-        // After it: remove the bounds checks the program's own
-        // comparisons prove, once every access has its final shape.
-        crate::middle::prove::prove(&mut m);
-        crate::middle::ordered::mark(&mut m);
-        m.verify();
+        if let Err(names) = crate::middle::views::settle(&mut m)? {
+            boxed.extend(names);
+            continue;
+        }
         return Ok(m);
     }
 }
@@ -1081,6 +1103,9 @@ impl Lowerer {
             entry_module: String::new(),
             in_entry: false,
             cur_line: 0,
+            cur_span: Span::new(0, 0),
+            sources: Vec::new(),
+            recv_view: false,
             locs: vec![("?".to_string(), 0)],
             loc_ids: HashMap::new(),
             type_loops: None,
@@ -1115,6 +1140,7 @@ impl Lowerer {
                 module: String::new(),
                 is_pub: true,
                 is_prim: false,
+                is_const: false,
                 native: None,
             },
         );
@@ -1213,6 +1239,7 @@ impl Lowerer {
                     || t.name.starts_with("OrderedMap$")
                     || t.name == ir::ARENA,
                 is_distinct: t.distinct_base.is_some(),
+                is_frozen: t.is_const,
                 vtable: Vec::new(),
                 // Filled in once every method is known, beside the vtable.
                 destructor: None,
@@ -1402,6 +1429,7 @@ impl Lowerer {
                     module: f.module.clone(),
                     is_pub: f.is_pub,
                     is_prim: f.is_prim,
+                    is_const: f.is_const,
                     native: f.native.clone(),
                 },
             );
@@ -1424,6 +1452,7 @@ impl Lowerer {
                     module: f.module.clone(),
                     is_pub: f.is_pub,
                     is_prim: f.is_prim,
+                    is_const: f.is_const,
                     native: f.native.clone(),
                 },
             );
@@ -1445,6 +1474,7 @@ impl Lowerer {
             is_pub: false,
             ret: Ty::Void,
             is_static: false,
+            is_const: false,
             is_prim: false,
             native: None,
             recv: None,
@@ -1583,6 +1613,21 @@ impl Lowerer {
             })
             .collect();
 
+        let mut slot_const: Vec<Vec<bool>> = (self.iface_slots.iter())
+            .map(|s| vec![true; s.params.len() + 1])
+            .collect();
+        for m in self.iface_methods.iter().flatten() {
+            let slot = self.slot_of(m);
+            let s = self.iface_slots.iter().position(|x| *x == slot);
+            let said = std::iter::once(m.is_const).chain(m.params.iter().map(|p| p.is_const));
+            for (all, one) in slot_const[s.expect("every method has a slot")]
+                .iter_mut()
+                .zip(said)
+            {
+                *all &= one;
+            }
+        }
+
         let natives = self.native_sigs();
         // A `prim "c"` that may block is wrapped and warned about like any
         // other `prim`; a `nonblocking` one is neither.
@@ -1600,9 +1645,12 @@ impl Lowerer {
             types: self.typedefs,
             arena_types: self.arena_types,
             iface_slots: self.iface_slots,
+            slot_const,
             prim_targets,
             natives,
             locs: self.locs,
+            sources: self.sources,
+            locks: Vec::new(),
         })
     }
 
@@ -1619,6 +1667,8 @@ impl Lowerer {
             params: Vec::new(),
             insts: Vec::new(),
             term: None,
+            spans: Vec::new(),
+            term_span: Span::new(0, 0),
             last_loc: None,
         });
         id
@@ -1653,9 +1703,11 @@ impl Lowerer {
             if self.blocks[self.cur].last_loc != Some(loc) {
                 self.blocks[self.cur].last_loc = Some(loc);
                 self.blocks[self.cur].insts.push(Inst::Site { loc });
+                self.blocks[self.cur].spans.push(self.cur_span);
             }
         }
         self.blocks[self.cur].insts.push(i);
+        self.blocks[self.cur].spans.push(self.cur_span);
     }
 
     /// The number of the line being lowered, in the module being lowered
@@ -1674,6 +1726,7 @@ impl Lowerer {
     fn terminate(&mut self, t: Term) {
         if self.blocks[self.cur].term.is_none() {
             self.blocks[self.cur].term = Some(t);
+            self.blocks[self.cur].term_span = self.cur_span;
         }
     }
 

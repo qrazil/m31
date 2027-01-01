@@ -1,0 +1,16 @@
+// The receiver of a `const` method is a view: no field of it is assigned.
+type Item {
+    int n;
+}
+
+type Shelf {
+    List<Item> items;
+    Item first;
+}
+
+const int Shelf.count() {
+    first = Item(0);
+    return items.size();
+}
+
+print(Shelf([], Item(1)).count());

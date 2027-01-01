@@ -1,0 +1,25 @@
+// The write is in a destructor that runs while the view is in use.
+type Box {
+    int n;
+}
+
+type Guard {
+    Box home;
+}
+
+void Guard.drop() {
+    home.n = 0;
+}
+
+int last(const Box b, List<Guard> gs) {
+    int before = b.n;
+    gs.pop();
+    return before + b.n;
+}
+
+Box a = Box(3);
+Box b = Box(4);
+List<Guard> gs = [Guard(a), Guard(b)];
+print(last(a, gs));
+print(b.n);
+print(last(a, gs));
