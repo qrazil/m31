@@ -26,7 +26,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::hoist;
 use super::ir::{Block, BlockId, Func, Inst, IrTy, Module, Rt, Source, Term, Value};
-use super::keeps::{changes_first, made_here, prim_writes, Fate, Keeps, Made};
+use super::keeps::{changes_first, made_here, prim_writes, unknown, Fate, Keeps, Made};
 use super::loops::{loop_headers, natural_loop, predecessors, Doms};
 use super::reach::{Set, Types};
 use crate::front::ast::bare;
@@ -447,10 +447,7 @@ impl Written {
                         }
                         None => {
                             for (k, a) in args.iter().enumerate() {
-                                if (k == 0 && changes_first(func))
-                                    || m.prim_targets.contains(func)
-                                    || m.natives.contains_key(func)
-                                {
+                                if (k == 0 && changes_first(func)) || unknown(func) {
                                     own[fi].join(&types.held(f.ty_of(*a)));
                                 }
                             }
@@ -763,8 +760,12 @@ fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<Vec<Lock>, BTree
                         }
                         let (x, b) = (fate(j), args[j]);
                         let (ta, tb) = (f.ty_of(*a), f.ty_of(b));
+                        // An object made here has one name, unless that name
+                        // is given twice.
+                        let twice = object(f, *a) == object(f, b);
+                        let own = |v| !twice && private(f, v, Some(keeps), &index);
                         let mut out = Set::default();
-                        if x.changed() && !private(f, b, Some(keeps), &index) {
+                        if x.changed() && !own(b) {
                             out.join(&types.held(tb));
                         }
                         if x.changed_inside() {
@@ -777,7 +778,7 @@ fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<Vec<Lock>, BTree
                         if x.changed_by_drop() {
                             out.join(&w.by_drop);
                         }
-                        let seen = if private(f, *a, Some(keeps), &index) {
+                        let seen = if own(*a) {
                             types.below(ta)
                         } else {
                             types.reach(ta)

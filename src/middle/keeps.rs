@@ -310,6 +310,11 @@ fn runtime(func: &str) -> Runtime {
     }
 }
 
+/// Whether nothing is known of a function that is not the program's.
+pub fn unknown(func: &str) -> bool {
+    matches!(runtime(func), Runtime::Keeps)
+}
+
 /// Whether a runtime function changes its first argument.
 pub fn changes_first(func: &str) -> bool {
     matches!(

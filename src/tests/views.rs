@@ -12,6 +12,8 @@ const DECLS: &str = "type P { int x; }\n\
                      P first(H h) { return h.p; }\n\
                      void keep(H h, P p) { h.ps.push(p); }\n\
                      interface Act { int act(P p); }\n\
+                     type Zero { P p; }\n\
+                     void Zero.drop() { p.x = 0; }\n\
                      interface Run { void run(); }\n";
 
 fn refused(src: &str, want: &str) {
@@ -44,6 +46,7 @@ fn a_write_through_a_view_is_refused() {
         "List<P> l = [h.p]; bump(l[0]);",
         "H n = clone(h); n.p.x = 1;",
         "Run r = () => bump(h.p); r.run();",
+        "Zero z = Zero(h.p); print(z.p.x);",
         "match (h.m.get(\"a\")) { case Some(List<int> l): { l.push(1); } case None: {} }",
     ] {
         refused(
@@ -171,6 +174,14 @@ fn a_second_name_is_locked() {
     );
     assert_eq!(
         locks(&format!("{add}void g(H a, H b) {{ add(a, b); }}\n"), "g"),
+        1
+    );
+    // The same new object, given twice.
+    assert_eq!(
+        locks(
+            &format!("{add}void g() {{ H a = H(P(1), [], {{}}); add(a, a); }}\n"),
+            "g"
+        ),
         1
     );
     // Another type reaches the same object.

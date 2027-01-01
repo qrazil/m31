@@ -42,11 +42,25 @@ int value(const Shape s, Cell other) {
     }
 }
 
+int held(const Option<Cell> s, Cell other) {
+    other.n = other.n + 1;
+    match (s) {
+        case Some(Cell c): {
+            return c.n;
+        }
+        case None: {
+            return 0;
+        }
+    }
+}
+
 void go(Cell a, Cell b) {
     print(show(Tag(a), b));
     print(value(Shape.At(a), b));
     print(value(Shape.Num(4), b));
     print(value(Shape.Dot, b));
+    print(held(Option<Cell>.Some(a), b));
+    print(held(Option<Cell>.None, b));
     a.n = 50;
     print(show(Tag(a), b));
     print(a.n + b.n);
