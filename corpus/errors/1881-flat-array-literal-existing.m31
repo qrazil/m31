@@ -1,0 +1,9 @@
+// A literal takes new objects only.
+type Point {
+    int x;
+    int y;
+}
+
+Point first = Point(1, 2);
+Array<Point> points = [Point(0, 0), first];
+print(points.size());

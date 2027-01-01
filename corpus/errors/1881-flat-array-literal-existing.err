@@ -1,0 +1,4 @@
+corpus/errors/1881-flat-array-literal-existing.m31:8:37: an Array holds its items itself, and this is an object that exists already; write `clone(first)` to put a copy in the array
+  |
+8 | Array<Point> points = [Point(0, 0), first];
+  |                                     ^

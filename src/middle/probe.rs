@@ -175,6 +175,8 @@ pub struct FrameObject {
     pub size: u64,
     /// The words an array's elements take; 0 for everything else.
     pub words: u64,
+    /// The length of an array of structs; 0 for everything else.
+    pub structs: u64,
 }
 
 /// What `stack(..)` builds in `f`. A type without fields and a variant
@@ -188,6 +190,7 @@ pub fn frame_objects(f: &Func, types: &[TypeDef]) -> BTreeMap<Value, FrameObject
     }
     let mut out = BTreeMap::new();
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        let mut structs = 0;
         let (dst, words) = match i {
             Inst::Alloc {
                 dst,
@@ -215,6 +218,12 @@ pub fn frame_objects(f: &Func, types: &[TypeDef]) -> BTreeMap<Value, FrameObject
                         let pair = matches!(types[t as usize].fields[0].1, IrTy::Iface(_));
                         n * if pair { 2 } else { 1 }
                     }
+                    IrTy::Ref(Rt::FlatArray(t)) => {
+                        let item = types[t as usize].fields[0].1.type_id();
+                        let item = struct_size(&types[item.expect("a struct") as usize], types);
+                        structs = known[&args[0]] as u64;
+                        structs.saturating_mul((item + 8).div_ceil(8))
+                    }
                     _ => 0,
                 };
                 (*d, words)
@@ -225,24 +234,33 @@ pub fn frame_objects(f: &Func, types: &[TypeDef]) -> BTreeMap<Value, FrameObject
             _ => continue,
         };
         // The header is 16 bytes with heap watch, a collection's own part at
-        // most 72 (runtime/rt.h, Flat; a Map has 56).
+        // most 80 (runtime/rt.h, Flat; a Map has 56).
         let own = match f.ty_of(dst) {
-            IrTy::Ref(Rt::User(t)) => {
-                let t = &types[t as usize];
-                let payload = t.variants.iter().flat_map(|v| v.payload.iter().copied());
-                let parts = t.fields.iter().map(|(_, t)| *t).chain(payload);
-                // Each in a word of its own at least, and an enum's tag.
-                parts.fold(8, |sum: u64, t| {
-                    sum.saturating_add(c_size(t, types, 0).next_multiple_of(8))
-                })
-            }
-            IrTy::Ref(Rt::FlatList(_)) => 72,
+            IrTy::Ref(Rt::User(t)) => struct_size(&types[t as usize], types),
+            IrTy::Ref(Rt::FlatList(_) | Rt::FlatArray(_)) => 80,
             _ => 56,
         };
         let size = (words.saturating_mul(8)).saturating_add(own + 16);
-        out.insert(dst, FrameObject { size, words });
+        out.insert(
+            dst,
+            FrameObject {
+                size,
+                words,
+                structs,
+            },
+        );
     }
     out
+}
+
+/// An upper bound on the C size of an object of type `t`, without its header.
+fn struct_size(t: &TypeDef, types: &[TypeDef]) -> u64 {
+    let payload = t.variants.iter().flat_map(|v| v.payload.iter().copied());
+    let parts = t.fields.iter().map(|(_, t)| *t).chain(payload);
+    // Each in a word of its own at least, and an enum's tag.
+    parts.fold(8, |sum: u64, t| {
+        sum.saturating_add(c_size(t, types, 0).next_multiple_of(8))
+    })
 }
 
 /// An upper bound on the C size of a value of type `t`. A value enum is a

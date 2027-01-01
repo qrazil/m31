@@ -1,0 +1,17 @@
+// The object would be one place in the frame for all the items.
+type Point {
+    int x;
+    int y;
+}
+
+type Line {
+    Point start;
+    Point end;
+}
+
+void work(int count) {
+    Array<Line> lines = [Line(stack(Point(1, 2)), Point(3, 4)); count];
+    print(lines.size());
+}
+
+work(3);

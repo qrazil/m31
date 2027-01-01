@@ -1,5 +1,6 @@
-//! `FlatList<T>`: a list that holds its items themselves, side by side
-//! (docs/reference.md §3.9a).
+//! `FlatList<T>`, a list that holds its items themselves, side by side
+//! (docs/reference.md §3.9a), and an `Array<T>` of structs, which is the same
+//! with a fixed size (§3.9). Below, a list is either.
 //!
 //! A `Ref` to an item is the address of its place in the list. Nobody counts
 //! such references, so a variable that names an item keeps the LIST alive
@@ -10,13 +11,13 @@
 //!
 //! A new item is built in the frame of the function, like an object of
 //! `stack(..)`, and its content is moved into the list at once
-//! (`rt_flat_push`, `rt_flat_set`): an argument of its construction may
-//! change the list, so the place in the list is taken last.
+//! (`rt_flat_push`, `rt_flat_put`, `rt_flat_set`): an argument of its
+//! construction may change the list, so the place in the list is taken last.
 
 use super::{Lowerer, Val};
 use crate::front::ast::{Args, Expr, Stmt, Ty, TypeDecl};
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{Inst, IrTy, Place, StackSite, Value};
+use crate::middle::ir::{ArithOp, Cmp, Inst, IrTy, Place, Rt, StackSite, Term, Value};
 use crate::middle::loops::inst_dsts;
 use std::collections::{HashMap, HashSet};
 
@@ -38,12 +39,35 @@ pub(super) struct Items {
 }
 
 impl Lowerer {
-    /// Refuse a `FlatList` of something that is not a struct.
+    /// What the program calls `list`.
+    fn holder(&self, list: Value) -> &'static str {
+        match self.types[list.0 as usize] {
+            IrTy::Ref(Rt::FlatArray(_)) => "an Array",
+            _ => "a FlatList",
+        }
+    }
+
+    /// What the program calls the list that `item` is in.
+    pub(super) fn holder_of(&self, item: Value) -> &'static str {
+        self.holder(self.items.list[&item])
+    }
+
+    /// Refuse a `FlatList` of something that is not a struct, and an `Array`
+    /// of an interface.
     pub(super) fn check_flat_item(&mut self, t: &TypeDecl) -> Result<(), Diag> {
-        if !t.name.starts_with("FlatList$") {
+        let array = t.name.starts_with("Array$");
+        if !array && !t.name.starts_with("FlatList$") {
             return Ok(());
         }
         let item = t.fields[0].ty;
+        let is_interface = |i: u32| self.typedefs[i as usize].is_interface;
+        if array
+            && !self
+                .tdef_of(self.underlying(item))
+                .is_some_and(is_interface)
+        {
+            return Ok(());
+        }
         // Named as in the file that declares it.
         let own = self
             .tdef_of(item)
@@ -73,8 +97,12 @@ impl Lowerer {
         Err(Diag::new(
             t.span,
             format!(
-                "a FlatList holds the items themselves, so they have to be structs with fields; \
-                 `{shown}` {why}: use `List<{shown}>`"
+                "{}; `{shown}` {why}: use `List<{shown}>`",
+                if array {
+                    "an Array holds its items side by side, so they have to be of one size"
+                } else {
+                    "a FlatList holds the items themselves, so they have to be structs with fields"
+                }
             ),
         )
         .in_module(&t.module))
@@ -136,8 +164,9 @@ impl Lowerer {
             return Err(Diag::new(
                 init.span(),
                 format!(
-                    "a `const` keeps what it names as it is now, and this is an item inside a \
-                     FlatList, which can change; write `const {} {name} = clone(..)` of it",
+                    "a `const` keeps what it names as it is now, and this is an item inside \
+                     {}, which can change; write `const {} {name} = clone(..)` of it",
+                    self.holder_of(val),
                     self.tyname(ty)
                 ),
             ));
@@ -181,9 +210,9 @@ impl Lowerer {
         let Stmt::Decl { name, span, .. } = s else {
             return Ok(());
         };
-        if !self.lookup(name).is_some_and(|(_, v)| self.is_item(v)) {
+        let Some((_, item)) = self.lookup(name).filter(|(_, v)| self.is_item(*v)) else {
             return Ok(());
-        }
+        };
         let mut assigned = Vec::new();
         Self::assigned_names(rest, &mut assigned);
         if !assigned.contains(name) {
@@ -192,15 +221,16 @@ impl Lowerer {
         Err(Diag::new(
             *span,
             format!(
-                "`{name}` refers to an item inside a FlatList here and is given another object \
-                 later; remember the index of the item, or bind a copy with `clone(..)`"
+                "`{name}` refers to an item inside {} here and is given another object \
+                 later; remember the index of the item, or bind a copy with `clone(..)`",
+                self.holder_of(item)
             ),
         ))
     }
 
-    /// The new item that `e` builds, in the frame, ready to be moved into a
-    /// list; `to` says what would take it.
-    fn new_item(&mut self, e: &Expr, item: Ty, to: &str) -> Result<Value, Diag> {
+    /// The new item that `e` builds, in the frame, ready to be moved into
+    /// `list`; `to` says what would take it.
+    fn new_item(&mut self, list: Value, e: &Expr, item: Ty, to: &str) -> Result<Value, Diag> {
         // What the item itself holds goes where the brackets around this say,
         // but not into the frame: the list lives on.
         let outer = self.place;
@@ -218,7 +248,7 @@ impl Lowerer {
             return Err(Diag::new(e.span(), self.mismatch(item, v.ty)));
         }
         let val = v.val();
-        if val.0 as usize >= earlier && self.build_moved(val, item, here, e.span()) {
+        if val.0 as usize >= earlier && self.build_moved(val, list, item, here, e.span()) {
             self.stmt_temps.retain(|t| *t != val);
             return Ok(val);
         }
@@ -229,16 +259,21 @@ impl Lowerer {
         Err(Diag::new(
             e.span(),
             format!(
-                "a FlatList holds its items itself, and this is an object that exists already; \
-                 write `{to}clone({what}){}` to put a copy in the list",
-                if to.ends_with('(') { ")" } else { "" }
+                "{} holds its items itself, and this is an object that exists already; \
+                 write `{to}clone({what}){}` to put a copy in the {}",
+                self.holder(list),
+                if to.ends_with('(') { ")" } else { "" },
+                match self.types[list.0 as usize] {
+                    IrTy::Ref(Rt::FlatArray(_)) => "array",
+                    _ => "list",
+                }
             ),
         ))
     }
 
     /// Have `v` built in the frame, if this statement builds it or calls a
     /// function of the program that gives it back.
-    fn build_moved(&mut self, v: Value, item: Ty, here: Place, span: Span) -> bool {
+    fn build_moved(&mut self, v: Value, list: Value, item: Ty, here: Place, span: Span) -> bool {
         // `push(stack(..))`: that one ends with the block.
         if self.on_stack(v) {
             return false;
@@ -258,12 +293,13 @@ impl Lowerer {
             _ => return false,
         }
         let room = self.room_for(at, self.types[v.0 as usize]);
+        let into = self.holder(list);
         self.items.moved.push(StackSite {
             val: room,
             shown: self.tyname(item),
             span,
             depth: self.owned.len(),
-            moved: true,
+            moved: Some(into),
         });
         true
     }
@@ -271,6 +307,11 @@ impl Lowerer {
     /// `clone(v)` of a whole list. The items are copied field by field, like
     /// one of them.
     pub(super) fn clone_flat(&mut self, v: &Val, span: Span) -> Result<Val, Diag> {
+        self.can_copy_items(v, span)?;
+        Ok(self.rt_value("rt_clone", vec![v.val()], v.ty))
+    }
+
+    fn can_copy_items(&self, v: &Val, span: Span) -> Result<(), Diag> {
         let item = self.flat_elem(v.ty).expect("asked by the caller");
         if let Some(t) = self.tdef_of(self.underlying(item)) {
             if self.has_destructor(t) {
@@ -284,11 +325,106 @@ impl Lowerer {
                 ));
             }
         }
-        Ok(self.rt_value("rt_clone", vec![v.val()], v.ty))
+        Ok(())
+    }
+
+    /// `[a, b]`, `[x; n]` and `[]` where an Array of structs is wanted. `x` is
+    /// evaluated for each item anew, so that no two of them share anything
+    /// that one evaluation makes.
+    pub(super) fn array_literal(&mut self, e: &Expr, ty: Ty, item: Ty) -> Result<Val, Diag> {
+        let n = match e {
+            Expr::SeqLit(items, _) => {
+                let n = self.new_val(IrTy::I64);
+                self.push(Inst::IConst {
+                    dst: n,
+                    val: items.len() as i64,
+                });
+                n
+            }
+            Expr::RepeatLit(_, n, _) => self.arg_of(n, Ty::Int)?,
+            other => {
+                return Err(Diag::new(
+                    other.span(),
+                    format!("{} holds elements; write them as [a, b]", self.tyname(ty)),
+                ))
+            }
+        };
+        let array = self.rt_value("rt_flat_array", vec![n], ty);
+        if self.on_stack(array.val()) {
+            self.copies(array.val());
+        }
+        match e {
+            Expr::SeqLit(items, _) => {
+                for it in items {
+                    let v = self.new_item(array.val(), it, item, "")?;
+                    self.rt_void("rt_flat_put", vec![array.val(), v]);
+                }
+            }
+            Expr::RepeatLit(x, _, _) => self.repeat_item(array.val(), x, item, n)?,
+            _ => unreachable!("refused above"),
+        }
+        Ok(array)
+    }
+
+    /// Put `n` items into `array`, each built by `x`.
+    fn repeat_item(&mut self, array: Value, x: &Expr, item: Ty, n: Value) -> Result<(), Diag> {
+        let (header, body, exit) = (self.new_block(), self.new_block(), self.new_block());
+        let count = |l: &mut Self, val| {
+            let dst = l.new_val(IrTy::I64);
+            l.push(Inst::IConst { dst, val });
+            dst
+        };
+        let zero = count(self, 0);
+        self.terminate(Term::Jump {
+            to: header,
+            args: vec![zero],
+        });
+        let i = self.new_val(IrTy::I64);
+        let at = self.blocks.iter().position(|b| b.id == header);
+        self.blocks[at.expect("just made")].params = vec![i];
+        self.switch_to(header);
+        let more = self.new_val(IrTy::I1);
+        self.push(Inst::ICmp {
+            dst: more,
+            cmp: Cmp::Lt,
+            lhs: i,
+            rhs: n,
+        });
+        self.terminate(Term::Brif {
+            cond: more,
+            then: body,
+            then_args: Vec::new(),
+            els: exit,
+            els_args: Vec::new(),
+        });
+        self.switch_to(body);
+        let mark = self.stmt_temps.len();
+        let lazy = self.lazily.replace("the item that `[x; n]` repeats");
+        let v = self.new_item(array, x, item, "");
+        self.lazily = lazy;
+        self.rt_void("rt_flat_put", vec![array, v?]);
+        self.flush_temps_since(mark);
+        let one = count(self, 1);
+        let next = self.new_val(IrTy::I64);
+        self.push(Inst::Arith {
+            dst: next,
+            op: ArithOp::Add,
+            lhs: i,
+            rhs: one,
+        });
+        self.terminate(Term::Jump {
+            to: header,
+            args: vec![next],
+        });
+        self.switch_to(exit);
+        Ok(())
     }
 
     /// `[a, b]` and `[]` where a FlatList is wanted.
     pub(super) fn flat_literal(&mut self, e: &Expr, ty: Ty, item: Ty) -> Result<Val, Diag> {
+        if self.is_flat_array(ty) {
+            return self.array_literal(e, ty, item);
+        }
         let items =
             match e {
                 Expr::SeqLit(items, _) => items,
@@ -317,7 +453,7 @@ impl Lowerer {
             self.rt_void("rt_flat_reserve", vec![list.val(), n]);
         }
         for it in items {
-            let v = self.new_item(it, item, "")?;
+            let v = self.new_item(list.val(), it, item, "")?;
             self.rt_void("rt_flat_push", vec![list.val(), v]);
         }
         Ok(list)
@@ -335,13 +471,13 @@ impl Lowerer {
         if self.underlying(i.ty) != Ty::Int {
             return Err(Diag::new(index.span(), self.mismatch(Ty::Int, i.ty)));
         }
-        let v = self.new_item(value, item, "")?;
+        let v = self.new_item(list.val(), value, item, "")?;
         self.rt_void("rt_flat_set", vec![list.val(), i.val(), v]);
         self.flush_temps();
         Ok(())
     }
 
-    /// The methods of a FlatList.
+    /// The methods of a FlatList, and of an Array of structs.
     pub(super) fn lower_flat_method(
         &mut self,
         o: &Val,
@@ -350,8 +486,32 @@ impl Lowerer {
         args: &Args,
         span: Span,
     ) -> Result<Val, Diag> {
+        let array = self.is_flat_array(o.ty);
         let takes = match m {
-            "size" | "pop" | "clear" | "sort" => 0,
+            "size" | "sort" => 0,
+            "reverse" if array => 0,
+            "slice" if array => 2,
+            "contains" | "index_of" if array => {
+                return Err(Diag::new(
+                    span,
+                    format!(
+                        "`{m}` compares `int`, `float`, `bool` and `str`; {} would need its own \
+                         comparison",
+                        self.tyname(item)
+                    ),
+                ))
+            }
+            _ if array => {
+                return Err(Diag::new(
+                    span,
+                    format!(
+                        "{} has no method `{m}`; it has `size`, `sort`, `reverse` and `slice`, \
+                         and a fixed length: a FlatList or a List can change it",
+                        self.tyname(o.ty)
+                    ),
+                ))
+            }
+            "pop" | "clear" => 0,
             "push" | "truncate" | "reserve" => 1,
             _ => {
                 return Err(Diag::new(
@@ -368,10 +528,10 @@ impl Lowerer {
             return Err(Diag::new(span, format!("`{m}` takes no named arguments")));
         }
         if args.pos.len() != takes {
-            let n = if takes == 0 {
-                "no arguments"
-            } else {
-                "one argument"
+            let n = match takes {
+                0 => "no arguments",
+                1 => "one argument",
+                _ => "a start and an end",
             };
             return Err(Diag::new(span, format!("`{m}` takes {n}")));
         }
@@ -380,12 +540,19 @@ impl Lowerer {
             "pop" => self.rt_value("rt_flat_pop", vec![o.val()], item),
             "clear" => self.rt_void("rt_flat_clear", vec![o.val()]),
             "push" => {
-                let v = self.new_item(&args.pos[0], item, "push(")?;
+                let v = self.new_item(o.val(), &args.pos[0], item, "push(")?;
                 self.rt_void("rt_flat_push", vec![o.val(), v])
             }
             "sort" => {
                 self.check_sort(item, span)?;
                 self.rt_void("rt_flat_sort", vec![o.val()])
+            }
+            "reverse" => self.rt_void("rt_flat_reverse", vec![o.val()]),
+            "slice" => {
+                self.can_copy_items(o, span)?;
+                let from = self.arg_of(&args.pos[0], Ty::Int)?;
+                let to = self.arg_of(&args.pos[1], Ty::Int)?;
+                self.rt_value("rt_flat_slice", vec![o.val(), from, to], o.ty)
             }
             _ => {
                 let n = self.arg_of(&args.pos[0], Ty::Int)?;

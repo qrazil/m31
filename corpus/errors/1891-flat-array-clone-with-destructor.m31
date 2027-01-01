@@ -1,0 +1,12 @@
+// A copy of a resource would release it twice.
+type File {
+    int number;
+}
+
+void File.drop() {
+    print(number);
+}
+
+Array<File> files = [File(1), File(2)];
+Array<File> first = files.slice(0, 1);
+print(first.size());

@@ -185,7 +185,7 @@ impl Lowerer {
         let t =
             match self.types[made.0 as usize] {
                 IrTy::Ref(Rt::Str) => return Ok(false),
-                IrTy::Ref(Rt::Array(_)) => return no(
+                IrTy::Ref(Rt::Array(_) | Rt::FlatArray(_)) => return no(
                     "the length of an array that a function gives back is not known at compile \
                      time, so it cannot be built on the stack",
                 ),
@@ -314,7 +314,10 @@ impl Lowerer {
                 if ir::stack_call(&here).is_none() {
                     return;
                 }
-                if matches!(self.types[d.0 as usize], IrTy::Ref(Rt::Array(_))) {
+                if matches!(
+                    self.types[d.0 as usize],
+                    IrTy::Ref(Rt::Array(_) | Rt::FlatArray(_))
+                ) {
                     if name == "rt_clone" {
                         self.refuse_in_brackets(
                             "the length of an array that is copied is not known at compile \
@@ -383,7 +386,7 @@ impl Lowerer {
             shown,
             span,
             depth: self.owned.len(),
-            moved: false,
+            moved: None,
         });
         // Released with the locals of the block, in its place among them.
         self.owned

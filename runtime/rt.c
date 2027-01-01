@@ -1973,7 +1973,7 @@ static size_t flat_bytes(const Flat *l, int64_t cap) {
     size_t bytes;
     if (__builtin_mul_overflow((size_t)cap, l->step, &bytes) ||
         __builtin_add_overflow(bytes, RT_FLAT_HEAD, &bytes) || bytes / 8 >= RC_STACK_LIVE) {
-        rt_trap("a FlatList cannot hold more than 16 GB of items");
+        rt_trap("a FlatList or an Array cannot hold more than 16 GB of structs");
     }
     return bytes;
 }
@@ -2001,7 +2001,7 @@ static void flat_drop(Obj *o) {
     Flat *l = (Flat *)o;
     flat_drop_items(l->items, l->len, l->step, l->elem);
     flat_gone(l->items, 0, l->len, l->step);
-    rt_buf_free(flat_head(l->items), flat_bytes(l, l->cap));
+    if (!l->fixed) rt_buf_free(flat_head(l->items), flat_bytes(l, l->cap));
 }
 
 static void flat_walk(Obj *o, VisitFn visit, void *ctx) {
@@ -2021,8 +2021,14 @@ const TypeInfo rt_flat_type = { flat_drop, flat_walk, NULL, NULL, NULL, NULL, NU
                                 &rt_flat_type, 0, 9, "FlatList", NULL, 0, false, 0, NULL };
 const TypeInfo rt_flat_ord_type = { flat_drop, flat_walk, NULL, NULL, NULL, NULL, NULL,
                                     &rt_flat_type, 0, 9, "FlatList", NULL, 0, true, 0, flat_destroy };
+const TypeInfo rt_flat_arr_type = { flat_drop, flat_walk, NULL, NULL, NULL, NULL, NULL,
+                                    &rt_flat_type, 0, 3, "Array", NULL, 0, false, 0, NULL };
+const TypeInfo rt_flat_arr_ord_type = { flat_drop, flat_walk, NULL, NULL, NULL, NULL, NULL,
+                                        &rt_flat_type, 0, 3, "Array", NULL, 0, true, 0, flat_destroy };
 const RtVt rt_flat_vt = { &rt_flat_type };
 const RtVt rt_flat_ord_vt = { &rt_flat_ord_type };
+const RtVt rt_flat_arr_vt = { &rt_flat_arr_type };
+const RtVt rt_flat_arr_ord_vt = { &rt_flat_arr_ord_type };
 
 Obj *rt_flat_new(const TypeInfo *elem, size_t size) {
     return rt_flat_new_in(RT_HEAP, elem, size);
@@ -2037,7 +2043,25 @@ Obj *rt_flat_new_in(RtPlace at, const TypeInfo *elem, size_t size) {
     l->size = size;
     l->step = RT_FLAT_STEP(size);
     l->used = 0;
+    l->fixed = false;
     l->by = NULL;
+    return (Obj *)l;
+}
+
+Obj *rt_flat_array(int64_t n, const TypeInfo *elem, size_t size) {
+    return rt_flat_array_in(RT_HEAP, n, elem, size);
+}
+
+Obj *rt_flat_array_in(RtPlace at, int64_t n, const TypeInfo *elem, size_t size) {
+    if (n < 0) rt_trap("array length cannot be negative");
+    Flat as = { .elem = elem, .cap = n, .size = size, .step = RT_FLAT_STEP(size), .fixed = true };
+    size_t items = n == 0 ? RT_FLAT_HEAD : flat_bytes(&as, n);
+    Flat *l = (Flat *)alloc_in(at, sizeof(Flat) + items,
+                               elem->destroy != NULL ? &rt_flat_arr_ord_type : &rt_flat_arr_type);
+    as.hdr = l->hdr;
+    as.items = (char *)(l + 1) + RT_FLAT_HEAD;
+    *l = as;
+    *(Obj **)(void *)(l + 1) = &l->hdr;
     return (Obj *)l;
 }
 
@@ -2087,7 +2111,11 @@ void rt_flat_reserve(Obj *o, int64_t n) {
 }
 
 static void flat_hold_visit(void *list, Obj *c, const TypeInfo *ty) {
-    rt_arena_hold(list, ((Flat *)list)->elem->destroy != NULL ? &rt_flat_ord_type : &rt_flat_type, c, ty);
+    const Flat *l = list;
+    bool ord = l->elem->destroy != NULL;
+    const TypeInfo *as = l->fixed ? (ord ? &rt_flat_arr_ord_type : &rt_flat_arr_type)
+                                  : (ord ? &rt_flat_ord_type : &rt_flat_type);
+    rt_arena_hold(list, as, c, ty);
 }
 
 static void flat_unhold_visit(void *list, Obj *c, const TypeInfo *ty) {
@@ -2106,6 +2134,18 @@ static void flat_unheld(Obj *o, Obj *item) {
     if ((o->flags & RC_F_ARENA) != 0 && elem->walk != NULL) elem->walk(item, flat_unhold_visit, o);
 }
 
+/* Exchange the contents of two structs of `size` bytes, not their headers. */
+static void flat_swap(Obj *x, Obj *y, size_t size) {
+    char *a = (char *)(x + 1), *b = (char *)(y + 1);
+    for (size_t left = size - sizeof(Obj), n; left > 0; left -= n, a += n, b += n) {
+        char part[64];
+        n = left < sizeof part ? left : sizeof part;
+        memcpy(part, a, n);
+        memcpy(a, b, n);
+        memcpy(b, part, n);
+    }
+}
+
 void rt_flat_set(Obj *o, int64_t i, Obj *x) {
     rt_check_mutable(o);
     Flat *l = (Flat *)o;
@@ -2115,14 +2155,7 @@ void rt_flat_set(Obj *o, int64_t i, Obj *x) {
     flat_unheld(o, at);
     /* The old content goes where the new one was, and is released from there:
      * a destructor may reach this list. */
-    char *a = (char *)(at + 1), *b = (char *)(x + 1);
-    for (size_t left = l->size - sizeof(Obj), n; left > 0; left -= n, a += n, b += n) {
-        char part[64];
-        n = left < sizeof part ? left : sizeof part;
-        memcpy(part, a, n);
-        memcpy(a, b, n);
-        memcpy(b, part, n);
-    }
+    flat_swap(at, x, l->size);
     rt_flat_held(o, at);
     rt_stack_drop(x, l->elem);
 }
@@ -2219,16 +2252,24 @@ void rt_flat_sort(Obj *o) {
     free(at);
 }
 
-/* The copy of `old`'s items into `n`, which is empty (copy_fill). The type's
- * own CopyFn fills the references of an item. */
-static void flat_copy_items(Flat *n, const Flat *old, void *ctx) {
-    if (old->len == 0) return;
-    flat_resize(n, old->len);
-    memcpy(n->items, old->items, (size_t)old->len * old->step);
-    for (int64_t i = 0; i < old->len; i++) {
+/* In place, whole items; a reference goes on meaning its place here too. */
+void rt_flat_reverse(Obj *o) {
+    rt_check_mutable(o);
+    Flat *l = (Flat *)o;
+    for (int64_t i = 0; i < l->len; i++) rt_check_mutable(flat_item(l, i));
+    for (int64_t i = 0, j = l->len - 1; i < j; i++, j--) flat_swap(flat_item(l, i), flat_item(l, j), l->size);
+}
+
+/* Copies of `count` of `old`'s items, from `from` on, into `n`, which is
+ * empty. The type's own CopyFn fills the references of an item. */
+static void flat_copy_items(Flat *n, const Flat *old, int64_t from, int64_t count, void *ctx) {
+    if (count == 0) return;
+    if (!n->fixed) flat_resize(n, count);
+    memcpy(n->items, flat_item(old, from), (size_t)count * old->step);
+    for (int64_t i = 0; i < count; i++) {
         Obj *item = flat_item(n, i);
         *item = rt_flat_hdr((size_t)i * n->step, n->elem);
-        if (n->elem->walk != NULL) n->elem->copy(flat_item(old, i), ctx, item);
+        if (n->elem->walk != NULL) n->elem->copy(flat_item(old, from + i), ctx, item);
         n->len = i + 1;
     }
 }
@@ -4238,7 +4279,8 @@ static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty) {
             if (m->clone) refuse_clone(l->elem);
             refuse_resource(l->elem);
         }
-        n = rt_flat_new_in(copy_place(m, o, ty), l->elem, l->size);
+        RtPlace at = copy_place(m, o, ty);
+        n = l->fixed ? rt_flat_array_in(at, l->len, l->elem, l->size) : rt_flat_new_in(at, l->elem, l->size);
     } else if (ty->copy != NULL) {
         n = ty->copy(o, m, NULL);
     } else {
@@ -4319,7 +4361,8 @@ static void copy_fill(CopyMap *m, Copied c) {
             l->len = src->len;
         }
     } else if (ty->canon == &rt_flat_type) {
-        flat_copy_items((Flat *)n, (const Flat *)c.old, m);
+        const Flat *old = (const Flat *)c.old;
+        flat_copy_items((Flat *)n, old, 0, old->len, m);
         return;
     } else if (ty->canon == &rt_map_type || ty->canon == &rt_insmap_type) {
         const Map *src = (const Map *)c.old;
@@ -4394,6 +4437,19 @@ Obj *rt_clone_in(RtPlace at, Obj *o, const TypeInfo *ty) {
 
 Obj *rt_clone(Obj *o, const TypeInfo *ty) {
     return rt_clone_in(RT_HEAP, o, ty);
+}
+
+/* `slice` of an Array of structs: each item is copied as `clone` copies it. */
+Obj *rt_flat_slice(Obj *o, int64_t from, int64_t to) {
+    const Flat *l = (const Flat *)o;
+    if (from < 0 || to < from || to > l->len) rt_trap("slice range out of bounds");
+    if (l->elem->resource != NULL) refuse_clone(l->elem);
+    CopyMap m = { .clone = true };
+    Flat *n = (Flat *)rt_flat_array(to - from, l->elem, l->size);
+    flat_copy_items(n, l, from, to - from, &m);
+    for (int64_t i = 0; i < m.len; i++) copy_fill(&m, m.made[i]);
+    copymap_free(&m);
+    return (Obj *)n;
 }
 
 /* A value that owns a resource -- its type declares a destructor -- can be

@@ -1,0 +1,4 @@
+corpus/errors/1883-array-of-interface.m31:14:1: an Array holds its items side by side, so they have to be of one size; `Shape` is an interface, whose objects differ in size: use `List<Shape>`
+   |
+14 | Array<Shape> shapes = [Square(1), Square(2)];
+   | ^

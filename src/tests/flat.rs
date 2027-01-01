@@ -188,3 +188,94 @@ fn a_reference_to_an_item_may_be_passed_on_and_not_kept() {
         "this sends away the list that `p`",
     );
 }
+
+/// The same for an `Array` of structs.
+#[test]
+fn an_array_holds_structs_and_needs_no_mark() {
+    let out = body(
+        "void test(Array<Point> v, int n) {\n\
+             Array<Point> w = [Point(1, 2); n];\n\
+             Point p = v[0];\n\
+             v[1] = Point(3, 4);\n\
+             w.sort();\n\
+             print(look(p));\n\
+         }\n\
+         int Point.cmp(Point other) { return x - other.x; }",
+    );
+    for call in [
+        "rt_flat_array(",
+        "rt_flat_put(",
+        "rt_flat_at(",
+        "rt_flat_sort(",
+    ] {
+        assert_eq!(out.matches(call).count(), 1, "{call}\n{out}");
+    }
+    assert!(!out.contains("rt_flat_use"), "{out}");
+}
+
+#[test]
+fn an_array_of_what_has_no_one_size_keeps_its_slots() {
+    for decl in [
+        "void test(Array<str> v) { print(v[0]); }",
+        "void test(Array<Array<Point>> v) { print(v[0].size()); }",
+        "enum Kind { One; Two(str); }\nvoid test(Array<Kind> v) { print(v.size()); Kind k = v[0]; }",
+        "const type Mark { int n; }\nvoid test(Array<Mark> v) { print(v[0].n); }",
+    ] {
+        let out = body(decl);
+        assert_eq!(out.matches("rt_index_get(").count(), 1, "{out}");
+    }
+    refused(
+        "interface Any { }\nvoid test(Array<Any> v) { print(v.size()); }",
+        "use `List<Any>`",
+    );
+}
+
+#[test]
+fn an_array_on_the_stack_is_one_block() {
+    let out = body("void test() { Array<Point> v = stack([Point(1, 2); 8]); print(v[1].x); }");
+    assert!(out.contains("rt_flat_array_on("), "{out}");
+    let src = format!(
+        "{TYPES}void test() {{ Array<Point> v = stack([Point(1, 2); 8]); print(v[1].x); }}\ntest();"
+    );
+    let c = compile_str(&src, "t").unwrap();
+    assert!(c.contains("RT_FLAT_ARRAY_REST(8, sizeof(T"), "{c}");
+}
+
+#[test]
+fn what_an_array_cannot_take_names_clone() {
+    for (src, want) in [
+        (
+            "void test(Point p) { Array<Point> v = [p; 4]; }",
+            "`clone(p)`",
+        ),
+        ("void test(Point p) { Array<Point> v = [p]; }", "`clone(p)`"),
+        ("void test(Array<Point> v) { v[0] = v[1]; }", "`clone(..)`"),
+        (
+            "Point test(Array<Point> v) { return v[0]; }",
+            "inside an Array",
+        ),
+        (
+            "void test(Array<Point> v) { v.push(Point(1, 1)); }",
+            "no method `push`",
+        ),
+        (
+            "void test(Array<Point> v) { const Point p = v[0]; }",
+            "inside an Array",
+        ),
+    ] {
+        refused(src, want);
+    }
+}
+
+/// What a call built may be in a list that a `const` copies later.
+#[test]
+fn a_built_item_does_not_stand_in_the_way_of_a_const() {
+    let src = "Point make() { return Point(1, 2); }\n\
+               void test() {\n\
+                   FlatList<Point> v = [make()];\n\
+                   v.push(make());\n\
+                   const FlatList<Point> w = v;\n\
+                   print(w[0].x);\n\
+               }\ntest();";
+    compile_str(&format!("{TYPES}{src}"), "t").unwrap();
+}

@@ -332,6 +332,11 @@ pub(super) fn emit_func(
             IrTy::Ref(Rt::FlatList(_)) => "Flat".to_string(),
             IrTy::Ref(Rt::Map(_) | Rt::OrderedMap(_)) => "Map".to_string(),
             IrTy::Ref(Rt::Bytes) => "Bytes".to_string(),
+            IrTy::Ref(Rt::FlatArray(l)) => format!(
+                "struct {{ Obj hdr; int64_t rest[RT_FLAT_ARRAY_REST({}, {}) / 8]; }}",
+                object.structs,
+                inst::item_size(types[l as usize].fields[0].1)
+            ),
             // An `Arr` with its elements.
             IrTy::Ref(Rt::Array(_)) => format!(
                 "struct {{ Obj hdr; const TypeInfo *elem; int64_t len; int64_t data[{}]; }}",

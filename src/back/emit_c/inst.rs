@@ -265,7 +265,10 @@ pub(super) fn emit_inst(
                         a.push(type_info(types, kv[0].1));
                         a.push(type_info(types, kv[1].1));
                     }
-                    ("rt_flat_new", IrTy::Ref(Rt::FlatList(l))) => {
+                    (
+                        "rt_flat_new" | "rt_flat_array",
+                        IrTy::Ref(Rt::FlatList(l) | Rt::FlatArray(l)),
+                    ) => {
                         let item = types[l as usize].fields[0].1;
                         a.push(type_info(types, item));
                         a.push(item_size(item));
@@ -295,9 +298,9 @@ pub(super) fn emit_inst(
                 }
             }
             // Inline, with the size of an item as a constant.
-            if matches!(func.as_str(), "rt_flat_at" | "rt_flat_push") {
-                let IrTy::Ref(Rt::FlatList(l)) = f.ty_of(args[0]) else {
-                    unreachable!("{func} of no FlatList")
+            if matches!(func.as_str(), "rt_flat_at" | "rt_flat_push" | "rt_flat_put") {
+                let IrTy::Ref(Rt::FlatList(l) | Rt::FlatArray(l)) = f.ty_of(args[0]) else {
+                    unreachable!("{func} of no flat collection")
                 };
                 a.push(item_size(types[l as usize].fields[0].1));
             }
@@ -640,10 +643,10 @@ fn alloc(o: &mut String, types: &[TypeDef], dst: Value, tid: u32, ti: &str, plac
     .unwrap();
 }
 
-/// The bytes of one item of a FlatList.
-fn item_size(item: IrTy) -> String {
+/// The bytes of one item of a FlatList or an Array of structs.
+pub(super) fn item_size(item: IrTy) -> String {
     let Some(tid) = item.type_id() else {
-        unreachable!("an item of a FlatList is a struct")
+        unreachable!("such an item is a struct")
     };
     format!("sizeof(T{tid})")
 }
@@ -685,6 +688,9 @@ fn runtime_name(
         "rt_index_get" => format!("rt_{}_get", kind()),
         "rt_index_set" => format!("rt_{}_set", kind()),
         "rt_len_of" => format!("rt_{}_len", kind()),
+        "rt_flat_at" if matches!(f.ty_of(args[0]), IrTy::Ref(Rt::FlatArray(_))) => {
+            "rt_flat_array_at".to_string()
+        }
         "rt_seq_data_addr" => format!("rt_{}_data_addr", kind()),
         "rt_map_new" if dst.is_some_and(keeps_insertion) => "rt_insmap_new".to_string(),
         "rt_map_clone" | "rt_map_set" | "rt_map_get" | "rt_map_has" | "rt_map_remove"

@@ -815,7 +815,7 @@ impl Lowerer {
                     return Err(Diag::new(
                         span,
                         format!(
-                            "a copy of {} cannot be built in a FlatList in a program with \
+                            "a copy of {} cannot be built in a FlatList or an Array in a program with \
                              arenas: in an arena, `clone` copies what the object is linked to \
                              as well",
                             self.a_ty(v.ty)

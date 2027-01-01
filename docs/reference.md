@@ -898,6 +898,7 @@ is refused, because two spellings of one thing is one too many.
 | `[]` | an empty `List<T>` or `Array<T>` or, in `Array` position, length 0 |
 | `[a, b, c]` | a `List<T>` or an `Array<T>` of length 3 |
 | `[v; n]` | `n` slots, every one of them `v` |
+| `[P(..); n]` in an `Array` of structs | `n` structs, each built by an evaluation of its own |
 | `[]`, `[a, b, c]` in `FlatList` position | a `FlatList<T>` of new items (§3.9a) |
 | `{}` | an empty `Map<K, V>` |
 | `{k: v, ...}` | a `Map<K, V>` with those entries |
@@ -913,7 +914,37 @@ OrderedMap<str, int> o = {"b": 2, "a": 1};
 
 `[v; n]` evaluates `v` **once** and puts the same value in every slot. For a
 reference type that means `n` slots pointing at one object, which is what
-sharing already means everywhere else in the language.
+sharing already means everywhere else in the language. An `Array` of structs is
+the exception, next.
+
+**An `Array` holds its items themselves**, side by side in one piece of memory,
+and its length never changes. Numbers are like that anyway. A struct is there
+with its fields, as in a `FlatList` (§3.9a):
+
+```c
+type Point { int x; int y; }
+
+Array<Point> grid = [Point(0, 0); 100];     // 100 points
+grid[3].x = 7;                              // changes one of them
+grid[4] = Point(1, 1);                      // new content for that place
+Array<Point> two = [clone(grid[3]), Point(2, 2)];
+```
+
+So `[Point(0, 0); 100]` evaluates what stands before the `;` once for each item,
+after the length, and not once for all. The rules for the items are those of a
+`FlatList`: an array takes only new objects, and one that exists already,
+`[p; 100]` or `grid[0] = p`, is an error that names `clone`; a reference to an
+item is for using, not for keeping. Since the length is fixed there is no
+change of size to look out for, neither when the program is compiled nor when
+it runs. `clone` and `slice` copy the items, each as `clone` copies one, and
+`sort` and `reverse` move them.
+
+An item whose size is not the same for all of them has a slot with a reference,
+as in a `List`: a text, a `bytes`, a collection, an enum. The same holds for a
+`const type`, where nobody can tell, and for a type without fields. An
+interface is an error that names `List`. `Array` is the fixed block of memory
+that C has; `FlatList` is one that grows; `List` is the default, for objects
+that are shared.
 
 A literal has no type of its own — it takes one from where it is written.
 That is the only place in the language where type information flows inwards,
@@ -983,7 +1014,7 @@ name differs from `substr` because a list holds no text; the shape of the
 call is what has to match, and does. It answers with the kind it was called
 on — an `Array`'s slice is an `Array`, and a `distinct List<int>`'s is that
 distinct type, as `clone` does — and it shares the elements, retaining each,
-also as `clone` does. The command line without the program's own name is
+also as `clone` does; the structs of an `Array` are copied. The command line without the program's own name is
 `argv.slice(1, argv.size())`; before it, taking any sub-range needed a loop.
 
 `contains` compares the way `==` does — `str` by value, `int` and `bool`
@@ -3012,7 +3043,7 @@ what a function returns inside the brackets, as in `stack(Line(middle(l), p))`,
 unless it is wrapped itself. The defaults of a type's fields are part of its
 construction; those of a function's parameters are not.
 
-An `Array` is in the frame with all its elements, so its length has to be
+An `Array` is in the frame with all its elements, structs too, so its length has to be
 known at compile time: a literal's, or a constant expression. A `List`, a map
 and a `bytes` have their fixed part there, and what grows on the heap. Text is
 never built on the stack.

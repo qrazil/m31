@@ -259,6 +259,7 @@ impl<'a> Blame<'a> {
                                                 | "rt_map_values"
                                                 | "rt_map_keys"
                                                 | "rt_seq_slice"
+                                                | "rt_flat_slice"
                                                 | "rt_array_new"
                                                 | "rt_list_repeat"
                                         );
@@ -597,7 +598,7 @@ fn writes_itself(
                 }
             }
             // An item is an object with other names, and gets new content.
-            if matches!(func, "rt_flat_set" | "rt_flat_sort") {
+            if matches!(func, "rt_flat_set" | "rt_flat_sort" | "rt_flat_reverse") {
                 if let Some(list) = f.ty_of(args[0]).type_id() {
                     out.join(&types.held(m.types[list as usize].fields[0].1));
                 }
@@ -695,6 +696,8 @@ fn private(f: &Func, v: Value, keeps: Option<&Keeps>, index: &HashMap<&str, usiz
                     "rt_clone"
                         | "rt_list_new"
                         | "rt_flat_new"
+                        | "rt_flat_array"
+                        | "rt_flat_slice"
                         | "rt_list_repeat"
                         | "rt_array_new"
                         | "rt_array_blank"

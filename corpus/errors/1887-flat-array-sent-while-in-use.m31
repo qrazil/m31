@@ -1,0 +1,14 @@
+// The array goes away with its items.
+type Point {
+    int x;
+    int y;
+}
+
+void hand_on(Chan<Array<Point>> out) {
+    Array<Point> points = [Point(1, 2); 3];
+    Point first = points[0];
+    send(out, points);
+    print(first.x);
+}
+
+hand_on(Chan<Array<Point>>(1));

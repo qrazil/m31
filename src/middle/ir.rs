@@ -50,6 +50,9 @@ pub enum Rt {
     /// item is the address of its place in the list: see
     /// src/middle/flat.rs.
     FlatList(u32),
+    /// An array of structs, which holds them the same way. Every other array
+    /// is an `Array`.
+    FlatArray(u32),
     Map(u32),
     /// A map that keeps the order its keys were set in. The IR calls its
     /// operations by the names a Map's have, `rt_map_set`; the emitter picks
@@ -71,6 +74,7 @@ impl IrTy {
                 Rt::Array(i)
                 | Rt::List(i)
                 | Rt::FlatList(i)
+                | Rt::FlatArray(i)
                 | Rt::Map(i)
                 | Rt::OrderedMap(i)
                 | Rt::Chan(i)
@@ -855,8 +859,10 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_flat_clear",
         "rt_flat_done",
         "rt_flat_len",
+        "rt_flat_put",
         "rt_flat_push",
         "rt_flat_reserve",
+        "rt_flat_reverse",
         "rt_flat_set",
         "rt_flat_sort",
         "rt_flat_truncate",
@@ -978,6 +984,8 @@ pub enum StaticSlot {
 pub enum StaticObj {
     /// An `Arr` of `elem`s.
     Array { elem: IrTy, slots: Vec<StaticSlot> },
+    /// An array of structs: copies of these, each a `Struct` before it.
+    FlatArray { elem: IrTy, items: Vec<u32> },
     /// A `Lst`, whose slots live in a buffer of their own -- a static array
     /// here, never reallocated, because nothing may push to it.
     List { elem: IrTy, slots: Vec<StaticSlot> },
@@ -1141,7 +1149,7 @@ pub struct Source {
     /// of a reference type, for src/middle/stack.rs.
     pub stack: Vec<StackSite>,
     pub assigned: Vec<Assigned>,
-    /// The values that refer to an item of a FlatList, and what the program
+    /// The values that refer to an item of a flat collection, and what the program
     /// calls them ("`p`"), for src/middle/flat.rs. A later entry for the
     /// same value counts.
     pub items: Vec<(Value, String, Span)>,
@@ -1156,9 +1164,9 @@ pub struct StackSite {
     pub span: Span,
     /// How deep the block is that it ends with.
     pub depth: usize,
-    /// It is moved into a FlatList at once, and so does not end here:
-    /// `push(f(x))`.
-    pub moved: bool,
+    /// It is moved into this at once, "a FlatList", and so does not end
+    /// here: `push(f(x))`.
+    pub moved: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -1419,8 +1427,11 @@ impl Module {
                         "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_chan_recv",
                         Rt::Array(t) | Rt::List(t) | Rt::Chan(t),
                     ) => dst.iter().map(|d| (*d, field(t, 0))).collect(),
-                    ("rt_flat_push" | "rt_flat_set", Rt::FlatList(t)) => vec![(*last, field(t, 0))],
-                    ("rt_flat_at" | "rt_flat_pop", Rt::FlatList(t)) => {
+                    (
+                        "rt_flat_push" | "rt_flat_put" | "rt_flat_set",
+                        Rt::FlatList(t) | Rt::FlatArray(t),
+                    ) => vec![(*last, field(t, 0))],
+                    ("rt_flat_at" | "rt_flat_pop", Rt::FlatList(t) | Rt::FlatArray(t)) => {
                         dst.iter().map(|d| (*d, field(t, 0))).collect()
                     }
                     ("rt_map_set", Rt::Map(t) | Rt::OrderedMap(t)) => {
@@ -1473,6 +1484,7 @@ pub fn arena_call(func: &str) -> Option<&str> {
             | "rt_bytes_fill"
             | "rt_bytes_new"
             | "rt_clone"
+            | "rt_flat_array"
             | "rt_flat_new"
             | "rt_list_new"
             | "rt_list_repeat"
@@ -1497,6 +1509,7 @@ pub fn stack_call(func: &str) -> Option<&str> {
             | "rt_bytes_fill"
             | "rt_bytes_new"
             | "rt_clone"
+            | "rt_flat_array"
             | "rt_flat_new"
             | "rt_list_new"
             | "rt_list_repeat"

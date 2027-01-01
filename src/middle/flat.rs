@@ -1,5 +1,6 @@
-//! References to the items of a `FlatList` (docs/reference.md §3.9a), checked
-//! on the finished program.
+//! References to the items of a `FlatList` (docs/reference.md §3.9a) or an
+//! `Array` of structs (§3.9), checked on the finished program. Below, a list is
+//! either; the size of an array never changes, so it needs no mark.
 //!
 //! An item is inside the list, so a reference to it is good for as long as
 //! the list lives and keeps its size. The lowering sees to the first
@@ -68,11 +69,19 @@ pub fn check(m: &mut Module) -> Result<(), Diag> {
     Ok(())
 }
 
-/// The type of the list, if `t` is a FlatList.
+/// The type of the list, if `t` is one that holds structs themselves.
 fn flat(t: IrTy) -> Option<u32> {
     match t {
-        IrTy::Ref(Rt::FlatList(l)) => Some(l),
+        IrTy::Ref(Rt::FlatList(l) | Rt::FlatArray(l)) => Some(l),
         _ => None,
+    }
+}
+
+/// What the program calls it.
+fn word(t: IrTy) -> &'static str {
+    match t {
+        IrTy::Ref(Rt::FlatArray(_)) => "Array",
+        _ => "FlatList",
     }
 }
 
@@ -224,12 +233,15 @@ impl Around<'_> {
                     continue;
                 };
                 let f = &self.m.funcs[fi];
+                let is = |t: &&IrTy| flat(**t) == Some(l);
+                let mut all = self.m.funcs.iter().flat_map(|f| &f.types);
+                let word = word(*all.find(is).expect("it came from there"));
                 if let Some(k) = f.params.iter().position(|p| self.keeps.at(fi, *p).kept()) {
                     let source = &self.m.sources[fi];
                     return Err(Diag::new(
                         source.params[k].span,
                         format!(
-                            "`{}` may keep the object it is called for, and a FlatList in this \
+                            "`{}` may keep the object it is called for, and a {word} in this \
                              program holds such objects itself: a reference to one cannot be \
                              kept",
                             called(name)
@@ -339,12 +351,14 @@ impl<'a> Uses<'a> {
         } else {
             format!(" (line {})", span.line)
         };
+        let goes = match self.f.ty_of(self.list[&self.item[&v]]) {
+            IrTy::Ref(Rt::FlatArray(_)) => "an Array and {why}; it ends with the array",
+            _ => "a FlatList and {why}; the list may move or drop it",
+        };
+        let goes = goes.replace("{why}", &why);
         Diag::new(
             at,
-            format!(
-                "{name}{of} is an item inside a FlatList and {why}; the list may move or drop it, \
-                 so keep a copy: `clone(..)`"
-            ),
+            format!("{name}{of} is an item inside {goes}, so keep a copy: `clone(..)`"),
         )
         .in_module(&self.all.m.sources[self.fi].module)
     }
@@ -499,9 +513,10 @@ impl<'a> Uses<'a> {
                 Err(Diag::new(
                     at,
                     format!(
-                        "this {what} the list that {name} (line {}) is an item of, and it is \
+                        "this {what} the {} that {name} (line {}) is an item of, and it is \
                          used after this; use a copy, `clone(..)`, or do this when it is not \
                          used any more",
+                        if word(t) == "Array" { "array" } else { "list" },
                         span.line
                     ),
                 )

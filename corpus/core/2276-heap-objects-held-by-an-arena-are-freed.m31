@@ -33,7 +33,7 @@ for (int round in 0..200) {
             box.table.set(100 + k, Leaf(k));
         }
         box.small = Leaf(i + 1);
-        box.large[3] = box.small;
+        box.large[3] = clone(box.small);
         if (i == 7) {
             kept.push(box);
         }

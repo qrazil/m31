@@ -208,6 +208,13 @@ src/middle/flat.rs checks that no such value is kept, and puts
 `m = rt_flat_use(i, "who")` and `rt_flat_done(i, m)` around each instruction
 that may change the size of a list of that type while `i` is in use.
 
+An `Array` of structs (`Rt::FlatArray`) is the same with a fixed size:
+`a = rt_flat_array(n)` has room for `n` items, and `rt_flat_put(a, v)` moves one
+after the other into it, `n` in all. Nothing changes its size, so there are no
+marks. The items follow the array's own fields in one block of memory, or in the
+frame (`rt_flat_array_on`), and `rt_flat_at` adds a constant to the address of
+the array instead of reading where the items are.
+
 ## 4. Two forms of the IR
 
 The IR is valid in two states, and the distinction matters:

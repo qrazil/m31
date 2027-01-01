@@ -1484,6 +1484,10 @@ Obj    *rt_str_join(Obj *parts, Obj *sep);
  * marks (rt_flat_use) find the list. The address of the list never changes,
  * so the items need no change when the buffer moves.
  *
+ * An Array of structs is the same with a fixed size (§3.9): `fixed`, and what
+ * would be the buffer follows the struct in its own block, so an item is at a
+ * known distance from the array and one allocation makes them all.
+ *
  * Emitted code passes sizeof the struct along where it is used inline, so
  * that the distance of two items is a constant there. */
 typedef struct {
@@ -1495,6 +1499,7 @@ typedef struct {
     size_t   size;    /* sizeof the struct */
     size_t   step;    /* the distance of two items: RT_FLAT_STEP(size) */
     uint32_t used;    /* references to items that a change of size would break */
+    bool     fixed;   /* an Array: the items follow in the same block */
     const Str *by;    /* what the last of them says about it: "`p` (line 12)" */
 } Flat;
 
@@ -1512,6 +1517,9 @@ typedef struct {
 /* `ord`: of items whose release may run a destructor (TypeInfo.ordered). */
 extern const TypeInfo rt_flat_type, rt_flat_ord_type;
 extern const RtVt rt_flat_vt, rt_flat_ord_vt;
+/* The same for an Array of structs; their `canon` is rt_flat_type. */
+extern const TypeInfo rt_flat_arr_type, rt_flat_arr_ord_type;
+extern const RtVt rt_flat_arr_vt, rt_flat_arr_ord_vt;
 
 Obj *rt_flat_new(const TypeInfo *elem, size_t size);
 Obj *rt_flat_new_in(RtPlace at, const TypeInfo *elem, size_t size);
@@ -1527,6 +1535,13 @@ void rt_flat_grow(Obj *o);
 /* The list is in an arena or held by one: what the new item holds counts. */
 void rt_flat_held(Obj *o, Obj *item);
 __attribute__((cold)) _Noreturn void rt_flat_used_trap(const Obj *o);
+
+/* An Array with room for `n` structs and none in it yet: rt_flat_put adds
+ * them, `n` in all, before the program sees it. */
+Obj *rt_flat_array(int64_t n, const TypeInfo *elem, size_t size);
+Obj *rt_flat_array_in(RtPlace at, int64_t n, const TypeInfo *elem, size_t size);
+Obj *rt_flat_slice(Obj *o, int64_t from, int64_t to);
+void rt_flat_reverse(Obj *o);
 
 /* Around a call that may change the size of the list `item` is in, while the
  * program still uses `item`. `who` names it. What rt_flat_use returns goes
@@ -1553,6 +1568,28 @@ RT_ACCESSOR Obj *rt_flat_at(Obj *o, int64_t i, size_t size) {
     return (Obj *)(void *)(l->items + (size_t)i * RT_FLAT_STEP(size));
 }
 
+/* The same of an Array, whose items are at a fixed distance. */
+RT_ACCESSOR Obj *rt_flat_array_at(Obj *o, int64_t i, size_t size) {
+    Flat *l = (Flat *)o;
+    if (i < 0 || i >= l->len) rt_trap("index out of range");
+    return (Obj *)(void *)((char *)(l + 1) + RT_FLAT_HEAD + (size_t)i * RT_FLAT_STEP(size));
+}
+
+/* The bytes behind the `hdr` of an Array of `n` structs in a frame. */
+#define RT_FLAT_ARRAY_REST(n, size) \
+    (sizeof(Flat) - sizeof(Obj) + RT_FLAT_HEAD + (size_t)(n) * RT_FLAT_STEP(size))
+
+/* Item `i` of an Array that is a module constant, as an initialiser. */
+#if RT_HEAPWATCH
+#define RT_STATIC_ITEM_HDR(i, size, ti)                                                    \
+    { RC_STACK_LIVE | (uint32_t)(((i) * (size) + RT_FLAT_HEAD) / 8), RC_F_STACK | RC_F_FROZEN, 0, \
+      RC_SPARE_ITEM, (uint64_t)(uintptr_t)(ti) }
+#else
+#define RT_STATIC_ITEM_HDR(i, size, ti)                                                    \
+    { RC_STACK_LIVE | (uint32_t)(((i) * (size) + RT_FLAT_HEAD) / 8), RC_F_STACK | RC_F_FROZEN, 0, \
+      RC_SPARE_ITEM }
+#endif
+
 /* The header of the item at `off` bytes from item 0. */
 static inline Obj rt_flat_hdr(size_t off, const TypeInfo *elem) {
     (void)elem;
@@ -1565,12 +1602,9 @@ static inline Obj rt_flat_hdr(size_t off, const TypeInfo *elem) {
 }
 
 /* `x` is in the caller's frame and is not used again: what it holds moves
- * into the list. */
-RT_ACCESSOR void rt_flat_push(Obj *o, Obj *x, size_t size) {
+ * into `o`, which has room. */
+RT_ACCESSOR void rt_flat_put(Obj *o, Obj *x, size_t size) {
     Flat *l = (Flat *)o;
-    rt_check_mutable(o);
-    if (__builtin_expect(l->used != 0, 0)) rt_flat_used_trap(o);
-    if (RT_FLAT_MOVES || __builtin_expect(l->len == l->cap, 0)) rt_flat_grow(o);
     size_t off = (size_t)l->len * RT_FLAT_STEP(size);
     Obj *at = (Obj *)(void *)(l->items + off);
     *at = rt_flat_hdr(off, l->elem);
@@ -1579,6 +1613,15 @@ RT_ACCESSOR void rt_flat_push(Obj *o, Obj *x, size_t size) {
 #ifndef RT_NO_ARENA
     if (__builtin_expect(rt_arena_watches(o), 0)) rt_flat_held(o, at);
 #endif
+}
+
+/* The same for a list, which may have no room left. */
+RT_ACCESSOR void rt_flat_push(Obj *o, Obj *x, size_t size) {
+    Flat *l = (Flat *)o;
+    rt_check_mutable(o);
+    if (__builtin_expect(l->used != 0, 0)) rt_flat_used_trap(o);
+    if (RT_FLAT_MOVES || __builtin_expect(l->len == l->cap, 0)) rt_flat_grow(o);
+    rt_flat_put(o, x, size);
 }
 
 /* ---- bytes -------------------------------------------------------------
