@@ -158,7 +158,7 @@ def stringify_category(f):
     if (f.name in ("map_probe", "hash_key", "rt_map_get", "rt_map_has", "map_collect", "fn_json____record",
                    "rt_str_eq", "rt_list_push") or f.lib and has(callers, "map_probe", "rt_str_eq")):
         return "key lookup, key and value lists"
-    if (has(f.inlined, "floatfmt", "is_float_text")
+    if (has(f.inlined, "floatfmt", "is_written_whole")
             or "floatfmt" in " ".join(near) and (f.lib or f.name.startswith(("rt_bytes", "bytes_", "rt_stack")))):
         return "number formatting"
     if has(f.inlined, "next_escape", "escape_mask"):

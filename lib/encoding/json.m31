@@ -883,7 +883,7 @@ Result<bool, Error> read_number(Parser parser, int start) {
         // A leading zero stands alone: `can_end_value` refuses a digit after it.
         parser.position = first + 1;
     } else {
-        read_digits(parser);
+        read_digits(parser, text);
     }
     int digit_total = parser.position - first;
     int fraction_digits = 0;
@@ -892,7 +892,7 @@ Result<bool, Error> read_number(Parser parser, int start) {
         is_float = true;
         parser.position = parser.position + 1;
         int from = parser.position;
-        read_digits(parser);
+        read_digits(parser, text);
         fraction_digits = parser.position - from;
         if (fraction_digits == 0) {
             return Result<bool, Error>.Err(Error.Syntax);
@@ -983,19 +983,32 @@ Result<Value, Error> number(Parser parser, int start) {
 }
 
 /* Step over a run of digits, collecting them into `parser.mantissa`: eight at
- * a time while there are eight, then one at a time. Past 19 digits the
- * mantissa wraps, and `number` does not use it. */
-void read_digits(Parser parser) {
-    str text = parser.text;
+ * a time, and the rest of the run from the word it ends in. Only the last
+ * bytes of the text go one at a time. Past 19 digits the mantissa wraps, and
+ * `number` does not use it. */
+void read_digits(Parser parser, str text) {
     int text_length = text.size();
     int position = parser.position;
     int mantissa = parser.mantissa;
     while (position + 8 <= text_length) {
         int word = text.word_at(position);
-        if (!is_eight_digits(word)) {
-            break;
+        /* A digit's high half is 3, and its low half does not reach 16 with 6
+         * added: the lowest bit of `other` is in the first byte that is no
+         * digit. */
+        int highs = word & ~0x0F0F_0F0F_0F0F_0F0F ^ 0x3030_3030_3030_3030;
+        int other = highs | (word & 0x0F0F_0F0F_0F0F_0F0F) + 0x0606_0606_0606_0606 & 0x1010_1010_1010_1010;
+        if (other != 0) {
+            int count = other.trailing_zeros() >> 3;
+            if (count > 0) {
+                // The digits move to the end, behind zeros.
+                int digits = (word ^ 0x3030_3030_3030_3030) << 64 - 8 * count;
+                mantissa = mantissa.wrapping_mul(POW10[count]).wrapping_add(eight_digits(digits));
+            }
+            parser.position = position + count;
+            parser.mantissa = mantissa;
+            return;
         }
-        mantissa = mantissa.wrapping_mul(100000000).wrapping_add(eight_digits(word));
+        mantissa = mantissa.wrapping_mul(100000000).wrapping_add(eight_digits(word ^ 0x3030_3030_3030_3030));
         position = position + 8;
     }
     while (position < text_length && is_digit(text.byte_at(position))) {
@@ -1006,19 +1019,12 @@ void read_digits(Parser parser) {
     parser.mantissa = mantissa;
 }
 
-/* Whether all eight bytes of `word` are `0` to `9`: each high nibble is 3, and
- * stays 3 with 6 added (which carries `:` and above into the next). */
-bool is_eight_digits(int word) {
-    const int high_nibbles = ~0x0F0F_0F0F_0F0F_0F0F;
-    int carried = word.wrapping_add(0x0606_0606_0606_0606) & high_nibbles;
-    return (word & high_nibbles | carried >> 4 & 0x0F0F_0F0F_0F0F_0F0F) == 0x3333_3333_3333_3333;
-}
+const Array<int> POW10 = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000];
 
-/* The number eight digit bytes spell, the first byte the most significant
+/* The number eight digits spell, one in each byte, the first byte the most significant
  * (Lemire's SWAR): neighbours are joined into pairs, then the pairs into the
  * whole with two multiplications. */
-int eight_digits(int word) {
-    int digits = word.wrapping_sub(0x3030_3030_3030_3030);
+int eight_digits(int digits) {
     int pairs = digits.wrapping_mul(10).wrapping_add(digits >> 8);
     int odd = (pairs & 0x0000_00FF_0000_00FF).wrapping_mul(100 + (1000000 << 32));
     int even = (pairs >> 16 & 0x0000_00FF_0000_00FF).wrapping_mul(1 + (10000 << 32));
@@ -1636,10 +1642,9 @@ Result<int, Error> write_one(Writer writer, Value node, int level) {
             if (float_value != float_value || float_value - float_value != 0.0) {
                 return Result<int, Error>.Err(Error.NotFinite);
             }
-            int start = out.size();
             __float_append(float_value, out);
             // 1.0 prints as `1`; without the `.0` it would read back as an Int.
-            if (!is_float_text(out, start)) {
+            if (is_written_whole(float_value)) {
                 put(out, ".0");
             }
         }
@@ -1665,14 +1670,13 @@ Result<int, Error> write_one(Writer writer, Value node, int level) {
     return Result<int, Error>.Ok(0);
 }
 
-// Whether the number written from `start` on has a `.` or an exponent.
-bool is_float_text(bytes out, int start) {
-    for (int index in start .. out.size()) {
-        if (out[index] == '.' || out[index] == 'e') {
-            return true;
-        }
+/* Whether the float's text has neither a `.` nor an exponent: it is a whole
+ * number, and below 10^17, where lib/__floatfmt.m31 changes to an exponent. */
+bool is_written_whole(float number) {
+    if (number >= 100000000000000000.0 || number <= -100000000000000000.0) {
+        return false;
     }
-    return false;
+    return float(int(number)) == number;
 }
 
 /* Open an object: its `{`, and its `Job`, with its keys sorted, because
