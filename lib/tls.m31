@@ -26,7 +26,8 @@
  * */
 // --- trust --------------------------------------------------------------------
 /*
- * `Trust` says whom the server must prove it is. It has three variants:
+ * `Trust` says whom the server must prove it is, in one of three ways (a
+ * chain may also require a stapled response: `require_stapled`, below):
  *
  * `PinnedKey` is the SHA-256 of the leaf certificate's DER
  * SubjectPublicKeyInfo -- what `openssl x509 -pubkey -noout | openssl pkey
@@ -396,10 +397,12 @@ pub enum Trust {
     SystemRoots;
     /// A chain to a root in this PEM file.
     CaFile(str);
-    /** The same trust, and in addition every server certificate must come
-     * with a valid stapled OCSP response (see "revocation" in the header).
-     * Made by `require_stapled`; not meaningful over a pin. */
-    RequireStapled(Trust);
+    /** `SystemRoots`, and in addition every server certificate must come with
+     * a valid stapled OCSP response (see "revocation" in the header). Made by
+     * `require_stapled`, as is the next; there is none for a pin. */
+    StapledSystemRoots;
+    /// `CaFile`, with a stapled response required in the same way.
+    StapledCaFile(str);
 }
 
 /** `trust` with a stapled OCSP response required of every server, whether
@@ -411,12 +414,15 @@ pub Trust require_stapled(Trust trust) {
             trap("tls: require_stapled over a pinned key: a pin is not checked for revocation");
         }
         case SystemRoots: {
-            return Trust.RequireStapled(trust);
+            return Trust.StapledSystemRoots;
         }
         case CaFile(str path): {
-            return Trust.RequireStapled(trust);
+            return Trust.StapledCaFile(path);
         }
-        case RequireStapled(Trust inner): {
+        case StapledSystemRoots: {
+            return trust;
+        }
+        case StapledCaFile(str path): {
             return trust;
         }
     }
@@ -1531,8 +1537,11 @@ Result<List<x509.Certificate>, Error> load_anchors(Trust trust) {
         case CaFile(str path): {
             return read_anchors(path);
         }
-        case RequireStapled(Trust inner): {
-            return load_anchors(inner);
+        case StapledSystemRoots: {
+            return system_anchors();
+        }
+        case StapledCaFile(str path): {
+            return read_anchors(path);
         }
     }
 }
@@ -1554,8 +1563,11 @@ Result<List<x509.Certificate>, Error> check_identity(List<x509.Certificate> pres
         case CaFile(str path): {
             return check_chain(presented, anchors, host, now);
         }
-        case RequireStapled(Trust inner): {
-            return check_identity(presented, inner, anchors, host, now);
+        case StapledSystemRoots: {
+            return check_chain(presented, anchors, host, now);
+        }
+        case StapledCaFile(str path): {
+            return check_chain(presented, anchors, host, now);
         }
     }
 }
@@ -1583,7 +1595,10 @@ bool needs_staple(Trust trust) {
         case CaFile(str path): {
             return false;
         }
-        case RequireStapled(Trust inner): {
+        case StapledSystemRoots: {
+            return true;
+        }
+        case StapledCaFile(str path): {
             return true;
         }
     }
@@ -1888,8 +1903,11 @@ str trust_key(Trust trust) {
         case CaFile(str path): {
             return "ca:" + path;
         }
-        case RequireStapled(Trust inner): {
-            return "stapled:" + trust_key(inner);
+        case StapledSystemRoots: {
+            return "stapled:system";
+        }
+        case StapledCaFile(str path): {
+            return "stapled:ca:" + path;
         }
     }
 }
@@ -1919,8 +1937,11 @@ bool is_pinned(Trust trust) {
         case CaFile(str path): {
             return false;
         }
-        case RequireStapled(Trust inner): {
-            return is_pinned(inner);
+        case StapledSystemRoots: {
+            return false;
+        }
+        case StapledCaFile(str path): {
+            return false;
         }
     }
 }
