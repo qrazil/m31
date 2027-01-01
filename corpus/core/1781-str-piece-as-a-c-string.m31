@@ -1,0 +1,61 @@
+import fs;
+import io;
+import os;
+import proc;
+import random;
+
+// A piece ends where its source goes on, so no NUL tells the system where it
+// stops. Every primitive that hands a name on has to see to it. Each name here
+// is cut from a longer string by `cut`, and the text behind it would name
+// something else.
+
+str cut(str name) { return ("<<" + name + "TAIL").substr(2, 2 + name.size()); }
+
+str root = "/tmp/m31-corpus-1781-" + random.system().hex(8);
+
+void check(str what, Result<bool, io.Error> r) {
+    match (r) {
+        case Ok(bool b): { print(what + " ok"); }
+        case Err(io.Error e): { print(what + " " + e.to_str()); }
+    }
+}
+
+check("mkdir", fs.mkdir(cut(root)));
+match (io.write(cut(root + "/a"), "hello")) {
+    case Ok(int n): { print(n); }
+    case Err(io.Error e): { print(e.to_str()); }
+}
+print(fs.is_file(root + "/a"));
+print(fs.is_file(cut(root + "/a")));
+check("rename", fs.rename(cut(root + "/a"), cut(root + "/b")));
+check("symlink", fs.symlink(cut("b"), cut(root + "/link")));
+match (fs.readlink(cut(root + "/link"))) {
+    case Ok(str s): { print(s); }
+    case Err(io.Error e): { print(e.to_str()); }
+}
+match (fs.listdir(cut(root))) {
+    case Ok(List<str> names): { names.sort(); print(names.join(" ")); }
+    case Err(io.Error e): { print(e.to_str()); }
+}
+
+// The command, its arguments, its directory and its environment.
+Map<str, str> env = {cut("NAME"): cut("value"), "PATH": "/usr/bin:/bin"};
+match (proc.run([cut("sh"), cut("-c"), cut("echo $1 $NAME; ls"), "sh", cut("one")], cwd: cut(root), env: Option<Map<str, str>>.Some(env))) {
+    case Ok(proc.Completed done): {
+        match (done.stdout.utf8()) {
+            case Some(str out): { print(out.trim()); }
+            case None: { print("not text"); }
+        }
+    }
+    case Err(proc.Error e): { print(e.to_str()); }
+}
+match (os.run([cut("true"), cut("x")])) {
+    case Ok(os.ExitStatus s): { print(s.is_success()); }
+    case Err(io.Error e): { print(e.to_str()); }
+}
+print(os.env(cut("PATH")).is_some() && os.env(cut("M31_NO_SUCH")).is_none());
+
+check("remove", fs.remove(cut(root + "/link")));
+check("remove", fs.remove(cut(root + "/b")));
+check("rmdir", fs.rmdir(cut(root)));
+print(fs.is_present(root));

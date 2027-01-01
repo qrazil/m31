@@ -30,11 +30,14 @@
  * before __rc_live= when -DRC_DEBUG is on too:
  *
  *   __rt_rc_inc=  __rt_rc_dec=  __rt_alloc=  __rt_free=  __rt_stack_check=
+ *   __rt_text_copied=
  *
  * Every CALL counts, an immortal object's early return included -- the
  * question is what the call costs, not whether it changed a count.
  * __rt_alloc counts rt_alloc (heap watch's sampled path included), not
  * rt_alloc_immortal; __rt_free counts objects released, not other free()s.
+ * __rt_text_copied is a number of bytes, not of calls: what was copied out of
+ * one str or bytes into a new one. Cutting a str is none.
  *
  * Off by default, and then RT_COUNT() is ((void)0): rc_inc, rc_dec,
  * rt_alloc and rt_stack_check compile to the same instructions as without
@@ -43,10 +46,12 @@
  * slower and is for counting only, never for timing. */
 #ifdef RT_COUNT_OPS
 static long __rt_rc_inc = 0, __rt_rc_dec = 0, __rt_alloc = 0,
-            __rt_free = 0, __rt_stack_check = 0;
+            __rt_free = 0, __rt_stack_check = 0, __rt_text_copied = 0;
 #define RT_COUNT(name) __atomic_fetch_add(&__rt_##name, 1, __ATOMIC_RELAXED)
+#define RT_COUNT_N(name, n) __atomic_fetch_add(&__rt_##name, (long)(n), __ATOMIC_RELAXED)
 #else
 #define RT_COUNT(name) ((void)0)
+#define RT_COUNT_N(name, n) ((void)0)
 #endif
 
 #if defined(RC_DEBUG) || defined(RT_COUNT_OPS)
@@ -65,6 +70,7 @@ static void __rt_count_report(void) {
         { "__rt_alloc", &__rt_alloc },
         { "__rt_free", &__rt_free },
         { "__rt_stack_check", &__rt_stack_check },
+        { "__rt_text_copied", &__rt_text_copied },
     };
     char buf[64];
     for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {

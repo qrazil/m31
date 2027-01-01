@@ -75,8 +75,10 @@
 #define RC_F_STACK 0x04u
 #define RC_F_UNCOUNTED (RC_F_IMMORTAL | RC_F_ARENA | RC_F_STACK)
 
-/* Reserved: a read-only piece of another object. Next to the flags every
- * mutation path tests, so that it can join them (RC_F_LOCKED). */
+/* A piece of another object: it has no data of its own, points into the
+ * object's, and holds a reference to it (struct StrPiece). A str is the only
+ * type with pieces so far. Next to the flags every mutation path tests, so
+ * that it can join them (RC_F_LOCKED) when a type that can change gets them. */
 #define RC_F_PIECE 0x08u
 
 /* A frozen object: bound to a `const`, so nothing may change it again
@@ -360,12 +362,26 @@ extern const TypeInfo rt_str_type;
 /* A string is allocated as one block -- header, then bytes -- with `data`
  * pointing just past the struct. One malloc, one free, good locality. A
  * literal is static storage with RT_STATIC_HDR and `data` pointing at a C
- * string constant, so it is never freed and needs no drop. */
+ * string constant, so it is never freed and needs no drop.
+ *
+ * What `substr`, `split` and `trim` give back is a piece: `data` points into
+ * another string's bytes, and the object is a StrPiece, RC_F_PIECE set.
+ *
+ * `data[len]` can always be read. It is a NUL in a string with bytes of its
+ * own, and in a piece whatever follows it in the source, so a place that
+ * wants a C string asks for one (rt.c, cstr). */
 typedef struct {
     Obj         hdr;
     int64_t     len;
     const char *data;
 } Str;
+
+/* `owner` is the string the bytes belong to, never itself a piece, and the
+ * piece holds one reference to it. */
+typedef struct {
+    Str  str;
+    Obj *owner;
+} StrPiece;
 
 /* The element and size accessors below are forced inline. Each is a few
  * instructions, but once rc_inc and rc_dec became inline too, gcc's inline

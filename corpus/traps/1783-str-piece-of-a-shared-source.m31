@@ -1,0 +1,7 @@
+// The piece is the only one, but `line` still holds the string it was cut
+// from, and both count the same object. The message has to say that it is the
+// source that is shared, and that a clone is the way out.
+Chan<str> out = Chan<str>(1);
+str line = "one two " + str(3);
+send(out, line.substr(0, 3));
+print("not reached: " + line);

@@ -1,0 +1,38 @@
+// A piece and its source share one count, which is not atomic, so they cross
+// to another thread together or not at all. What may cross: a piece whose
+// source nobody else holds, every piece of a source in one value, a clone,
+// and a piece of a literal, whose bytes belong to nobody.
+
+str made(int n) { return "first second third " + str(n); }
+
+void consumer(Chan<str> one, Chan<List<str>> many, Chan<int> done) {
+    int sum = 0;
+    for (int i in 0 .. 4) { str s = recv(one); sum = sum + s.size(); }
+    List<str> parts = recv(many);
+    print(parts.join("-"));
+    parts.clear();
+    send(done, sum);
+}
+
+void words(List<str> parts, str tail, Chan<int> done) {
+    send(done, parts.size() * 100 + tail.size());
+}
+
+Chan<str> one = Chan<str>(1);
+Chan<List<str>> many = Chan<List<str>>(1);
+Chan<int> done = Chan<int>(1);
+spawn consumer(one, many, done);
+
+// The source was a temporary: the piece is all that is left of it.
+send(one, made(1).substr(0, 5));
+str line = made(2);
+send(one, clone(line.substr(0, 5)));
+send(one, line.substr(6, 12) + "");
+send(one, "a literal".substr(2, 9));
+send(many, made(3).split(" "));
+print(recv(done));
+print(line);
+
+// `made(4)` is released before the check, not at the end of the statement.
+spawn words(made(4).split(" "), made(5).trim(), done);
+print(recv(done));

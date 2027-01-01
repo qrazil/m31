@@ -182,6 +182,8 @@ fn runtime(func: &str) -> Runtime {
         }
         "rt_seq_clone" | "rt_map_clone" | "rt_map_keys" | "rt_map_values" => Runtime::Copies,
         "rt_array_new" | "rt_list_repeat" => Runtime::Fills,
+        // A piece of a str holds the str it was cut from (rt.h, StrPiece).
+        "rt_str_substr" | "rt_str_split" | "rt_str_trim" => Runtime::Fills,
         // Copies deeply, or freezes in place and gives back the same object.
         "rt_snapshot" => Runtime::Reads,
         // The list of objects `rt_freeze_enter` gives back ends with the
@@ -205,11 +207,8 @@ fn runtime(func: &str) -> Runtime {
         | "rt_str_join"
         | "rt_str_parse_int"
         | "rt_str_repeat"
-        | "rt_str_split"
         | "rt_str_starts_with"
-        | "rt_str_substr"
         | "rt_str_to_bytes"
-        | "rt_str_trim"
         | "rt_str_word_at"
         | "rt_bytes_case"
         | "rt_bytes_clear"

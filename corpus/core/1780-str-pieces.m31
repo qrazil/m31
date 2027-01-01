@@ -1,0 +1,116 @@
+// `substr`, `split` and `trim` cut without copying: what they give back is a
+// piece that refers to the string it was cut from. Everything a str can do has
+// to come out the same, and the pieces have to keep the source alive.
+
+str built(int n) { return "line " + str(n) + ", two words ,  spaced  "; }
+
+str first_word(str text) {
+    Option<int> at = text.index_of(" ");
+    match (at) {
+        case Some(int i): { return text.substr(0, i); }
+        case None: { return text; }
+    }
+}
+
+// The source is gone by the time the piece is used.
+List<str> outlive() {
+    List<str> out = [];
+    for (int i in 0 .. 3) {
+        str line = built(i);
+        out.push(line.substr(5, 6));
+        for (str part in line.split(",")) { out.push(part.trim()); }
+    }
+    return out;
+}
+
+void of_a_piece() {
+    str source = "abcdef" + str(123456);
+    str a = source.substr(2, 10);
+    str b = a.substr(1, 7);
+    str c = b.substr(1, 2).trim();
+    source = "";
+    a = "";
+    print(b + "|" + c + "|" + str(b.size()));
+    print(b.substr(0, b.size()) == b);
+    str whole = b.trim();
+    print(whole + whole.substr(6, 6) + "." + whole.substr(0, 0));
+}
+
+void of_a_literal() {
+    str a = "constant text".substr(3, 9);
+    str b = a.substr(1, 5);
+    print(a + "|" + b);
+    List<str> parts = "a,b,,c".split(",");
+    print(str(parts.size()) + parts.join("/"));
+    print("  in  ".trim() + "|" + "   ".trim() + "|");
+}
+
+// Every method, on a piece with more text on both sides of it.
+void methods() {
+    str source = "xx" + "Hello, W\u{f6}rld 42" + "99";
+    str p = source.substr(2, source.size() - 2);
+    print(p);
+    print(p.to_upper() + p.to_lower());
+    print(p.contains("42") && !p.contains("99") && !p.contains("x"));
+    print(p.starts_with("Hell") && p.ends_with("42") && !p.ends_with("99"));
+    print(p.index_of("9").is_none());
+    print(p.repeat(2));
+    print(p.to_bytes().size() == p.size());
+    print(p.chars().size());
+    print(p.byte_at(0) + p.byte_at(p.size() - 1));
+    print(p == "Hello, W\u{f6}rld 42" && p != source);
+    str number = p.substr(p.size() - 2, p.size());
+    match (number.parse_int()) {
+        case Some(int n): { print(n + 1); }
+        case None: { print("not a number"); }
+    }
+    match (("x-2.5e1y" + "").substr(1, 7).parse_float()) {
+        case Some(float f): { print(f); }
+        case None: { print("not a number"); }
+    }
+    print(first_word(p) + first_word("one"));
+    bytes b = [];
+    b.extend_str(p, 0, 5);
+    print(b.size());
+}
+
+void collections() {
+    Map<str, str> m = {};
+    str text = "k1=v1;k2=v2;k1=v3";
+    str line = text + "";
+    for (str pair in line.split(";")) {
+        List<str> kv = pair.split("=");
+        m.set(kv[0], kv[1]);
+    }
+    line = "";
+    print(m.size());
+    match (m.get("k" + str(1))) {
+        case Some(str v): { print(v); }
+        case None: { print("lost"); }
+    }
+    str other = "__k2__";
+    print(m.contains(other.substr(2, 4)));
+    List<str> words = ("pear fig apple date" + "").split(" ");
+    words.sort();
+    print(words.join(","));
+    const List<str> fixed = words;
+    words.push("z");
+    print(fixed.size() + words.size());
+    print(fixed.contains("fig"));
+}
+
+void clones() {
+    str source = "big source " + str(7);
+    str p = source.substr(4, 10);
+    str own = clone(p);
+    p = "";
+    source = "";
+    print(own);
+}
+
+print(outlive().join("|"));
+of_a_piece();
+of_a_literal();
+methods();
+collections();
+clones();
