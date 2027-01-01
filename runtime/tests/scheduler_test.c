@@ -736,7 +736,8 @@ static void test_queue_grows_in_order(void) {
  * both, and the second sat in its local buffer until the first was done.
  * ====================================================================== */
 
-#define PAIR_COMPUTE_NS (100ull * 1000 * 1000)
+#define PAIR_FULL_NS    (100ull * 1000 * 1000)
+#define PAIR_LIMIT_NS  (1000ull * 1000 * 1000)
 
 static uint64_t now_ns(void) {
     struct timespec ts;
@@ -746,13 +747,16 @@ static uint64_t now_ns(void) {
 
 typedef struct {
     int              rounds;
-    bool             full; /* compute all 100 ms, not only until the other
-                            * thread has started */
+    bool             full; /* compute PAIR_FULL_NS every round, and not only
+                            * until the other thread has started, with
+                            * PAIR_LIMIT_NS as the limit */
     _Atomic uint32_t id[2];
     _Atomic uint32_t parking; /* parks begun, by both, over all rounds */
     _Atomic uint32_t running; /* how many of the two started this round */
     _Atomic uint32_t done;    /* ... and finished it */
     _Atomic uint64_t second_ns; /* when the later one started */
+    _Atomic uint32_t held; /* rounds in which the computation ended and the
+                            * other thread had still not started */
 } pair_t;
 
 typedef struct { pair_t *p; int side; } pair_arg_t;
@@ -766,8 +770,10 @@ static void pair_worker(void *argp) {
         rt_sched_park(RT_GT_PARKED_IO);
         uint64_t start = now_ns();
         if (atomic_fetch_add(&p->running, 1) == 0) {
-            while (now_ns() - start < PAIR_COMPUTE_NS &&
+            uint64_t limit = p->full ? PAIR_FULL_NS : PAIR_LIMIT_NS;
+            while (now_ns() - start < limit &&
                    (p->full || atomic_load(&p->running) < 2)) { }
+            if (atomic_load(&p->running) < 2) atomic_fetch_add(&p->held, 1);
         } else {
             atomic_store(&p->second_ns, start);
         }
@@ -780,9 +786,11 @@ static int cmp_u64(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* Returns the longest wait in ms between the wake and the start of the later
- * thread, over `rounds` rounds. */
-static double woken_pair_worst_ms(int rounds, bool full) {
+/* Stores the longest wait in ms between the wake and the start of the later
+ * thread, over `rounds` rounds. Returns the number of rounds in which that
+ * thread waited for the whole computation; the short form stops at the first,
+ * because each costs PAIR_LIMIT_NS. */
+static uint32_t woken_pair(int rounds, bool full, double *worst_ms) {
     rt_scheduler_t *s = rt_sched_create(4);
     pair_t p = { .rounds = rounds, .full = full };
     pair_arg_t args[2] = { { &p, 0 }, { &p, 1 } };
@@ -790,10 +798,10 @@ static double woken_pair_worst_ms(int rounds, bool full) {
 
     uint64_t *wait = malloc(sizeof *wait * (size_t)rounds);
     if (wait == NULL) rt_trap("test harness: out of memory");
-    int late = 0;
-    for (int i = 0; i < rounds; i++) {
+    int n = 0;
+    while (n < rounds && (full || atomic_load(&p.held) == 0)) {
         bool parked;
-        WAIT_UNTIL(atomic_load(&p.parking) == 2 * ((uint32_t)i + 1), 5000, &parked);
+        WAIT_UNTIL(atomic_load(&p.parking) == 2 * ((uint32_t)n + 1), 5000, &parked);
         if (!parked) rt_trap("woken pair: the two threads did not park");
         sleep_ms(1); /* let both finish parking and the carriers go idle */
         atomic_store(&p.running, 0);
@@ -804,27 +812,35 @@ static double woken_pair_worst_ms(int rounds, bool full) {
         bool done;
         WAIT_UNTIL(atomic_load(&p.done) == 2, 5000, &done);
         if (!done) rt_trap("woken pair: a woken thread never ran");
-        wait[i] = atomic_load(&p.second_ns) - woken;
-        late += wait[i] > PAIR_COMPUTE_NS / 2;
+        wait[n++] = atomic_load(&p.second_ns) - woken;
     }
-    qsort(wait, (size_t)rounds, sizeof *wait, cmp_u64);
-    double worst = (double)wait[rounds - 1] / 1e6;
+    uint32_t held = atomic_load(&p.held);
+    qsort(wait, (size_t)n, sizeof *wait, cmp_u64);
+    *worst_ms = (double)wait[n - 1] / 1e6;
     printf("    [woken pair] %d rounds: later thread started after p50 %.3f, "
-           "p99 %.3f, worst %.3f ms; %d waited for the computing one; "
+           "p99 %.3f, worst %.3f ms; %u waited for the computing one; "
            "largest draw %u\n",
-           rounds, (double)wait[rounds / 2] / 1e6,
-           (double)wait[rounds * 99 / 100] / 1e6, worst, late,
+           n, (double)wait[n / 2] / 1e6, (double)wait[n * 99 / 100] / 1e6,
+           *worst_ms, held,
            rt_sched_max_draw_seen(s));
     free(wait);
-    rt_sched_shutdown(s);
-    rt_sched_destroy(s);
-    return worst;
+    if (n == rounds) { /* else the two are still parked and use `p`: leave it */
+        rt_sched_shutdown(s);
+        rt_sched_destroy(s);
+    }
+    return held;
 }
 
 static void test_woken_pair(void) {
-    /* Half the computation separates "waited for it" from a slow machine;
+    /* The check is who ended the wait, not how long it was. A thread that
+     * the scheduler holds back stays so until the computation ends, here a
+     * whole second. Any shorter wait ended by itself: an idle carrier looks
+     * into the shared queue every 5 ms, woken or not, so a longer one than
+     * that means that the operating system did not run the carriers (75 ms
+     * once on a macOS CI machine).
      * `scheduler_test woken_pair` measures the real bound. */
-    CHECK(woken_pair_worst_ms(1000, false) < (double)PAIR_COMPUTE_NS / 2e6,
+    double worst;
+    CHECK(woken_pair(1000, false, &worst) == 0,
           "[woken pair] no woken thread waits behind a computing one while "
           "carriers are idle");
 }
@@ -832,7 +848,9 @@ static void test_woken_pair(void) {
 /* `./scheduler_test woken_pair`: 1000 rounds of the whole 100 ms, about two
  * minutes, for a quiet machine. Exit 1 if any wait was over 2 ms. */
 static int run_woken_pair_submode(void) {
-    return woken_pair_worst_ms(1000, true) <= 2.0 ? 0 : 1;
+    double worst;
+    woken_pair(1000, true, &worst);
+    return worst <= 2.0 ? 0 : 1;
 }
 
 int main(int argc, char **argv) {
