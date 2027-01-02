@@ -791,7 +791,8 @@ pub Result<bytes, io.Error> Conn.read(int byte_count) {
     if (take > byte_count) {
         take = byte_count;
     }
-    bytes out = buffer.substr(position, position + take);
+    /* A copy, which is the caller's to change: the buffer is filled again. */
+    bytes out = clone(buffer.substr(position, position + take));
     position = position + take;
     return Result<bytes, io.Error>.Ok(out);
 }
@@ -812,7 +813,7 @@ pub Result<bytes, io.Error> Conn.read_all() {
     check_live();
     bytes out = [];
     if (position < end) {
-        out = buffer.substr(position, end);
+        out = clone(buffer.substr(position, end));
         position = end;
     }
     while (fill_keeping(out)? > 0) {

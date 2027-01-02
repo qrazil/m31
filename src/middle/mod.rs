@@ -15,6 +15,7 @@ pub mod lower;
 pub mod map_loops;
 pub mod mono;
 pub mod ordered;
+pub mod pieces;
 pub mod probe;
 pub mod promote;
 pub mod prove;

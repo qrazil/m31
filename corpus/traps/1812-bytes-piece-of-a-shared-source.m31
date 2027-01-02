@@ -1,0 +1,5 @@
+// `line` still holds what the piece was cut from.
+Chan<bytes> out = Chan<bytes>(1);
+bytes line = "one two".to_bytes();
+send(out, line.substr(0, 3));
+print("not reached: " + str(line.size()));

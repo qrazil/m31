@@ -1,0 +1,1 @@
+trap: cannot remove what a piece (of slice, substr, trim or split) still refers to; clone the piece, or let it end first

@@ -13,6 +13,7 @@
  */
 
 #include <sys/mman.h>
+#include <unistd.h>
 
 /* ========================================================================
  * Stack size: RT_STACK_SIZE's fallback, overridable by LANG_STACK_SIZE --

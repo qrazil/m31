@@ -804,7 +804,9 @@ pub bytes mac(bytes key, bytes message) {
 /** The one-time Poly1305 key, RFC 8439 §2.6: the first 32 octets of the
  * ChaCha20 keystream for `key` and `nonce` at counter 0. */
 pub bytes key_gen(bytes key, bytes nonce) {
-    return block(key, 0, nonce).substr(0, 32);
+    bytes first = block(key, 0, nonce);
+    first.truncate(32);
+    return first;
 }
 
 /** Why `open` refused to decrypt. Payload-free (docs/errors-decision.md §4):

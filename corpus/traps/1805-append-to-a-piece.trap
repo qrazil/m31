@@ -1,0 +1,1 @@
+trap: cannot change a piece (of slice, substr, trim or split): it only refers to what it was cut from; clone() it for a copy that can be changed

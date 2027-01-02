@@ -1,0 +1,7 @@
+List<str> source = ["a", "b", "c"];
+List<str> tail = source.slice(1, 3);
+source.push("d");
+// Behind the piece.
+source.pop();
+source.pop();
+print("not reached: " + tail[1]);

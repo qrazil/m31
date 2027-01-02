@@ -1,0 +1,5 @@
+bytes source = [1, 2, 3, 4];
+bytes middle = source.substr(1, 3);
+source.truncate(3);
+source.truncate(2);
+print("not reached: " + str(middle.size()));

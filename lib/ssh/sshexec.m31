@@ -1121,7 +1121,7 @@ bytes take_front(bytes buffer, int max) {
     if (byte_count > max) {
         byte_count = max;
     }
-    bytes out = buffer.substr(0, byte_count);
+    bytes out = clone(buffer.substr(0, byte_count));
     buffer.drop_front(byte_count);
     return out;
 }

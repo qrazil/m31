@@ -1,0 +1,6 @@
+void add(List<int> xs) {
+    xs.push(4);
+}
+
+List<int> source = [1, 2, 3];
+add(source.slice(0, 3));

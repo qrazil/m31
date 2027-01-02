@@ -982,7 +982,8 @@ Methods:
 | `Array`, `List`, `Map`, `str` | `size()` | element count |
 | `Array`, `List` | `contains(v)` | `int`, `float`, `bool` and `str` elements only |
 | `Array`, `List` | `index_of(v)` | `Option<int>` — `None` if it is not there |
-| `Array`, `List` | `slice(from, to)` | a fresh collection of the same kind holding `from .. to`, half-open; **traps** if out of bounds |
+| `List` | `slice(from, to)` | a piece (§3.9b) holding `from .. to`, half-open; **traps** if out of bounds |
+| `Array` | `slice(from, to)` | a fresh `Array` holding `from .. to`, half-open; **traps** if out of bounds |
 | `Array`, `List` | `reverse()` | in place |
 | `Array`, `List` | `sort()` | in place, ascending; `int`, `float`, `str`, or a type with `cmp` |
 | `List` | `push(v)` | append |
@@ -1014,8 +1015,9 @@ and a quietly shortened answer hides it in whatever computed the range. The
 name differs from `substr` because a list holds no text; the shape of the
 call is what has to match, and does. It answers with the kind it was called
 on — an `Array`'s slice is an `Array`, and a `distinct List<int>`'s is that
-distinct type, as `clone` does — and it shares the elements, retaining each,
-also as `clone` does; the structs of an `Array` are copied. The command line without the program's own name is
+distinct type, as `clone` does. An `Array`'s slice shares the elements,
+retaining each, also as `clone` does; its structs are copied. A `List`'s slice
+copies nothing (§3.9b). The command line without the program's own name is
 `argv.slice(1, argv.size())`; before it, taking any sub-range needed a loop.
 
 `contains` compares the way `==` does — `str` by value, `int` and `bool`
@@ -1217,6 +1219,63 @@ more there. In
 `stack(..)` the list itself is in the frame, and its items and what is built
 for them are on the heap.
 
+### 3.9b Pieces of a `List` and of `bytes`
+
+`xs.slice(from, to)` of a `List`, and `substr`, `trim` and `split` of a
+`bytes`, copy nothing. What they give back is a **piece**: a small object of
+the same type that refers to what it was cut from, its source. That is always
+so, whatever the size; a copy is written out, `clone(piece)`.
+
+```c
+List<int> xs = [1, 2, 3, 4];
+List<int> mid = xs.slice(1, 3);     // 2, 3: refers to xs
+xs[1] = 20;                         // mid shows 20
+xs.push(5);                         // fine, mid stays as it is
+List<int> own = clone(mid);         // a list of its own
+own.push(6);
+```
+
+  - **A piece is read-only.** Whatever changes a collection — an index
+    assignment, `push`, `extend`, `sort`, `clear` and the rest — **traps** on a
+    piece. Where the function itself shows that it changes one, it is a compile
+    error. Both name `clone`. The slots are read-only, not what is in them: in
+    `xs.slice(0, 2)[0].x = 1` the object is the one that `xs` has, and it may
+    be changed.
+  - **A change of the source shows in the piece**: a new value in a slot, and
+    also `insert`, `sort` and `reverse`, which move items. Nothing traps here, so
+    a slice taken to remember how the list was — an undo step, a comparison of
+    before and after, a rotation in place — has to be a `clone`.
+  - **The source may grow**, and it may not remove what a piece refers to.
+    `pop`, `remove_at`, `truncate` and `clear` **trap** if they take anything
+    away below the highest end that a piece has; what lies behind may go.
+    `drop_front` moves every byte and traps while there is any piece. The
+    source knows how many pieces it has and the highest end among them since
+    there last was none, so it may still trap when the longest piece has gone
+    and a shorter one is left. It never misses one.
+  - **A piece keeps the whole source in memory**, however short it is. What is
+    stored for long is better stored as `clone(piece)`.
+  - **A piece of a piece** refers to the first source. **An empty piece** refers
+    to nothing and stops nothing.
+  - **An arena** (§7.6): a piece of something in an arena keeps the arena. In
+    the brackets of `a.make(..)` the piece itself is built in the arena, and it
+    counts as a piece of its source until the arena ends.
+  - **A thread boundary** (§8.3): a piece crosses only together with its
+    source. If anybody else still holds that, `send` traps and says to clone
+    the piece.
+
+A read buffer therefore clones what it hands out before it drops its front:
+
+```c
+bytes head = clone(buffer.substr(0, n));
+buffer.drop_front(n);
+```
+
+`lib/` does that in every reader: what `read`, `read_until` and `read_all` of a
+file, a pipe or a connection return is a value of its own.
+
+A piece is a little slower to read than its source: each access outside a loop
+takes one load more.
+
 ### 3.10 `bytes`
 
 A growable, **mutable** run of octets: the buffer a read fills and a codec
@@ -1264,12 +1323,12 @@ and an immutable `str` cannot have:
 | `b.drop_front(n)` | remove the first `n` bytes, moving the rest down; **traps** below 0 or above `size()` |
 | `b.extend(other)` | append another `bytes` in place; `b.extend(b)` doubles `b` |
 | `b.extend_str(text, from, to)` | append the octets `from .. to` of a `str`, with no `bytes` made of it first; **traps** unless `0 <= from <= to <= text.size()` |
-| `b.substr(from, to)` | a new `bytes`, half-open; **traps** if out of bounds |
+| `b.substr(from, to)` | a piece (§3.9b), half-open; **traps** if out of bounds |
 | `b.contains(sub)` | run-of-bytes search; an empty needle is found |
 | `b.index_of(sub)` | `Option<int>` |
 | `b.starts_with(p)`, `b.ends_with(p)` | |
-| `b.split(sep)` | `List<bytes>`; keeps empty fields, **traps** on an empty separator |
-| `b.trim()` | ASCII whitespace from both ends |
+| `b.split(sep)` | `List<bytes>` of pieces; keeps empty fields, **traps** on an empty separator |
+| `b.trim()` | a piece without the ASCII whitespace at both ends |
 | `b.to_upper()`, `b.to_lower()` | ASCII only; a byte above 127 is left alone |
 | `b.repeat(n)` | |
 | `b.hex()` | a `str`: lowercase, two digits a byte, no separator |
@@ -1278,19 +1337,19 @@ and an immutable `str` cannot have:
 
 `push`, `pop`, `clear`, `truncate`, `drop_front`, `extend`, `extend_str` and index
 assignment change `b`; every
-other method returns a new object and leaves `b` alone. `contains` and
+other method leaves `b` alone. `contains` and
 `index_of` take a `bytes` because that is what they take on `str` — they
 find a run, not an element.
 
 **A buffer shrinks in place, from either end.** `truncate` and `drop_front`
 both keep the allocation the way `clear` does, so a read loop that has
-consumed a prefix says `b.drop_front(n)` instead of building a copy with
-`substr` and throwing the original away — an allocation and a copy per read.
+consumed a prefix says `b.drop_front(n)` instead of building a copy of the
+rest and throwing the original away — an allocation and a copy per read.
 They disagree about an argument past the end because the two questions do:
 `truncate(n)` asks to be **at most** `n` long, which a shorter buffer already
 is, and `drop_front(n)` asks for `n` bytes to be **removed**, which a shorter
 buffer cannot do and which means whatever counted them has miscounted.
-`substr` remains for the copy a caller means to keep.
+All of them **trap** if they would remove what a piece still refers to (§3.9b).
 
 `==` and `!=` compare by value, as on `str`. There is no `+`: appending is
 `extend`, in place, which is what a buffer is for. There is no ordering,
@@ -2899,6 +2958,8 @@ Trapping conditions:
   - `pop` on an empty list or an empty `bytes`
   - changing the size of a `FlatList` while a reference to one of its items is
     in use (§3.9a), and a negative length given to its `reserve` or `truncate`
+  - changing a piece of a `List` or a `bytes`, and removing from either what a
+    piece still refers to (§3.9b)
   - storing a value outside 0..255 into a `bytes` (§3.10)
   - `recv` on a channel that is closed and drained
   - a length or capacity too large to allocate
@@ -2997,7 +3058,7 @@ n.next.push(m);                 // a circle, and it is freed
 
 `a.make(..)` builds in `a` **every object written in its brackets**, at any
 depth: constructions, variants, literals of collections, lambdas, `clone`,
-and the pieces `substr`, `trim` and `split` give back. Two things stay what
+and the pieces `slice`, `substr`, `trim` and `split` give back. Two things stay what
 and where they are: a variable, and what a function returns. Its argument is
 such a new object; `make(x)` of a variable is an error, and
 `make(clone(x))` builds a copy. The defaults of a type's fields are part of
@@ -3223,7 +3284,7 @@ local declared in that block, or a `case` binding (below). Refused:
     arm of an `if` would move the same reference twice.
 
 Nothing else may refer to a moved value, or to anything it reaches; that is
-checked when it is moved, and **traps**. A piece of a string (§6.5) reaches
+checked when it is moved, and **traps**. A piece (§3.9b, §6.5) reaches
 its source, so `send(c, line.substr(0, 5))` traps while `line` is in use and
 `send(c, clone(line.substr(0, 5)))` does not. A source that is only a
 temporary of the same argument is no obstacle: `send(c, next().trim())` is

@@ -449,7 +449,7 @@ Step one(int used, Code code, int mods) {
 }
 
 Step unknown(bytes sequence, int byte_count) {
-    return Step(byte_count, Option<Event>.Some(Event.Unknown(sequence.substr(0, byte_count))));
+    return Step(byte_count, Option<Event>.Some(Event.Unknown(clone(sequence.substr(0, byte_count)))));
 }
 
 /** Bytes in, events out, and **nothing else**: no descriptor, no clock, no
@@ -534,7 +534,7 @@ Option<Event> Decoder.take(bool is_last) {
         }
     }
     if (!is_last && buffer.size() - head > WINDOW) {
-        /* Almost every event is a few bytes. Decode it from a small copy of
+        /* Almost every event is a few bytes. Decode it from a piece of
          * the front, which is the same answer as from the whole buffer
          * whenever it is a whole event (a decision never looks past the end
          * of the sequence it makes), and leave the buffer where it is. */

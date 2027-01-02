@@ -1,8 +1,8 @@
 //! Which objects can be locked where, which is what `rt_check_mutable` and
 //! every store into a collection test for.
 //!
-//! An object is locked for good if it is part of a module constant or has
-//! been frozen (`rt_snapshot`). It is locked for a while between an
+//! An object is locked for good if it is part of a module constant, has been
+//! frozen (`rt_snapshot`), or is a piece of a list or of bytes. It is locked for a while between an
 //! `rt_freeze_enter` and its `rt_freeze_leave`: a `const` block, or a call
 //! with a `const` argument (src/middle/views.rs). Then it is locked for the
 //! code in between and for every function that may run because of it, and
@@ -15,7 +15,7 @@
 
 use super::classes::Classes;
 use super::ir::{without_arena, Func, Inst, IrTy, Module, Value};
-use super::keeps::calls_reserved;
+use super::keeps::{calls_reserved, makes_piece};
 use super::probe::callback_targets;
 use super::reach::{Set, Types};
 use std::collections::HashMap;
@@ -66,6 +66,13 @@ impl Locks {
                             l.forever_class[class] = true;
                             let held = l.types.reach(f.ty_of(obj));
                             l.forever.join(&held);
+                        }
+                        // What it gives back is read-only. That one is of the
+                        // argument's class, or in a list, and the class does
+                        // not tell a piece from its source.
+                        func if makes_piece(func) => {
+                            l.forever_class[class] = true;
+                            l.forever.join(&l.types.held(f.ty_of(obj)));
                         }
                         "rt_freeze_enter" => {
                             l.brief_class[class] = true;

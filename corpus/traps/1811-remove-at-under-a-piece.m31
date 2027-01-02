@@ -1,0 +1,4 @@
+List<int> source = [1, 2, 3, 4];
+List<int> inner = source.slice(1, 4).slice(0, 2);
+source.remove_at(2);
+print("not reached: " + str(inner[0]));

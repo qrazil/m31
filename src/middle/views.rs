@@ -29,7 +29,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::hoist;
 use super::ir::{without_arena, Block, BlockId, Func, Inst, IrTy, Module, Rt, Source, Term, Value};
-use super::keeps::{changes_first, made_here, prim_writes, unknown, Fate, Keeps, Made};
+use super::keeps::{
+    changes_first, made_here, makes_piece, prim_writes, unknown, Fate, Keeps, Made,
+};
 use super::loops::{loop_headers, natural_loop, predecessors, Doms};
 use super::reach::{Set, Types};
 use crate::front::ast::bare;
@@ -267,7 +269,7 @@ impl<'a> Blame<'a> {
                                                 | "rt_array_new"
                                                 | "rt_list_repeat"
                                         );
-                                        if read || copy {
+                                        if read || copy || (makes_piece(func) && k == 0) {
                                             grew |= self.mark(*dst, read);
                                         }
                                     }
@@ -396,7 +398,7 @@ impl<'a> Blame<'a> {
                     see(
                         src.terms[b],
                         "and this returns it, or a part of it, to a caller that could \
-                         change it; return a copy"
+                         change it; return a `clone`"
                             .to_string(),
                     );
                 }
@@ -714,10 +716,8 @@ fn private(f: &Func, v: Value, keeps: Option<&Keeps>, index: &HashMap<&str, usiz
                         | "rt_bytes_new"
                         | "rt_bytes_fill"
                         | "rt_bytes_clone"
-                        | "rt_bytes_substr"
                         | "rt_bytes_repeat"
                         | "rt_bytes_join"
-                        | "rt_bytes_trim"
                         | "rt_bytes_case"
                         | "rt_str_to_bytes"
                 )
@@ -749,8 +749,10 @@ fn private(f: &Func, v: Value, keeps: Option<&Keeps>, index: &HashMap<&str, usiz
                         keeps.is_some_and(|x| lent(x.param(func, k)))
                     } else {
                         // The runtime: as the thing changed or read, not as
-                        // something put into another, and not locked here.
+                        // something put into another or referred to by a
+                        // piece, and not locked here.
                         (k == 0 || func.starts_with("rt_bytes_"))
+                            && !(makes_piece(func) && k == 0)
                             && !matches!(
                                 func,
                                 "rt_freeze_enter"

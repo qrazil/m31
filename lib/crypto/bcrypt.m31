@@ -140,7 +140,7 @@ pub Result<str, Error> hash_with_salt(bytes password, int cost, bytes salt) {
 str compute(bytes password, int cost, bytes salt, str prefix) {
     /* The key is the password and its NUL, cut to 72 octets, read cyclically
      * for the 18 words the P-array takes. */
-    bytes key = password.substr(0, min(password.size(), KEY_LIMIT));
+    bytes key = clone(password.substr(0, min(password.size(), KEY_LIMIT)));
     if (key.size() < KEY_LIMIT) {
         key.push(0);
     }
