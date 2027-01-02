@@ -152,7 +152,7 @@ impl Classes {
                                     self.join(at(*a), self.values[g] + p.0);
                                 }
                             }
-                            if let Some(d) = dst.filter(&is) {
+                            if let Some(d) = dst.filter(is) {
                                 self.join(at(d), self.results[g]);
                             }
                         }
