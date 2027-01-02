@@ -14,6 +14,9 @@
 #     and what is refused, by the runtime and by m31c;
 #   - own allocator under ASan: what it may not do to memory it does not own;
 #   - own allocator under TSan: blocks freed on another thread;
+#   - own allocator under ASan with emulated thread-locals: they are then in
+#     allocated memory, which is freed before the allocator's own destructor
+#     runs when a thread ends, as on macOS;
 #   - glibc (-DRT_ALLOC_GLIBC=1), the switch;
 #   - a build with ASan must take glibc by itself, or ASan would not see a
 #     use after free: a program that does one has to be caught.
@@ -81,6 +84,10 @@ if has thread; then
 fi
 if has address; then
     fuzz "asan" clang -O1 -DRT_ALLOC_GLIBC=0 -fsanitize=address
+    if clang -femulated-tls "$WORK/p.c" -o "$WORK/p" 2>/dev/null; then
+        fuzz "asan, emulated thread-locals" clang -O1 -DRT_HEAPWATCH -DRT_ALLOC_GLIBC=0 \
+            -fsanitize=address -femulated-tls
+    fi
     cat >"$WORK/uaf.c" <<'C'
 #include "alloc.c"
 int main(void) {

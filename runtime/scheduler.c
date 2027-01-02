@@ -1406,6 +1406,7 @@ static void *carrier_main(void *argp) {
      * section for why this has to work with zero information at the call
      * site. Registered once, here, for this OS thread's whole life. */
     rt_blocking_register(&c->blocking_rec);
+    rt_mem_remind_me(true);
 
     for (;;) {
         /* Every touch of local/local_head/local_len in this loop -- the
@@ -1474,6 +1475,7 @@ static void *carrier_main(void *argp) {
             if (atomic_load_explicit(&c->sched->shutdown,
                                       memory_order_relaxed)) {
                 rt_stacks_let_go();
+                rt_mem_remind_me(false);
                 return NULL;
             }
             /* Genuinely nothing anywhere: go idle. Set the flag BEFORE

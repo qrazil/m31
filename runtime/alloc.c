@@ -54,7 +54,15 @@
  * something to give back it points that thread's `mem_heap` at the heap
  * without free blocks. The thread's next allocation then takes the slow path,
  * which puts the heap back and tidies it (mem_mine). So the usual path has no
- * check, and only its own thread touches a heap. */
+ * check, and only its own thread touches a heap.
+ *
+ * THREAD-LOCALS END EARLY. A system that keeps them in allocated memory
+ * (macOS) may free them before it calls mem_heap_leave, and a use after that
+ * gets new ones with their first values. So another thread may write
+ * `mem_heap` only between the thread's own rt_mem_remind_me(true) and
+ * rt_mem_remind_me(false), both called while it runs as usual. And a thread
+ * that has lost its thread-locals finds its heap by the key
+ * (mem_heap_join). */
 #include "alloc.h"
 
 #include <pthread.h>
@@ -174,7 +182,7 @@ struct MemHeap {
     uint32_t tick;                 /* and its number */
     MemHeap *idle_next;            /* when its thread has ended */
     MemHeap *all_next;             /* in mem_all */
-    MemHeap **at;                  /* its thread's `mem_heap`; under mem_lock, NULL without a thread */
+    MemHeap **at;                  /* the `mem_heap` of a thread to remind, or NULL; under mem_lock */
 #if RT_HEAPWATCH
     /* For the report, which reads them on another thread: written by this
      * heap's thread alone. `live` counts what this thread allocated less
@@ -194,6 +202,7 @@ static MemHeap mem_no_heap = { .page = { [0 ... RT_MEM_CLASSES - 1] = &mem_no_pa
  * the heap the thread really has. */
 static _Thread_local MemHeap *mem_heap = &mem_no_heap;
 static _Thread_local MemHeap *mem_own;
+static _Thread_local bool     mem_listens; /* this thread is to be reminded */
 #define MEM_HERE() __atomic_load_n(&mem_heap, __ATOMIC_RELAXED)
 
 static pthread_mutex_t mem_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -476,7 +485,6 @@ static void mem_heap_leave(void *heap) {
     }
     MEM_ADD(&h->large_bytes, -h->large_bytes);
     pthread_mutex_lock(&mem_lock);
-    h->at = NULL;
     h->idle_next = mem_idle;
     mem_idle = h;
     pthread_mutex_unlock(&mem_lock);
@@ -490,19 +498,23 @@ static void mem_init(void) {
 
 static MemHeap *mem_heap_join(void) {
     pthread_once(&mem_once, mem_init);
+    /* Set when the thread is ending and has lost its thread-locals. */
+    MemHeap *h = mem_keyed ? pthread_getspecific(mem_key) : NULL;
+    bool had = h != NULL;
     pthread_mutex_lock(&mem_lock);
-    MemHeap *h = mem_idle;
-    if (h != NULL) {
+    if (had) {
+        /* It is this thread's already. */
+    } else if ((h = mem_idle) != NULL) {
         mem_idle = h->idle_next;
     } else if ((h = calloc(1, sizeof *h)) != NULL) {
         for (unsigned c = 0; c < RT_MEM_CLASSES; c++) h->page[c] = &mem_no_page;
         h->all_next = mem_all;
         mem_all = h;
     }
-    /* Only a thread that gives the heap up when it ends can be reminded. */
-    if (h != NULL && mem_keyed && pthread_setspecific(mem_key, h) == 0) h->at = &mem_heap;
+    if (h != NULL && mem_listens) h->at = &mem_heap;
     pthread_mutex_unlock(&mem_lock);
     if (h == NULL) return NULL;
+    if (mem_keyed && !had) (void)pthread_setspecific(mem_key, h);
     mem_own = h;
     __atomic_store_n(&mem_heap, h, __ATOMIC_RELAXED);
     return h;
@@ -518,6 +530,15 @@ static MemHeap *mem_mine(void) {
     mem_collect(h);
     if (mem_untidy(h)) mem_tidy(h);
     return h;
+}
+
+/* Once this has returned for `false`, no other thread writes here. */
+RT_MEM_OUTLINE void rt_mem_remind_me(bool on) {
+    mem_listens = on;
+    if (mem_own == NULL) return;
+    pthread_mutex_lock(&mem_lock);
+    mem_own->at = on ? &mem_heap : NULL;
+    pthread_mutex_unlock(&mem_lock);
 }
 
 void rt_mem_remind(void) {
@@ -757,6 +778,7 @@ static void rt_mem_use(RtMemUse use[RT_MEM_USES]) {
 
 void rt_mem_idle(void) {}
 void rt_mem_remind(void) {}
+void rt_mem_remind_me(bool on) { (void)on; }
 
 static inline void *rt_mem_alloc(size_t n, unsigned kind) {
     (void)kind;
