@@ -348,8 +348,9 @@ m31c -init [--lib] [--name NAME] [--prefix PREFIX] [dir]
 ```
 
 writes the standard layout (`deps`, an entry point, `core/`, `tests/test.sh`,
-`scripts/`, `docs/`, test and release workflows) with a passing test, and
-refuses to overwrite anything. The layout and its rules are in
+`scripts/`, `docs/`, test and release workflows) with a passing test, a `./dev`
+that lists and runs the jobs, `TOOLS.md` and a README that says where to look,
+and refuses to overwrite anything. The layout and its rules are in
 `docs/project-layout.md`.
 
 ## Finding leaks

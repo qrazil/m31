@@ -381,6 +381,10 @@ The column is the name's, not the declaration's. Exit **0** clean, **1** any
 finding or any file that does not parse, **2** bad usage. A summary line goes
 to stderr; `--summary` adds per-kind counts and the twelve most common names.
 
+Hints are something else: `path: hint: ..` for a file that is too long or a file
+or folder whose name says nothing (docs/project-layout.md, "Where code goes").
+They have a count of their own on stderr and do not change the exit code.
+
 It checks: casing for every kind, the three-character floor for values and
 for function and constant names, the abbreviation table (per segment, §3.3),
 the boolean-name rule (§8 item 10), and the exceptions of §3.2. It does not check that a name is *good* — `data` and `thing` pass —
