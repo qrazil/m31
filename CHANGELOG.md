@@ -42,6 +42,17 @@ change landed on master.
   change the element (reference.md §5.5). The variable itself still cannot be
   assigned, and where the collection is `const` the change is an error.
 
+### Added (projects)
+
+- **`m31c -init` also writes `./dev`**, with the verbs help, build, test, fmt,
+  lint and, for an app, run; **`TOOLS.md`**, which says what each is for; and a
+  "Where to look" table in the README (docs/project-layout.md). As before it
+  writes nothing if one of its files exists. An app can no longer be named like
+  one of its own files or folders, such as `dev` or `core`.
+- **`m31c -lint` gives hints**: a file with more than 1000 lines that are not
+  generated, and a file or folder named `utils`, `helpers` or `common`. They are
+  counted apart and do not change the exit code.
+
 ### Changed (`const`)
 
 - **A missing `const` is a finding of `m31c -lint`** (`missing const`), never a

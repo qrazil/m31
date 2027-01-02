@@ -6,5 +6,6 @@ pub mod doc;
 pub mod fix;
 pub mod fmt;
 pub mod heapwatch;
+pub mod hints;
 pub mod init;
 pub mod lint;

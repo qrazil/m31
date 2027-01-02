@@ -364,11 +364,36 @@ fn init_options() {
         std::fs::read_to_string(long.join("deps")).unwrap(),
         std::fs::read_to_string(short.join("deps")).unwrap()
     );
+    let dev = std::process::Command::new(long.join("dev")).output();
+    assert!(out(&dev.unwrap()).contains("  build "));
     let o = m31c(&["-init", long.to_str().unwrap(), "--lib", "--name", "my-lib"]);
     assert_eq!(code(&o), 1);
+    assert!(err(&o).contains("\n  dev\n  TOOLS.md\n"), "{}", err(&o));
     let o = m31c(&["-init", "a", "b"]);
     assert_eq!(code(&o), 2);
     assert!(err(&o).contains("unexpected argument 'b'"));
+}
+
+/// Hints are printed and counted apart; only findings fail.
+#[test]
+fn lint_hints_do_not_fail() {
+    let d = scratch("linthints");
+    std::fs::create_dir_all(d.join("utils")).unwrap();
+    let long = d.join("utils").join("A_common.m31");
+    std::fs::write(&long, "\n".repeat(1001)).unwrap();
+    let o = m31c(&["-lint", d.to_str().unwrap()]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(out(&o).matches(": hint: ").count(), 3, "{}", out(&o));
+    assert!(err(&o).contains("3 hint(s), not in the exit code: 1 about size, 2 about names"));
+    assert!(
+        err(&o).contains("\n0 finding(s) in 1 file(s)"),
+        "{}",
+        err(&o)
+    );
+    std::fs::write(&long, "int idx = 3;\nprint(idx);\n").unwrap();
+    let o = m31c(&["-lint", d.to_str().unwrap()]);
+    assert_eq!(code(&o), 1);
+    assert!(err(&o).contains("2 hint(s)") && err(&o).contains("\n1 finding(s)"));
 }
 
 #[test]

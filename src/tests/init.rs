@@ -34,8 +34,10 @@ fn app_layout() {
     let p = paths(&opts("my-app", "MA", false));
     for want in [
         "deps",
+        "dev",
         "README.md",
         "RENAMES.md",
+        "TOOLS.md",
         "my_app.m31",
         "core/MA_core.m31",
         "tests/t_core.m31",
@@ -79,6 +81,59 @@ fn no_placeholder_survives() {
     for lib in [false, true] {
         for f in init::plan(&opts("my-app", "MA", lib)).unwrap() {
             assert!(!f.text.contains("@@"), "{} has a placeholder", f.path);
+        }
+    }
+}
+
+/// The program would be built over them.
+#[test]
+fn an_app_is_not_named_like_its_own_files() {
+    for name in ["dev", "core", "tests"] {
+        assert!(init::plan(&opts(name, "A", false)).is_err(), "{name}");
+        assert!(init::plan(&opts(name, "A", true)).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn where_to_look_names_only_what_is_there() {
+    for lib in [false, true] {
+        let files = init::plan(&opts("my-app", "MA", lib)).unwrap();
+        let readme = &files.iter().find(|f| f.path == "README.md").unwrap().text;
+        let table = readme.split("## Where to look").nth(1).unwrap();
+        let table = table.split("\n## ").next().unwrap();
+        let mut seen = 0;
+        // Every other piece between backticks; names of files to come and
+        // the one setting are not paths of the plan.
+        for path in table.split('`').skip(1).step_by(2) {
+            if ["MA_name.m31", "t_name.m31", "M31_REF"].contains(&path) {
+                continue;
+            }
+            seen += 1;
+            assert!(
+                files.iter().any(|f| if path.ends_with('/') {
+                    f.path.starts_with(path)
+                } else {
+                    f.path == path
+                }),
+                "{path}, lib={lib}"
+            );
+        }
+        assert!(seen >= 9, "{seen}");
+    }
+}
+
+#[test]
+fn dev_lists_every_verb_and_so_does_tools_md() {
+    for lib in [false, true] {
+        let files = init::plan(&opts("my-app", "MA", lib)).unwrap();
+        let file = |path: &str| files.iter().find(|f| f.path == path).unwrap();
+        assert!(file("dev").executable);
+        for verb in ["build", "test", "fmt", "lint", "run"] {
+            let has = verb != "run" || !lib;
+            let (dev, tools) = (&file("dev").text, &file("TOOLS.md").text);
+            assert_eq!(dev.contains(&format!("\n{verb})")), has, "{verb}");
+            assert_eq!(dev.contains(&format!("\n  {verb} ")), has, "{verb}");
+            assert_eq!(tools.contains(&format!("| `./dev {verb}")), has, "{verb}");
         }
     }
 }

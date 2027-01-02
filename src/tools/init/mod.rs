@@ -155,6 +155,24 @@ pub fn plan(o: &Opts) -> Result<Vec<File>, String> {
         false,
     );
     add(
+        "dev".into(),
+        if o.lib {
+            include_str!("templates/dev-lib.sh")
+        } else {
+            include_str!("templates/dev-app.sh")
+        },
+        true,
+    );
+    add(
+        "TOOLS.md".into(),
+        if o.lib {
+            include_str!("templates/TOOLS-lib.md")
+        } else {
+            include_str!("templates/TOOLS-app.md")
+        },
+        false,
+    );
+    add(
         "RENAMES.md".into(),
         include_str!("templates/RENAMES.md"),
         false,
@@ -222,6 +240,15 @@ pub fn plan(o: &Opts) -> Result<Vec<File>, String> {
         },
         false,
     );
+    // The program is built beside these, under the project's name.
+    let top = |f: &File| f.path.split('/').next() == Some(&o.name);
+    if !o.lib && files.iter().any(top) {
+        return Err(format!(
+            "`{0}` is a file or folder of every project, and the program `{0}` would be \
+             built in its place; pick another name (or --name)",
+            o.name
+        ));
+    }
     Ok(files)
 }
 
@@ -265,7 +292,7 @@ pub fn run(parsed: &cli::Parsed) -> ExitCode {
                 opts.name,
                 files.len()
             );
-            println!("next: M31_ROOT=<m31 checkout or release> LANGC=<m31c> bash tests/test.sh");
+            println!("next: M31_ROOT=<m31 checkout or release> LANGC=<m31c> ./dev test");
             ExitCode::SUCCESS
         }
         Err(e) => {
