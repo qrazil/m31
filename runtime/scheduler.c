@@ -1901,6 +1901,8 @@ static void *monitor_main(void *argp) {
         rt_hw_tick();
 #endif
 
+        rt_mem_remind();
+
         struct timespec ts;
         ts.tv_sec = (time_t)(s->monitor_poll_ns / 1000000000ull);
         ts.tv_nsec = (long)(s->monitor_poll_ns % 1000000000ull);

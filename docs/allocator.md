@@ -60,17 +60,30 @@ with a time of T:
 
 - nothing goes back before it was unused for T/2;
 - at T it is due, with the default after 0.5 to 1 s;
-- then 1 MB goes back at a time. An idle carrier does that every 5 ms, so 80
-  MB take 0.4 s more. A busy one does it each time another page becomes spare.
+- then 1 MB goes back at a time, every 5 ms on an idle carrier and at least
+  that often on a busy one, so 80 MB take up to 0.4 s more.
 
 With 0 there is no wait: a heap gives pages back as soon as it has more than
 1 MB of them, and a large block is unmapped when it is freed.
 
-Each heap gives back its own memory, so none of this needs a lock. It looks at
-the clock when a page becomes spare or a large block is freed. An idle carrier
-wakes every 5 ms to look for work, and does the same then (`rt_mem_idle`). A
-carrier that computes for long, or waits in a C call that does not park,
-gives nothing back until it frees a page or has nothing to run.
+Each heap gives back its own memory. It looks at the clock when a page becomes
+spare or a large block is freed, and an idle carrier, which wakes every 5 ms
+to look for work, does the same then (`rt_mem_idle`).
+
+A carrier that stays busy in the few pages it has would do neither. So the
+scheduler's monitor thread reminds it every 5 ms (`rt_mem_remind`), if its
+heap has something to give back or blocks that other threads freed for it:
+
+- The monitor only changes the thread's pointer `mem_heap`, to an empty heap
+  that no thread owns. The next allocation finds no free block there and takes
+  the slow path, or the next free finds a page of another heap. Either one puts
+  the pointer back and gives back what is due (`mem_mine`).
+- So an allocation or a free has no check for it, and a heap is still used by
+  its own thread alone. The pointer is written under the allocator's lock,
+  which a thread also takes when it ends, so none is reminded after that.
+
+A carrier that computes without allocating or freeing anything, or waits in a
+C call that does not park, gives nothing back until it does one of these.
 
 ### Who frees what
 
@@ -219,15 +232,15 @@ Resident memory of a program that builds two million records, drops them, and
 then sleeps (idle) or goes on building lists of 5000 or of 100 records (busy),
 with 1 s:
 
-| | peak | 0.1 s after | 0.5 s | 1 s | 1.25 s | 1.5 s | 2 s |
+| | peak | 0.1 s after | 0.5 s | 1 s | 1.25 s | 1.5 s | 2.5 s |
 |---|---|---|---|---|---|---|---|
-| idle | 84 MB | 68 MB | 67 MB | 65 MB | 17 to 20 MB | 7 MB | 7 MB |
+| idle | 83 MB | 68 MB | 67 MB | 64 MB | 7 MB | 7 MB | 7 MB |
 | busy, 5000 | 84 MB | 68 MB | 67 MB | 7 MB | 7 MB | 7 MB | 7 MB |
-| busy, 100 | 84 MB | 68 MB | 68 MB | 68 MB | 68 MB | 68 MB | 68 MB |
+| busy, 100 | 84 MB | 68 MB | 67 MB | 65 MB | 16 MB | 7 MB | 7 MB |
+| busy, 100, without the reminders | 84 MB | 68 MB | 68 MB | 68 MB | 68 MB | 68 MB | 68 MB |
 
-The last row is the limit named above: lists of 100 records fit in the page
-each class keeps, so no page becomes spare, and the heap never looks at the
-clock until the carrier has nothing to run.
+Lists of 100 records fit in the page each class keeps, so no page becomes
+spare, and only the monitor's reminders make that heap look at the clock.
 
 ### The `records` workload was changed
 

@@ -46,7 +46,15 @@
  * PARKING. A green thread may continue on another carrier after a park, so a
  * function that can park must not keep a heap. None does: no function here
  * calls the program, and the ones that read `mem_heap` are not inlined into
- * their callers, where a compiler may keep a thread-local's address. */
+ * their callers, where a compiler may keep a thread-local's address.
+ *
+ * REMINDERS. A heap looks at the clock when a page becomes spare, so a thread
+ * that lives in the few pages it has would keep what it does not use. The
+ * scheduler's monitor calls rt_mem_remind every 5 ms. For a heap with
+ * something to give back it points that thread's `mem_heap` at the heap
+ * without free blocks. The thread's next allocation then takes the slow path,
+ * which puts the heap back and tidies it (mem_mine). So the usual path has no
+ * check, and only its own thread touches a heap. */
 #include "alloc.h"
 
 #include <pthread.h>
@@ -165,12 +173,13 @@ struct MemHeap {
     int64_t  ticked;               /* when the last tick was, in ns */
     uint32_t tick;                 /* and its number */
     MemHeap *idle_next;            /* when its thread has ended */
+    MemHeap *all_next;             /* in mem_all */
+    MemHeap **at;                  /* its thread's `mem_heap`; under mem_lock, NULL without a thread */
 #if RT_HEAPWATCH
     /* For the report, which reads them on another thread: written by this
      * heap's thread alone. `live` counts what this thread allocated less
      * what it freed, whoever's page it was, so only the sum over all heaps
      * means anything. */
-    MemHeap *all_next;
     int64_t  pages[RT_MEM_CLASSES];
     int64_t  live[RT_MEM_CLASSES];
 #endif
@@ -181,19 +190,24 @@ struct MemHeap {
 static MemPage mem_no_page;
 static MemHeap mem_no_heap = { .page = { [0 ... RT_MEM_CLASSES - 1] = &mem_no_page } };
 
+/* `mem_heap` is atomic: rt_mem_remind writes mem_no_heap there. `mem_own` is
+ * the heap the thread really has. */
 static _Thread_local MemHeap *mem_heap = &mem_no_heap;
+static _Thread_local MemHeap *mem_own;
+#define MEM_HERE() __atomic_load_n(&mem_heap, __ATOMIC_RELAXED)
 
 static pthread_mutex_t mem_lock = PTHREAD_MUTEX_INITIALIZER;
+static MemHeap        *mem_all;  /* under mem_lock */
 static MemHeap        *mem_idle; /* under mem_lock */
 static pthread_once_t  mem_once = PTHREAD_ONCE_INIT;
 static pthread_key_t   mem_key;
+static bool            mem_keyed;
 static size_t          mem_system_page;
 
 /* Plain loads and stores, as heapwatch.c's hw_add. */
 #define MEM_ADD(p, d) \
     __atomic_store_n((p), __atomic_load_n((p), __ATOMIC_RELAXED) + (d), __ATOMIC_RELAXED)
 #if RT_HEAPWATCH
-static MemHeap *mem_all;   /* under mem_lock */
 static int64_t  mem_large; /* atomic: bytes of all large blocks */
 #define MEM_COUNT(p, d) MEM_ADD(p, d)
 #define MEM_COUNT_LARGE(d) ((void)__atomic_fetch_add(&mem_large, (int64_t)(d), __ATOMIC_RELAXED))
@@ -331,8 +345,10 @@ RT_MEM_OUTLINE static void mem_tidy(MemHeap *h) {
     mem_give_back(h, &h->small, mem_page_size(0));
 }
 
+/* Asked by any thread. */
 static inline bool mem_untidy(const MemHeap *h) {
-    return h->spare_bytes > MEM_SPARE_MAX || h->large != NULL;
+    return __atomic_load_n(&h->spare_bytes, __ATOMIC_RELAXED) > MEM_SPARE_MAX ||
+           __atomic_load_n(&h->large_bytes, __ATOMIC_RELAXED) != 0;
 }
 
 /* A used up page has a free block again. It goes second, so the page the
@@ -450,7 +466,8 @@ static bool mem_cut(MemPage *p) {
 
 static void mem_heap_leave(void *heap) {
     MemHeap *h = heap;
-    mem_heap = &mem_no_heap;
+    __atomic_store_n(&mem_heap, &mem_no_heap, __ATOMIC_RELAXED);
+    mem_own = NULL;
     mem_collect(h);
     while (h->large != NULL) {
         MemLarge *m = h->large;
@@ -459,6 +476,7 @@ static void mem_heap_leave(void *heap) {
     }
     MEM_ADD(&h->large_bytes, -h->large_bytes);
     pthread_mutex_lock(&mem_lock);
+    h->at = NULL;
     h->idle_next = mem_idle;
     mem_idle = h;
     pthread_mutex_unlock(&mem_lock);
@@ -467,7 +485,7 @@ static void mem_heap_leave(void *heap) {
 static void mem_init(void) {
     mem_system_page = (size_t)sysconf(_SC_PAGESIZE);
     /* Without a key a thread that ends keeps its heap: memory lost, no more. */
-    (void)pthread_key_create(&mem_key, mem_heap_leave);
+    mem_keyed = pthread_key_create(&mem_key, mem_heap_leave) == 0;
 }
 
 static MemHeap *mem_heap_join(void) {
@@ -478,16 +496,38 @@ static MemHeap *mem_heap_join(void) {
         mem_idle = h->idle_next;
     } else if ((h = calloc(1, sizeof *h)) != NULL) {
         for (unsigned c = 0; c < RT_MEM_CLASSES; c++) h->page[c] = &mem_no_page;
-#if RT_HEAPWATCH
         h->all_next = mem_all;
         mem_all = h;
-#endif
     }
+    /* Only a thread that gives the heap up when it ends can be reminded. */
+    if (h != NULL && mem_keyed && pthread_setspecific(mem_key, h) == 0) h->at = &mem_heap;
     pthread_mutex_unlock(&mem_lock);
     if (h == NULL) return NULL;
-    mem_heap = h;
-    (void)pthread_setspecific(mem_key, h);
+    mem_own = h;
+    __atomic_store_n(&mem_heap, h, __ATOMIC_RELAXED);
     return h;
+}
+
+/* This thread's heap, or mem_no_heap. After a reminder it is put back, and
+ * gives back what it did not use for a while. */
+static MemHeap *mem_mine(void) {
+    MemHeap *h = MEM_HERE();
+    if (h != &mem_no_heap || mem_own == NULL) return h;
+    h = mem_own;
+    __atomic_store_n(&mem_heap, h, __ATOMIC_RELAXED);
+    mem_collect(h);
+    if (mem_untidy(h)) mem_tidy(h);
+    return h;
+}
+
+void rt_mem_remind(void) {
+    pthread_mutex_lock(&mem_lock);
+    for (MemHeap *h = mem_all; h != NULL; h = h->all_next) {
+        if (h->at == NULL) continue;
+        if (!mem_untidy(h) && __atomic_load_n(&h->returned, __ATOMIC_RELAXED) == NULL) continue;
+        __atomic_store_n(h->at, &mem_no_heap, __ATOMIC_RELAXED);
+    }
+    pthread_mutex_unlock(&mem_lock);
 }
 
 /* ---- blocks in pages ------------------------------------------------------ */
@@ -505,7 +545,7 @@ static inline void *mem_take(MemHeap *h, MemPage *p, unsigned c) {
 /* The page class `c` allocates from has no free block. NULL when out of
  * memory. */
 RT_MEM_OUTLINE static void *mem_take_slow(unsigned c) {
-    MemHeap *h = mem_heap;
+    MemHeap *h = mem_mine();
     if (h == &mem_no_heap && (h = mem_heap_join()) == NULL) return NULL;
     for (;;) {
         MemPage *p = h->page[c];
@@ -523,17 +563,34 @@ RT_MEM_OUTLINE static void *mem_take_slow(unsigned c) {
 }
 
 static inline void *mem_alloc_class(unsigned c) {
-    MemHeap *h = mem_heap;
+    MemHeap *h = MEM_HERE();
     MemPage *p = h->page[c];
     if (__builtin_expect(p->free == NULL, 0)) return mem_take_slow(c);
     return mem_take(h, p, c);
 }
 
-/* Free a block of another heap's page. */
+/* Free a block of this heap's page. */
+static inline void mem_free_own(MemHeap *h, MemPage *p, MemFree *b) {
+    MEM_COUNT(&h->live[p->cls], -1);
+    b->next = p->free;
+    p->free = b;
+    p->used--;
+    if (__builtin_expect(!p->listed, 0) ||
+        __builtin_expect(p->used == 0 && p != h->page[p->cls], 0)) {
+        mem_freed(h, p);
+    }
+}
+
+/* Free a block of another heap's page, or of any after a reminder. */
 RT_MEM_OUTLINE static void mem_return(MemPage *p, MemFree *b) {
+    MemHeap *mine = mem_mine();
+    if (p->heap == mine) {
+        mem_free_own(mine, p, b);
+        return;
+    }
 #if RT_HEAPWATCH
     /* Atomic because threads without a heap share mem_no_heap. */
-    __atomic_fetch_sub(&mem_heap->live[p->cls], 1, __ATOMIC_RELAXED);
+    __atomic_fetch_sub(&mine->live[p->cls], 1, __ATOMIC_RELAXED);
 #endif
     MemFree *old = __atomic_load_n(&p->returned, __ATOMIC_RELAXED);
     do {
@@ -553,19 +610,12 @@ RT_MEM_OUTLINE static void mem_return(MemPage *p, MemFree *b) {
 static inline void mem_free_in(void *block, size_t page) {
     MemFree *b = block;
     MemPage *p = (MemPage *)((uintptr_t)block & ~(uintptr_t)(page - 1));
-    MemHeap *h = mem_heap;
+    MemHeap *h = MEM_HERE();
     if (__builtin_expect(p->heap != h, 0)) {
         mem_return(p, b);
         return;
     }
-    MEM_COUNT(&h->live[p->cls], -1);
-    b->next = p->free;
-    p->free = b;
-    p->used--;
-    if (__builtin_expect(!p->listed, 0) ||
-        __builtin_expect(p->used == 0 && p != h->page[p->cls], 0)) {
-        mem_freed(h, p);
-    }
+    mem_free_own(h, p, b);
 }
 
 /* ---- large blocks ---------------------------------------------------------- */
@@ -586,7 +636,7 @@ static MemLarge *mem_large_kept(MemHeap *h, size_t size) {
 RT_MEM_OUTLINE static void *mem_large_alloc(size_t n, bool zero) {
     if (n > SIZE_MAX / 2) return NULL;
     size_t size = n + MEM_HEAD;
-    MemHeap *h = mem_heap;
+    MemHeap *h = mem_mine();
     if (h == &mem_no_heap && (h = mem_heap_join()) == NULL) return NULL;
     MemLarge *m = mem_large_kept(h, size);
     if (m != NULL) {
@@ -602,7 +652,7 @@ RT_MEM_OUTLINE static void *mem_large_alloc(size_t n, bool zero) {
 
 RT_MEM_OUTLINE static void mem_large_free(void *block) {
     MemLarge *m = (MemLarge *)(void *)((char *)block - MEM_HEAD);
-    MemHeap *h = mem_heap;
+    MemHeap *h = mem_mine();
     if (h == &mem_no_heap || mem_tick_ns == 0 || m->mapped > MEM_LARGE_MAX - h->large_bytes) {
         mem_unmap(m);
         return;
@@ -628,7 +678,7 @@ RT_MEM_OUTLINE static void *mem_large_resize(void *block, size_t had, size_t n) 
     if (size <= old && n >= had) return block;
     /* A copy into memory the program has costs less than the page faults of
      * new memory, where a kept block fits. */
-    MemLarge *kept = n > had ? mem_large_kept(mem_heap, size) : NULL;
+    MemLarge *kept = n > had ? mem_large_kept(mem_mine(), size) : NULL;
     if (kept != NULL) {
         void *to = (char *)kept + MEM_HEAD;
         memcpy(to, block, had);
@@ -646,7 +696,7 @@ RT_MEM_OUTLINE static void *mem_large_resize(void *block, size_t had, size_t n) 
 /* The carrier of this thread has nothing to run (scheduler.c, every 5 ms). It
  * takes back what others freed for it, and does its own ticks. */
 RT_MEM_OUTLINE void rt_mem_idle(void) {
-    MemHeap *h = mem_heap;
+    MemHeap *h = mem_mine();
     if (h == &mem_no_heap) return;
     mem_collect(h);
     if (mem_untidy(h)) mem_tidy(h);
@@ -706,6 +756,7 @@ static void rt_mem_use(RtMemUse use[RT_MEM_USES]) {
 #else /* glibc for everything */
 
 void rt_mem_idle(void) {}
+void rt_mem_remind(void) {}
 
 static inline void *rt_mem_alloc(size_t n, unsigned kind) {
     (void)kind;
