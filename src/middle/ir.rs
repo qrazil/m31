@@ -1213,6 +1213,8 @@ pub struct Module {
     pub sources: Vec<Source>,
     /// The locks src/middle/views.rs put around calls, for `-v`.
     pub locks: Vec<super::views::Lock>,
+    /// What could say `const` and does not, if asked for.
+    pub missing: Vec<super::views::Missing>,
     /// The checks src/middle/prove.rs had to leave in loops, if asked for.
     pub kept: super::kept::Kept,
 }
@@ -1234,6 +1236,9 @@ pub struct Source {
     /// calls them ("`p`"), for src/middle/flat.rs. A later entry for the
     /// same value counts.
     pub items: Vec<(Value, String, Span)>,
+    /// Nobody wrote it: a method that a type has through an embedded one, and
+    /// all it does is call that.
+    pub forwards: bool,
 }
 
 /// One object built in the frame.

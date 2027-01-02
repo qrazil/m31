@@ -366,6 +366,10 @@ Parse-only (the same path as `m31c -fmt`), so it runs on code that does not
 typecheck and on a repo whose imports are not on disk — which is how the four
 extracted repos were measured. Directories are walked for `*.m31`, sorted.
 
+One finding needs more than that: `missing const` (docs/const-decision.md,
+"Writing `const` is not left to taste") loads the programs the files are part
+of. Where they do not compile it is left out, with a note on stderr.
+
 Report mode only. One line per finding on **stdout**:
 
 ```

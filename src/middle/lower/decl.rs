@@ -538,6 +538,7 @@ impl Lowerer {
         };
         let mut source = ir::Source {
             module: f.module.clone(),
+            forwards: self.promoted.contains(&f.key()),
             ..Default::default()
         };
         self.recv_view = f.is_const;

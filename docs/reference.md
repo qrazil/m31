@@ -355,7 +355,9 @@ dependency with the same name under one root are an error. `m31c -fmt [--check]
 `.m31-deps`, `.git` and `target`. With `--fix` it also writes `const` before
 each parameter the function never changes (§4.2), and before a method that
 never changes the object it is called for. It does not mark the methods of an
-interface.
+interface, nor a parameter for which some call in the program would then need
+a lock (§4.2). `m31c -lint` reports the same places as `missing const`; the
+compiler accepts a program without them.
 
 Module names are therefore unique across a program: two files called
 `util.m31` in different directories are a collision rather than two modules,

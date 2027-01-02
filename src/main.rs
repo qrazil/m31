@@ -364,14 +364,13 @@ fn fmt_main(parsed: &cli::Parsed) -> ExitCode {
         }
     }
     let found = if parsed.flag("fix") {
-        match fix::const_params(&files) {
-            Ok(found) => found,
-            Err(modules::Located { path, diag }) => {
-                let text = modules::read_source(&path);
-                eprintln!("{}", diag.render_with_source(&path, &text));
-                return ExitCode::FAILURE;
-            }
+        let (found, failed) = fix::const_params(&files);
+        if let Some((_, modules::Located { path, diag })) = failed.first() {
+            let text = modules::read_source(path);
+            eprintln!("{}", diag.render_with_source(path, &text));
+            return ExitCode::FAILURE;
         }
+        found
     } else {
         fix::Found::new()
     };
@@ -403,7 +402,7 @@ fn format_file(path: &str, check: bool, missing: &[Missing]) -> bool {
     if check && !missing.is_empty() {
         for m in missing {
             let (line, col) = (m.span.line, m.span.col);
-            eprintln!("{path}:{line}:{col}: {}", missing_const(m));
+            eprintln!("{path}:{line}:{col}: {}", m.text());
         }
         return false;
     }
@@ -431,20 +430,6 @@ fn format_file(path: &str, check: bool, missing: &[Missing]) -> bool {
         }
     }
     true
-}
-
-fn missing_const(m: &Missing) -> String {
-    let name = &m.name;
-    if m.is_receiver {
-        return format!(
-            "`{name}` never changes the object it is called for, so write `const` before \
-             its result type; m31c -fmt --fix does"
-        );
-    }
-    format!(
-        "the function never changes `{name}`, so write `const` before it; \
-         m31c -fmt --fix does"
-    )
 }
 
 /// Every `.m31` file under `root`, sorted, for `fmt -r`. A file given
@@ -595,22 +580,15 @@ fn lower_stage(
     verbose: bool,
 ) -> Result<middle::ir::Module, diag::Diag> {
     let prog = one_of_each(prog)?;
-    // Hidden, for tests, until the fixer has been over every program: a
-    // parameter that could say `const` has to. The library is not asked,
-    // since a program cannot change it.
-    if std::env::var_os("M31C_CONST").is_some_and(|v| v == "error") {
-        let found = middle::views::missing(&lower::lower_checked(&prog, None)?);
-        let mut own = (found.iter()).filter(|m| stdlib::embedded(&m.module).is_none());
-        if let Some(m) = own.next() {
-            return Err(diag::Diag::new(m.span, missing_const(m)).in_module(&m.module));
-        }
-    }
     lower::lower_program(&prog, graph, verbose)
 }
 
-/// The IR as src/middle/views.rs leaves it, before any pass over loops.
-fn checked_stage(prog: ast::Program) -> Result<middle::ir::Module, diag::Diag> {
-    lower::lower_checked(&one_of_each(prog)?, None)
+/// What could say `const` in a program and does not (src/middle/views.rs).
+fn missing_const(
+    prog: ast::Program,
+    not: &std::collections::HashSet<middle::views::Place>,
+) -> Result<Vec<Missing>, diag::Diag> {
+    Ok(lower::lower_checked(&one_of_each(prog)?, None, Some(not))?.missing)
 }
 
 /// Generics are erased before lowering, which is why the IR has never

@@ -616,17 +616,23 @@ fn fix_writes_const_where_nothing_changes() {
     );
     assert_eq!(std::fs::read_to_string(&main).unwrap(), FIX_MAIN);
 
-    let refused = || {
-        Command::new(env!("CARGO_BIN_EXE_m31c"))
-            .args(["-emit-c", main.to_str().unwrap(), "--out"])
-            .arg(dir.join("main.c"))
-            .env("M31C_CONST", "error")
-            .output()
-            .unwrap()
-    };
-    let o = refused();
+    // The linter says the same, and the compiler nothing.
+    let o = m31c(&["-lint", root]);
     assert_eq!(code(&o), 1);
-    assert!(err(&o).contains("write `const` before it"), "{}", err(&o));
+    let told = out(&o);
+    assert!(
+        told.contains("main.m31:7:11: the function never changes `xs`")
+            && told.contains("area.m31:6:12: the function never changes `b`"),
+        "{told}"
+    );
+    let built = dir.join("main.c");
+    let o = m31c(&[
+        "-emit-c",
+        main.to_str().unwrap(),
+        "--out",
+        built.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
 
     let o = m31c(&["-fmt", "--fix", "--recursive", root]);
     assert_eq!(code(&o), 0, "{}", err(&o));
@@ -636,8 +642,53 @@ fn fix_writes_const_where_nothing_changes() {
     assert_eq!(std::fs::read_to_string(&area).unwrap(), fixed);
     let o = m31c(&["-fmt", "--fix", "--check", "--recursive", root]);
     assert_eq!(code(&o), 0, "{}", err(&o));
-    let o = refused();
-    assert_eq!(code(&o), 0, "{}", err(&o));
+    let told = out(&m31c(&["-lint", root]));
+    assert!(!told.contains("const"), "{told}");
+}
+
+/// A library whose own program could say `const`, and whose test passes a
+/// second name for the same page. The linter says so in neither, and still
+/// reports names in a file that does not compile.
+#[test]
+fn lint_asks_every_program_that_has_the_file() {
+    let dir = scratch("lint-const");
+    let lib = "pub type Page {\n    pub int number;\n}\n\n\
+               pub type Editor {\n    pub Page page;\n}\n\n\
+               pub void draw(Editor editor, Page page) {\n    \
+                   editor.page.number = page.number + 1;\n}\n\n\
+               pub int twice(Page page) {\n    return page.number * 2;\n}\n";
+    std::fs::write(dir.join("deps"), "name editor\nversion 0.1.0\n").unwrap();
+    std::fs::write(dir.join("ED_draw.m31"), lib).unwrap();
+    let main = "import ED_draw;\n\nED_draw.Page page = ED_draw.Page(1);\n\
+                ED_draw.draw(ED_draw.Editor(ED_draw.Page(2)), ED_draw.Page(3));\n\
+                print(ED_draw.twice(page));\n";
+    std::fs::write(dir.join("main.m31"), main).unwrap();
+    let root = dir.to_str().unwrap();
+    let told = out(&m31c(&["-lint", root]));
+    assert!(told.contains("changes `page`"), "{told}");
+    assert_eq!(told.lines().count(), 2, "{told}");
+
+    std::fs::create_dir(dir.join("tests")).unwrap();
+    let test = "import ED_draw;\n\n\
+                ED_draw.Editor editor = ED_draw.Editor(ED_draw.Page(2));\n\
+                ED_draw.draw(editor, editor.page);\n";
+    std::fs::write(dir.join("tests/t_draw.m31"), test).unwrap();
+    let told = out(&m31c(&["-lint", root]));
+    assert!(told.contains("ED_draw.m31:13:15: "), "{told}");
+    assert_eq!(told.lines().count(), 1, "{told}");
+
+    std::fs::write(
+        dir.join("tests/t_wrong.m31"),
+        "import ABSENT_one;\nint ab = 1;\n",
+    )
+    .unwrap();
+    let o = m31c(&["-lint", root]);
+    assert_eq!(out(&o).lines().count(), 2, "{}", out(&o));
+    assert!(
+        err(&o).contains("not looked for a missing `const` in 1 file(s)"),
+        "{}",
+        err(&o)
+    );
 }
 
 /// A method that `Outer` has through the `Inner` in it is written once, in

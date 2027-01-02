@@ -25,10 +25,12 @@
 //! `drop_checks` is the other half of the same idea: a store into an object
 //! tests the lock only if an object of that type can be locked at all.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::hoist;
-use super::ir::{without_arena, Block, BlockId, Func, Inst, IrTy, Module, Rt, Source, Term, Value};
+use super::ir::{
+    without_arena, Block, BlockId, Func, Inst, IrTy, Module, ParamSource, Rt, Source, Term, Value,
+};
 use super::keeps::{
     changes_first, made_here, makes_piece, prim_writes, unknown, Fate, Keeps, Made,
 };
@@ -57,10 +59,17 @@ fn any(m: &Module) -> bool {
 }
 
 /// Everything `const` asks of a program once it is lowered. The inner error
-/// names value enums the lowering has to make objects (`lock`).
-pub fn settle(m: &mut Module) -> Result<Result<(), BTreeSet<String>>, Diag> {
+/// names value enums the lowering has to make objects (`lock`). With `ask`,
+/// also what could say `const` and does not, those places aside (`missing`).
+pub fn settle(
+    m: &mut Module,
+    ask: Option<&HashSet<Place>>,
+) -> Result<Result<(), BTreeSet<String>>, Diag> {
     let types = Types::of(m, false);
     front(m, &types);
+    if let Some(not) = ask {
+        m.missing = missing(m, not);
+    }
     if !any(m) {
         drop_checks(m, &types, None);
         return Ok(Ok(()));
@@ -98,40 +107,46 @@ fn check(m: &Module, types: &Types, keeps: &Keeps) -> Result<(), Diag> {
             }
         }
     }
-    // The runtime calls these itself, and locks nothing.
+    if let Some((fi, p)) = changed_operands(m, types, keeps).first().copied() {
+        let s = &m.sources[fi];
+        return Err(Diag::new(
+            s.params[p].span,
+            format!(
+                "{}, and this method changes its other operand, which can be \
+                 the same object; a comparison changes neither",
+                s.params[p].name
+            ),
+        )
+        .in_module(&s.module));
+    }
+    Ok(())
+}
+
+/// The views, as function and parameter, of a `cmp`, `hash` or `eq` that
+/// changes its other operand. The runtime calls these itself, and locks
+/// nothing.
+fn changed_operands(m: &Module, types: &Types, keeps: &Keeps) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
     for t in &m.types {
         for name in [&t.cmp, &t.hash, &t.eq].into_iter().flatten() {
             let Some(fi) = m.funcs.iter().position(|f| f.name == *name) else {
                 continue;
             };
             let f = &m.funcs[fi];
-            for v in &f.frozen_params {
-                let other = f.params.iter().find(|p| {
-                    *p != v
-                        && types.meet(&types.reach(f.ty_of(**p)), &types.reach(f.ty_of(*v)))
-                        && (writes(keeps.at(fi, **p)) || keeps.at(fi, **p).changed_by_drop())
-                });
-                if other.is_some() {
-                    let s = &m.sources[fi];
-                    let p = f
-                        .params
-                        .iter()
-                        .position(|p| p == v)
-                        .expect("its own parameter");
-                    return Err(Diag::new(
-                        s.params[p].span,
-                        format!(
-                            "{}, and this method changes its other operand, which can be \
-                             the same object; a comparison changes neither",
-                            s.params[p].name
-                        ),
-                    )
-                    .in_module(&s.module));
+            for (k, v) in f.params.iter().enumerate() {
+                let changed = f.frozen_params.contains(v)
+                    && f.params.iter().any(|p| {
+                        p != v
+                            && types.meet(&types.reach(f.ty_of(*p)), &types.reach(f.ty_of(*v)))
+                            && (writes(keeps.at(fi, *p)) || keeps.at(fi, *p).changed_by_drop())
+                    });
+                if changed {
+                    out.push((fi, k));
                 }
             }
         }
     }
-    Ok(())
+    out
 }
 
 /// Finds the line that breaks a view's promise, for the diagnostic.
@@ -880,10 +895,20 @@ fn front(m: &mut Module, types: &Types) {
     }
 }
 
-/// Put the lock of a `const` block around every call that lends an argument
-/// to a view while another argument could be a second name for a part of it.
-/// `Err` names value enums that have to be objects first, to be locked.
-fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<Vec<Lock>, BTreeSet<String>> {
+/// An argument that a call lends to a view while another argument could be a
+/// second name for a part of it, and changed by the call.
+struct Clash {
+    /// The call, by function, block and instruction.
+    at: (usize, usize, usize),
+    /// The function called, unless it is behind an interface.
+    callee: Option<usize>,
+    /// The parameter that is the view.
+    param: usize,
+    arg: Value,
+}
+
+/// Every call that needs a lock, in the order of the program.
+fn clashes(m: &Module, types: &Types, keeps: &Keeps) -> Vec<Clash> {
     let index: HashMap<&str, usize> = m
         .funcs
         .iter()
@@ -898,8 +923,7 @@ fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<Vec<Lock>, BTree
     };
     let by_func: Vec<Vec<bool>> = m.funcs.iter().map(views).collect();
     let mut written: Option<Written> = None;
-    let mut todo: Vec<(usize, usize, usize, Vec<Value>)> = Vec::new();
-    let mut boxed = BTreeSet::new();
+    let mut out = Vec::new();
     for (fi, f) in m.funcs.iter().enumerate() {
         let mut calm: Option<HashSet<Value>> = None;
         for (bi, b) in f.blocks.iter().enumerate() {
@@ -938,7 +962,6 @@ fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<Vec<Lock>, BTree
                     Inst::Call { func, .. } => &w.by_func[index[func.as_str()]],
                     _ => unreachable!("matched above"),
                 };
-                let mut locks: Vec<Value> = Vec::new();
                 for (v, a) in args.iter().enumerate().filter(|(v, _)| trusted[*v]) {
                     let clash = changed.iter().any(|&j| {
                         if j == v {
@@ -974,7 +997,7 @@ fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<Vec<Lock>, BTree
                         };
                         types.meet(&out, &seen)
                     });
-                    if !clash || locks.contains(a) {
+                    if !clash {
                         continue;
                     }
                     let calm = calm.get_or_insert_with(|| steady(f));
@@ -982,21 +1005,49 @@ fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<Vec<Lock>, BTree
                     if calm.contains(&root) || in_block(f, bi, k, root) {
                         continue;
                     }
-                    if let IrTy::Val(t) = f.ty_of(*a) {
-                        boxed.insert(m.types[t as usize].name.clone());
-                        continue;
-                    }
-                    locks.push(*a);
-                }
-                if !locks.is_empty() {
-                    todo.push((fi, bi, k, locks));
+                    out.push(Clash {
+                        at: (fi, bi, k),
+                        callee: match i {
+                            Inst::Call { func, .. } => index.get(func.as_str()).copied(),
+                            _ => None,
+                        },
+                        param: v,
+                        arg: *a,
+                    });
                 }
             }
+        }
+    }
+    out
+}
+
+/// Put the lock of a `const` block around every call that needs one
+/// (`clashes`). `Err` names value enums that have to be objects first, to be
+/// locked.
+fn lock(m: &mut Module, types: &Types, keeps: &Keeps) -> Result<Vec<Lock>, BTreeSet<String>> {
+    let mut todo: Vec<(usize, usize, usize, Vec<Value>)> = Vec::new();
+    let mut boxed = BTreeSet::new();
+    for Clash { at, arg, .. } in clashes(m, types, keeps) {
+        let (fi, bi, k) = at;
+        if let IrTy::Val(t) = m.funcs[fi].ty_of(arg) {
+            boxed.insert(m.types[t as usize].name.clone());
+            continue;
+        }
+        match todo.last_mut() {
+            Some((f, b, i, locks)) if (*f, *b, *i) == at => {
+                if !locks.contains(&arg) {
+                    locks.push(arg);
+                }
+            }
+            _ => todo.push((fi, bi, k, vec![arg])),
         }
     }
     if !boxed.is_empty() {
         return Err(boxed);
     }
+    let index: HashMap<&str, usize> = (m.funcs.iter().enumerate())
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
     let hot = if todo.is_empty() {
         HashSet::new()
     } else {
@@ -1218,6 +1269,9 @@ fn drop_checks(m: &mut Module, types: &Types, keeps: Option<&Keeps>) {
     }
 }
 
+/// Where a `const` can be written: module, line and column.
+pub type Place = (String, u32, u32);
+
 /// A parameter or a method that could say `const` and does not.
 #[derive(Debug, Clone)]
 pub struct Missing {
@@ -1228,11 +1282,46 @@ pub struct Missing {
     /// The parameter, or the method whose receiver it is.
     pub name: String,
     pub is_receiver: bool,
+    /// With it some call would need a lock, so nobody is asked to write it.
+    pub locks: bool,
 }
 
-/// Every parameter of the program that could say `const`, in the order of
-/// the source. What the marks that are there say makes no difference.
-pub fn missing(m: &Module) -> Vec<Missing> {
+impl Missing {
+    /// What a person reads.
+    pub fn text(&self) -> String {
+        let name = &self.name;
+        if self.is_receiver {
+            return format!(
+                "`{name}` never changes the object it is called for, so write `const` before \
+                 its result type; m31c -fmt --fix does"
+            );
+        }
+        format!(
+            "the function never changes `{name}`, so write `const` before it; \
+             m31c -fmt --fix does"
+        )
+    }
+}
+
+fn place(module: &str, at: Span) -> Place {
+    (module.to_string(), at.line, at.col)
+}
+
+/// Every parameter and method that could say `const`, in the order of the
+/// source.
+///
+/// Those with which the compiler would have to lock an argument at some call
+/// it sees have `locks` set. Each mark has an effect on the others: a view
+/// handed on needs no lock where it is handed on, and an argument that is a
+/// view changes nothing. Both only ever take a lock away, and a new one is
+/// always for the mark that asks for it. So the search starts with every
+/// mark, takes away those that need a lock, and looks again, until none
+/// does. What is left is the largest set without a new lock, whatever the
+/// order, and once it is written there is nothing more to find.
+///
+/// The places in `not` are taken as needing a lock: another program with the
+/// same file has said so.
+fn missing(m: &Module, not: &HashSet<Place>) -> Vec<Missing> {
     let types = Types::of(m, true);
     // An interface method promises what it says and nothing else, whatever
     // the types of this program happen to do.
@@ -1242,20 +1331,104 @@ pub fn missing(m: &Module) -> Vec<Missing> {
         unknown.extend(quiet.map(|(i, _)| (s, i)));
     }
     let keeps = Keeps::views(m, &types, &unknown);
-    let mut out = Vec::new();
+    // A function can be here twice: with a place for its result
+    // (src/middle/stack_calls.rs), or behind a `front`.
+    let mut found: BTreeMap<Place, Missing> = BTreeMap::new();
+    let mut broken: HashSet<Place> = HashSet::new();
     for (fi, f) in m.funcs.iter().enumerate() {
         let src = &m.sources[fi];
         for (v, p) in f.params.iter().zip(&src.params) {
-            if p.may_be_const && types.can_change(f.ty_of(*v)) && !breaks(keeps.at(fi, *v)) {
-                out.push(Missing {
-                    module: src.module.clone(),
-                    span: p.span,
-                    name: p.name.split('`').nth(1).unwrap_or_default().to_string(),
-                    is_receiver: p.is_receiver,
-                });
+            if !p.may_be_const || !types.can_change(f.ty_of(*v)) {
+                continue;
+            }
+            let at = place(&src.module, p.span);
+            if breaks(keeps.at(fi, *v)) {
+                broken.insert(at);
+                continue;
+            }
+            let locks = not.contains(&at);
+            found.entry(at).or_insert_with(|| Missing {
+                module: src.module.clone(),
+                span: p.span,
+                name: p.name.split('`').nth(1).unwrap_or_default().to_string(),
+                is_receiver: p.is_receiver,
+                locks,
+            });
+        }
+    }
+    found.retain(|at, _| !broken.contains(at));
+    loop {
+        let asked = found.iter().filter(|(_, x)| !x.locks);
+        let asked: HashSet<Place> = asked.map(|(at, _)| at.clone()).collect();
+        if asked.is_empty() {
+            break;
+        }
+        let locking = locking(m, &asked);
+        if locking.is_empty() {
+            break;
+        }
+        for at in locking {
+            found.get_mut(&at).expect("it was asked about").locks = true;
+        }
+    }
+    found.into_values().collect()
+}
+
+/// Those of the places in `asked` that need a lock if `const` stands at all
+/// of them: what `settle` would do with that program.
+fn locking(m: &Module, asked: &HashSet<Place>) -> HashSet<Place> {
+    let mut m = m.clone();
+    let mut marks: Vec<Vec<Option<Place>>> = Vec::new();
+    for src in &m.sources {
+        let mark = |p: &ParamSource| {
+            let at = place(&src.module, p.span);
+            (p.may_be_const && asked.contains(&at)).then_some(at)
+        };
+        marks.push(src.params.iter().map(mark).collect());
+    }
+    // A method that a type has through an embedded one says what that says.
+    let index: HashMap<&str, usize> = (m.funcs.iter().enumerate())
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+    let forwards = |f: &Func| {
+        let mut insts = f.blocks.iter().flat_map(|b| &b.insts);
+        insts.find_map(|i| match i {
+            Inst::Call { func, .. } => index.get(func.as_str()).copied(),
+            _ => None,
+        })
+    };
+    let forwarders: Vec<(usize, usize)> = (m.funcs.iter().enumerate())
+        .filter(|(fi, _)| m.sources[*fi].forwards)
+        .filter_map(|(fi, f)| Some((fi, forwards(f)?)))
+        .collect();
+    loop {
+        let mut grew = false;
+        for &(from, to) in &forwarders {
+            if marks[from] != marks[to] {
+                marks[from] = marks[to].clone();
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    for (f, marks) in m.funcs.iter_mut().zip(&marks) {
+        for (v, mark) in f.params.iter().zip(marks) {
+            if mark.is_some() {
+                f.frozen_params.push(*v);
             }
         }
     }
-    out.sort_by_key(|x| (x.module.clone(), x.span.line, x.span.col));
-    out
+    let types = Types::of(&m, false);
+    front(&mut m, &types);
+    let keeps = Keeps::views(&m, &types, &[]);
+    let locked = clashes(&m, &types, &keeps).into_iter();
+    let locked = locked.filter_map(|c| Some((c.callee?, c.param)));
+    locked
+        .chain(changed_operands(&m, &types, &keeps))
+        // One that `front` made is not in `marks`, and says what the
+        // interface says.
+        .filter_map(|(fi, p)| marks.get(fi)?.get(p)?.clone())
+        .collect()
 }

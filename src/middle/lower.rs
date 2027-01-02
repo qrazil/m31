@@ -13,13 +13,14 @@
 //! arguments are borrowed, returns are owned (+1).
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
 use crate::middle::ir::{self, BlockId, Inst, IrTy, Rt, Term, TypeDef, Value};
 use crate::middle::type_loops::Graph;
+use crate::middle::views::Place;
 
 mod arena;
 mod builtins;
@@ -802,7 +803,7 @@ pub fn lower_program(
     graph: Option<&mut Graph>,
     verbose: bool,
 ) -> Result<ir::Module, Diag> {
-    let mut m = lower_checked(p, graph)?;
+    let mut m = lower_checked(p, graph, None)?;
     // While every instruction still has its line.
     let places = verbose.then(|| crate::middle::kept::Places::of(&m));
     // docs/perf-board.md item 1, second half: hoist an
@@ -834,8 +835,13 @@ pub fn lower_program(
 }
 
 /// The program as lowered, with the promises of `const` checked and no loop
-/// pass run yet: where `ir::Module::sources` still holds.
-pub fn lower_checked(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::Module, Diag> {
+/// pass run yet: where `ir::Module::sources` still holds. `ask` is for
+/// src/middle/views.rs, `settle`.
+pub fn lower_checked(
+    p: &Program,
+    mut graph: Option<&mut Graph>,
+    ask: Option<&HashSet<Place>>,
+) -> Result<ir::Module, Diag> {
     let mut boxed: BTreeSet<String> = BTreeSet::new();
     loop {
         // Shared with the lowerer, which is consumed by the attempt, so the
@@ -885,7 +891,7 @@ pub fn lower_checked(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
         crate::middle::stack::check(&mut m)?;
         crate::middle::flat::check(&mut m)?;
         crate::middle::pieces::check(&m)?;
-        if let Err(names) = crate::middle::views::settle(&mut m)? {
+        if let Err(names) = crate::middle::views::settle(&mut m, ask)? {
             boxed.extend(names);
             continue;
         }
@@ -1732,6 +1738,7 @@ impl Lowerer {
             locs: self.locs,
             sources: self.sources,
             locks: Vec::new(),
+            missing: Vec::new(),
             kept: Default::default(),
         })
     }

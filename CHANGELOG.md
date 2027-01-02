@@ -31,6 +31,17 @@ change landed on master.
   change the element (reference.md §5.5). The variable itself still cannot be
   assigned, and where the collection is `const` the change is an error.
 
+### Changed (`const`)
+
+- **A missing `const` is a finding of `m31c -lint`** (`missing const`), never a
+  compile error; `M31C_CONST=error` is gone. `-fmt --fix` still writes it.
+- Neither asks for a `const` with which some call in the program would need a
+  lock, as in `draw(editor, editor.page)` where `draw` changes the page through
+  the editor (const-decision.md). One that is written is left alone.
+- `m31c -lint` now loads the programs the files are part of for this finding.
+  Give it the whole project, tests included; what does not compile is named in
+  a note and still linted for the rest.
+
 ### Changed (pieces of lists and bytes)
 
 - **`slice` of a `List`, and `substr`, `trim` and `split` of a `bytes`, copy
