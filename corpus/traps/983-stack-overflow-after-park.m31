@@ -1,9 +1,9 @@
 // Green threads park and resume many times on a pair of channels, calling a
-// function that does not check its stack (src/middle/probe.rs) on every round, so each resume may land
-// on a different carrier with its own rt_stack_limit. Then one of them
-// recurses without end. The probe must still see this thread's own limit
-// (base + RT_STACK_GUARD) and trap cleanly, under every compiler and -O
-// level the corpus runs, including clang -O2 (the TLS-caching bug in rt.h).
+// function that does not check its stack (src/middle/probe.rs) on every round,
+// so each resume may land on a different carrier with its own rt_stack_limit.
+// Then one of them recurses without end. The check must still see this
+// thread's own limit (base + RT_STACK_GUARD) and trap cleanly, under every
+// compiler and -O level the corpus runs, including clang -O2 (the TLS-caching bug in rt.h).
 
 int leaf(int x) {
     return (x * 7 + 3) % 1000;

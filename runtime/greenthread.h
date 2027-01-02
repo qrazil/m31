@@ -481,8 +481,9 @@ typedef struct rt_stack {
 } rt_stack_t;
 
 /* Hand out one free stack: the last one this carrier kept, or one of a slab,
- * with a brand new slab first if every existing one is full. Never fails silently: out of memory traps,
- * the same as every other allocation failure in this runtime (rt_trap).
+ * with a brand new slab first if every existing one is full. Never fails
+ * silently: out of address space traps, like every other allocation failure
+ * in this runtime (rt_trap).
  * In a TSan build, also creates this lease's own tsan_fiber (above). */
 rt_stack_t rt_stack_alloc(void);
 
