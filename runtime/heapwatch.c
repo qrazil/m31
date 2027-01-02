@@ -147,9 +147,9 @@ typedef struct {
     uint32_t edges_dropped; /* trace: edges dropped at the cap */
     uint32_t sample_bytes;  /* M31_HEAPWATCH_SAMPLE; 0 in a version-1 file */
     char     program[128];
-    /* What the allocator for small blocks holds, by class (alloc.h); entry 0
+    /* What the allocator holds, by class (alloc.h); entry 0
      * is its spare pages. All 0 in a file from before it, or with glibc. */
-    RtMemUse mem[RT_MEM_CLASSES];
+    RtMemUse mem[RT_MEM_USES];
     /* Arenas alive now, and the bytes of all of them (hw_arena_add). */
     int64_t  arenas;
     int64_t  arena_bytes;     /* in chunks */
@@ -227,9 +227,9 @@ static bool hw_trap_on_leak;
 static void hw_trace_free(Obj *o);
 static void hw_trace_owner(Obj *o, void *task, bool birth);
 
-_Static_assert(offsetof(HwHeader, mem) == 280 && RT_MEM_CLASSES == 33 && sizeof(HwHeader) <= HW_PAGE,
+_Static_assert(offsetof(HwHeader, mem) == 280 && RT_MEM_USES == 48 && sizeof(HwHeader) <= HW_PAGE,
                "src/tools/heapwatch.rs reads `mem` there");
-_Static_assert(offsetof(HwHeader, arenas) == 808, "and the arenas there");
+_Static_assert(offsetof(HwHeader, arenas) == 1048, "and the arenas there");
 
 static inline uint32_t hw_now(void) {
     return __atomic_load_n(&hw_minute_now, __ATOMIC_RELAXED);
@@ -1065,11 +1065,11 @@ static void hw_scan(uint32_t now) {
  * nothing to do. */
 static uint64_t hw_last_second_ns;
 
-/* The allocator's numbers, as of now: 33 sums over the heaps, no walk. */
+/* The allocator's numbers, as of now: 48 sums over the heaps, no walk. */
 static void hw_mem_use(void) {
-    RtMemUse use[RT_MEM_CLASSES];
+    RtMemUse use[RT_MEM_USES];
     rt_mem_use(use);
-    for (int c = 0; c < RT_MEM_CLASSES; c++) {
+    for (int c = 0; c < RT_MEM_USES; c++) {
         __atomic_store_n(&hw_head->mem[c].held, use[c].held, __ATOMIC_RELAXED);
         __atomic_store_n(&hw_head->mem[c].unused, use[c].unused, __ATOMIC_RELAXED);
     }
@@ -2543,7 +2543,7 @@ static int64_t hw_buffer_bytes(const Obj *o, const TypeInfo *ty) {
     }
     if (ty == &rt_bytes_type) return ((const Bytes *)o)->cap;
     if (ty == &rt_map_type || ty == &rt_insmap_type) {
-        return (int64_t)map_bytes(ty, ((const Map *)o)->cap);
+        return (int64_t)map_bytes(ty == &rt_insmap_type, ((const Map *)o)->cap);
     }
     return 0;
 }

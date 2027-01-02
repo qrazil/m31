@@ -5,6 +5,17 @@ change landed on master.
 
 ## Unreleased
 
+### Changed (memory)
+
+- **Unused memory goes back to the system after about one second**
+  (reference.md §7.8, docs/allocator.md). `M31_MEMORY_RETURN_MS` sets the time
+  in milliseconds: when a program is built it becomes the program's default,
+  when the program starts it wins, and 0 gives memory back at once.
+- All sizes come from the runtime's own allocator, large blocks and the chunks
+  of arenas too. A heap keeps up to 16 MB of large blocks for reuse. Programs
+  with tables larger than that, such as `hashmap` in bench/parity, are slower
+  than with glibc's large blocks.
+
 ### Changed (pieces of lists and bytes)
 
 - **`slice` of a `List`, and `substr`, `trim` and `split` of a `bytes`, copy

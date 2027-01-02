@@ -127,7 +127,7 @@ if grep -qE '^SUSPECT +(Asset|Mesh|Config)' <<<"$out"; then
     bad "a type marked forever is a suspect"
 fi
 # The allocator's unused bytes, in total and by size class.
-grep -qE '^allocator: [0-9]+ of [1-9][0-9]* bytes held for small blocks are unused$' <<<"$out" \
+grep -qE '^allocator: [0-9]+ of [1-9][0-9]* bytes held are unused$' <<<"$out" \
     || bad "no line for the allocator"
 out=$("$LANGC" -heapwatch --all "$ledger" 2>&1)
 grep -qE '^  [0-9]+ bytes +[0-9]+ of +[1-9][0-9]* unused$' <<<"$out" \

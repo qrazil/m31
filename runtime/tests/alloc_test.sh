@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# The allocator for small blocks (runtime/alloc.c, docs/allocator.md): the
+# The allocator (runtime/alloc.c, docs/allocator.md): the
 # random test of alloc_test.c, on one thread and on eight.
 #
 #   bash runtime/tests/alloc_test.sh [STEPS]      default 1000000 a run
 #
 #   - own allocator, with its counts checked at the end: each compiler at -O2,
 #     and clang with UBSan;
+#     These builds also check that a spike of memory goes back to the system,
+#     and that a large block grows without a copy (Linux);
+#   - M31_MEMORY_RETURN_MS: the build's value, the environment's over it, 0,
+#     and what is refused, by the runtime and by m31c;
 #   - own allocator under ASan: what it may not do to memory it does not own;
 #   - own allocator under TSan: blocks freed on another thread;
 #   - glibc (-DRT_ALLOC_GLIBC=1), the switch;
@@ -14,6 +18,8 @@
 # The sanitizers are clang's; without them those builds are skipped.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. ./config.sh
+LANGC=${LANGC:-./target/debug/$LANG_BIN}
 
 STEPS=${1:-1000000}
 WORK=$(mktemp -d)
@@ -41,6 +47,23 @@ fuzz() { # fuzz LABEL CC FLAGS...
 for cc in gcc clang; do
     command -v "$cc" >/dev/null || continue
     fuzz "$cc" "$cc" -O2 -DRT_HEAPWATCH
+    want() { # want VALUE OUTPUT: the time with M31_MEMORY_RETURN_MS=VALUE in a build with 250
+        out=$(M31_MEMORY_RETURN_MS=$1 "$WORK/t" setting 250 2>&1)
+        [ "$out" = "$2" ] || bad "$cc" "M31_MEMORY_RETURN_MS=$1: $out"
+    }
+    want "" "250 ms"
+    want 0 "0 ms"
+    want 3000 "3000 ms"
+    for v in -1 1s 1.5 4294967296; do
+        want "$v" "M31_MEMORY_RETURN_MS is \"$v\": it takes a number of milliseconds, 0 to 4294967295"
+    done
+    if [ "$(uname -s)" = Linux ]; then
+        for t in "1000 spike 1" "1000 spike 8" "0 spike 8" "1000 grow"; do
+            # shellcheck disable=SC2086
+            out=$(M31_MEMORY_RETURN_MS=${t%% *} "$WORK/t" ${t#* } 2>&1) || bad "$cc" "$t: $out"
+            echo "$out" | tail -1 | sed "s/^/$cc: /"
+        done
+    fi
     fuzz "$cc, glibc" "$cc" -O2 -DRT_ALLOC_GLIBC=1
 done
 
@@ -71,6 +94,16 @@ C
 else
     echo "skipped: no sanitizers here"
 fi
+
+echo 'print("ok");' >"$WORK/p.$LANG_EXT"
+M31_MEMORY_RETURN_MS=250 "$LANGC" -emit-c "$WORK/p.$LANG_EXT" --out "$WORK/p.c"
+grep -q 'rt_memory_return_default(250u);' "$WORK/p.c" || bad "build" "250 ms is not in the program"
+"$LANGC" -emit-c "$WORK/p.$LANG_EXT" --out "$WORK/p.c"
+! grep -q 'rt_memory_return_default' "$WORK/p.c" || bad "build" "a time nobody asked for is in the program"
+if out=$(M31_MEMORY_RETURN_MS=-1 "$LANGC" -emit-c "$WORK/p.$LANG_EXT" --out "$WORK/p.c" 2>&1); then
+    bad "build" "-1 is not refused"
+fi
+grep -q 'M31_MEMORY_RETURN_MS is "-1"' <<<"$out" || bad "build" "-1: $out"
 
 [ $fail -eq 0 ] && echo "allocator: all checks passed"
 exit $fail

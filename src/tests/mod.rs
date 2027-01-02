@@ -52,6 +52,7 @@ mod lambdas;
 mod lexer;
 mod loops;
 mod math_builtins;
+mod memory;
 mod methods;
 mod native;
 mod parser;

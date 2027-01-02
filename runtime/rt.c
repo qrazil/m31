@@ -55,7 +55,7 @@
 #include "greenthread.h"
 #include "greenthread.c"
 
-/* The allocator for small blocks (docs/allocator.md), #included likewise. */
+/* The allocator (docs/allocator.md), #included likewise. */
 #include "alloc.c"
 
 /* Phase 2/3 scheduler and reactor (docs/concurrency-decision.md). Unlike
@@ -226,21 +226,26 @@ static _Thread_local bool rc_q_small_busy;
 
 _Thread_local int rt_free_depth;
 
-/* The memory of an object, from alloc.c or from glibc; `spare` remembers
- * which. Neither of these, nor a function they are inlined into, may park:
- * they use the heap of the thread they run on (alloc.c, "PARKING"). That is
- * why rt_alloc and rc_free are never inlined here. */
+/* The memory of an object, from alloc.c; `spare` remembers which kind of
+ * block it is (alloc.h). Neither of these, nor a function they are inlined
+ * into, may park: they use the heap of the thread they run on (alloc.c,
+ * "PARKING"). That is why rt_alloc and rc_free are never inlined here. */
+RT_MEM_OUTLINE static void *obj_block(size_t size, unsigned kind) {
+    return rt_mem_alloc(size, kind);
+}
+
 static inline Obj *obj_new(size_t size, uint32_t rc, unsigned flags, const TypeInfo *ty) {
-    /* The header in one store, so each way has its own. */
+    /* The header in one store, so the usual kind has its own. */
+    unsigned kind = rt_mem_kind(size);
     Obj *o;
-    if (rt_is_small(size)) {
-        o = rt_small_alloc(size);
+    if (__builtin_expect(kind == RT_SPARE_SMALL, 1)) {
+        o = rt_mem_alloc(size, RT_SPARE_SMALL);
         if (o == NULL) rt_trap("out of memory");
         *o = (Obj){ .rc = rc, .flags = (uint8_t)flags, .spare = RT_SPARE_SMALL };
     } else {
-        o = malloc(size);
+        o = obj_block(size, kind);
         if (o == NULL) rt_trap("out of memory");
-        *o = (Obj){ .rc = rc, .flags = (uint8_t)flags };
+        *o = (Obj){ .rc = rc, .flags = (uint8_t)flags, .spare = (uint16_t)kind };
     }
     /* Only a heap watch build keeps the type. */
     HW_ONLY(o->hw = (uint64_t)(uintptr_t)ty;)
@@ -251,11 +256,7 @@ static inline Obj *obj_new(size_t size, uint32_t rc, unsigned flags, const TypeI
 static inline void obj_free(Obj *o) {
     RC_ASSERT((o->flags & RC_F_ARENA) == 0, "an object in an arena was freed on its own");
     RC_ASSERT((o->flags & RC_F_STACK) == 0, "an object in a stack frame was freed");
-    if (!RT_ALLOC_GLIBC && (o->spare & RC_SPARE_SOURCE) != 0) {
-        rt_small_free(o);
-    } else {
-        free(o);
-    }
+    rt_mem_free(o, o->spare & RC_SPARE_SOURCE);
 }
 
 RT_MEM_OUTLINE void rc_free(Obj *o) {
@@ -2235,7 +2236,7 @@ Obj *rt_flat_array_in(RtPlace at, int64_t n, const TypeInfo *elem, size_t size) 
 static void flat_resize(Flat *l, int64_t cap) {
     size_t old = flat_bytes(l, l->cap), size = flat_bytes(l, cap);
     char *p;
-    if (RT_FLAT_MOVES && ((l->hdr.flags & RC_F_ARENA) == 0 || size <= ARENA_KEPT_FROM)) {
+    if (RT_FLAT_MOVES && ((l->hdr.flags & RC_F_ARENA) == 0 || size <= 16 * 1024)) {
         p = buf_new(&l->hdr, size);
         if (l->len > 0) memcpy(p, flat_head(l->items), flat_bytes(l, l->len));
         flat_gone(l->items, 0, l->len, l->step);
@@ -2918,17 +2919,21 @@ Obj *rt_bytes_to_text(Obj *o, int64_t to) {
         return str_new((const char *)b->data + RT_TEXT_HEAD, n);
     }
     Str *s = (Str *)(void *)b->data;
-    size_t size = (size_t)to + 1;
-    if ((size_t)b->cap - size > size / 8) {
-        void *less = realloc(s, size);
-        if (less != NULL) s = less;
+    size_t size = (size_t)b->cap, less = (size_t)to + 1;
+    if (size - less > less / 8) {
+        void *p = rt_buf_resize(s, size, less);
+        if (p != NULL) {
+            s = p;
+            size = less;
+        }
     }
     b->data = rt_buf_alloc(8);
     if (b->data == NULL) rt_trap("out of memory");
     b->cap = 8;
     RT_COUNT(alloc);
     RC_TRACK_ALLOC();
-    s->hdr = (Obj){ .rc = 1 };
+    /* The buffer is the object's block now, so obj_free has to know its kind. */
+    s->hdr = (Obj){ .rc = 1, .spare = (uint16_t)rt_mem_kind(size) };
     s->len = n;
     s->data = (char *)s + RT_TEXT_HEAD;
     ((char *)s)[to] = '\0';
@@ -2954,13 +2959,21 @@ Obj *rt_bytes_to_text(Obj *o, int64_t to) {
  * written, and `map_hash` over there stays int-and-str only.
  */
 
-/* Give back a table of `cap` slots. An OrderedMap's index, behind the slots
- * of a table of more than 8, is not in this size, and need not be: with or
- * without it such a table is not a small block, which is all the size says. */
-static void map_slots_free(MapSlot *slots, int64_t cap) {
-    _Static_assert(16 * sizeof(MapSlot) > RT_SMALL_MAX,
-                   "a table with an index is never a small block");
-    rt_buf_free(slots, (size_t)cap * sizeof(MapSlot));
+/* An OrderedMap of this many slots or fewer has no index. */
+#define INSMAP_SMALL 8
+
+/* The block behind `slots`: the slots, and an OrderedMap's index. */
+static size_t map_bytes(bool ordered, int64_t cap) {
+    size_t slot = sizeof(MapSlot);
+    if (ordered && cap > INSMAP_SMALL) slot += 2 * sizeof(uint64_t);
+    return (size_t)cap * slot;
+}
+
+/* The header's tag of an OrderedMap, for what serves it and a Map alike. */
+#define MAP_TAG_ORDERED 2
+
+static bool map_ordered(const Map *m) {
+    return m->hdr.tag == MAP_TAG_ORDERED;
 }
 
 /* In place, like arr_drop_refs and lst_drop_refs and for the same reason:
@@ -2972,7 +2985,7 @@ static void map_drop(Obj *o) {
         if (m->key_ty != NULL) elem_dec(m->slots[i].k, 0, m->key_ty);
         if (m->val_ty != NULL) elem_dec(m->slots[i].v, m->slots[i].vt, m->val_ty);
     }
-    map_slots_free(m->slots, m->cap);
+    rt_buf_free(m->slots, map_bytes(map_ordered(m), m->cap));
 }
 
 static void map_walk(Obj *o, VisitFn visit, void *ctx) {
@@ -3044,6 +3057,7 @@ RT_ACCESSOR bool key_eq(const Map *m, int64_t a, int64_t b) {
 static inline Obj *map_new(RtPlace at, const TypeInfo *ty, int64_t key, const TypeInfo *key_ty,
                            const TypeInfo *val_ty) {
     Map *m = (Map *)alloc_in(at, sizeof(Map), ty);
+    if (ty == &rt_insmap_type) m->hdr.tag = MAP_TAG_ORDERED;
     m->slots = NULL;
     m->cap = 0;
     m->len = 0;
@@ -3060,16 +3074,6 @@ Obj *rt_map_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty) {
 
 Obj *rt_map_new_in(RtPlace at, int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty) {
     return map_new(at, &rt_map_type, key, key_ty, val_ty);
-}
-
-/* An OrderedMap of this many slots or fewer has no index. */
-#define INSMAP_SMALL 8
-
-/* The block behind `slots`: the slots, and an OrderedMap's index. */
-static size_t map_bytes(const TypeInfo *ty, int64_t cap) {
-    size_t slot = sizeof(MapSlot);
-    if (ty == &rt_insmap_type && cap > INSMAP_SMALL) slot += 2 * sizeof(uint64_t);
-    return (size_t)cap * slot;
 }
 
 /* Index of the slot holding `k`, or of the first free slot for it. */
@@ -3115,7 +3119,7 @@ static void map_rehash(Map *m, int64_t cap) {
     MapSlot *old = m->slots;
     int64_t oldcap = m->cap;
 
-    m->slots = map_table(m, map_bytes(&rt_map_type, cap));
+    m->slots = map_table(m, map_bytes(false, cap));
     m->cap = cap;
     m->used = m->len;
 
@@ -3125,7 +3129,7 @@ static void map_rehash(Map *m, int64_t cap) {
         int64_t j = map_probe(m, old[i].k, &found);
         m->slots[j] = old[i];
     }
-    if (old != NULL) buf_free(&m->hdr, old, (size_t)oldcap * sizeof(MapSlot));
+    if (old != NULL) buf_free(&m->hdr, old, map_bytes(false, oldcap));
 }
 
 /* The capacity a table outgrowing `cap` moves to. A small table quadruples:
@@ -3330,7 +3334,7 @@ Obj *rt_map_values(Obj *o) {
     return map_collect(o, false);
 }
 
-static void map_clear(Obj *o, const TypeInfo *ty) {
+static void map_clear(Obj *o) {
     rt_check_mutable(o);
     Map *m = (Map *)o;
     /* The table is detached BEFORE anything is released. A value's
@@ -3338,13 +3342,14 @@ static void map_clear(Obj *o, const TypeInfo *ty) {
      * empty one it can fill again rather than the table being walked. */
     MapSlot *old = m->slots;
     int64_t oldcap = m->cap;
+    size_t bytes = map_bytes(map_ordered(m), oldcap);
     const TypeInfo *key_ty = m->key_ty;
     const TypeInfo *val_ty = m->val_ty;
     m->slots = NULL;
     m->cap = 0;
     m->len = 0;
     m->used = 0;
-    buf_detach(o, map_bytes(ty, oldcap));
+    buf_detach(o, bytes);
     bool heap = (o->flags & RC_F_ARENA) == 0;
     HW_ONLY(if (hw_tracing()) hw_trace_drop_holder(o);)
     if (!heap) {
@@ -3359,11 +3364,11 @@ static void map_clear(Obj *o, const TypeInfo *ty) {
         if (key_ty != NULL) elem_dec(old[i].k, 0, key_ty);
         if (val_ty != NULL) elem_dec(old[i].v, old[i].vt, val_ty);
     }
-    if (heap) map_slots_free(old, oldcap);
+    if (heap) rt_buf_free(old, bytes);
 }
 
 void rt_map_clear(Obj *o) {
-    map_clear(o, &rt_map_type);
+    map_clear(o);
 }
 
 /* `clone(m)`: a new map with the same entries, each key and value retained
@@ -3375,7 +3380,7 @@ static Obj *map_clone(Obj *o, const TypeInfo *ty) {
     const Map *m = (const Map *)o;
     Map *c = (Map *)map_new(RT_HEAP, ty, m->key, m->key_ty, m->val_ty);
     if (m->cap == 0) return (Obj *)c;
-    size_t bytes = map_bytes(ty, m->cap);
+    size_t bytes = map_bytes(map_ordered(c), m->cap);
     c->slots = rt_buf_alloc(bytes);
     if (c->slots == NULL) rt_trap("out of memory");
     memcpy(c->slots, m->slots, bytes);
@@ -3497,7 +3502,7 @@ void rt_map_take(Obj *o, Obj *names, int64_t start, Obj *values) {
     int64_t cap = 1;
     while (cap < n) cap *= 2;
     if (cap > INT64_C(1) << 31) rt_trap("map too large");
-    m->slots = map_table(m, map_bytes(&rt_insmap_type, cap));
+    m->slots = map_table(m, map_bytes(true, cap));
     m->cap = cap;
     const int64_t *k = ks->data + start;
     const int64_t *v = vs->data + (vs->len - n);
@@ -3536,14 +3541,14 @@ static void insmap_grow(Map *m) {
     n.cap = m->cap == 0 ? INSMAP_SMALL : m->len * 2 > m->cap ? grown(m->cap) : m->cap;
     /* A word of the index has 32 bits for a position and 32 for the hash. */
     if (n.cap > INT64_C(1) << 31) rt_trap("map too large");
-    n.slots = map_table(m, map_bytes(&rt_insmap_type, n.cap));
+    n.slots = map_table(m, map_bytes(true, n.cap));
     n.used = 0;
     for (int64_t i = 0; i < m->used; i++) {
         if (m->slots[i].state != SLOT_FULL) continue;
         if (n.cap > INSMAP_SMALL) insmap_index_add(&n, (uint32_t)hash_key(m, m->slots[i].k), n.used);
         n.slots[n.used++] = m->slots[i];
     }
-    if (m->slots != NULL) buf_free(&m->hdr, m->slots, map_bytes(&rt_insmap_type, m->cap));
+    if (m->slots != NULL) buf_free(&m->hdr, m->slots, map_bytes(true, m->cap));
     m->slots = n.slots;
     m->cap = n.cap;
     m->used = n.used;
@@ -3622,7 +3627,7 @@ Obj *rt_insmap_new_in(RtPlace at, int64_t key, const TypeInfo *key_ty, const Typ
 }
 
 void rt_insmap_clear(Obj *o) {
-    map_clear(o, &rt_insmap_type);
+    map_clear(o);
 }
 
 Obj *rt_insmap_clone(Obj *o) {
@@ -4046,6 +4051,7 @@ static void rt_main_trampoline(void *argp) {
 }
 
 void rt_run_program(void (*entry)(void)) {
+    mem_return_init();
     rt_scheduler_t *s = rt_global_scheduler();
     rt_sched_spawn(s, rt_main_trampoline, (void *)(uintptr_t)entry);
 
@@ -4620,7 +4626,7 @@ static void copy_fill(CopyMap *m, Copied c) {
          * on anything but the key's value -- an address, a counter -- breaks
          * that contract and would lose its entries here first. */
         if (src->cap > 0) {
-            size_t bytes = map_bytes(ty->canon, src->cap);
+            size_t bytes = map_bytes(ty->canon == &rt_insmap_type, src->cap);
             size_t table = (size_t)src->cap * sizeof(MapSlot);
             t->slots = map_table(t, bytes);
             /* An OrderedMap's index: positions and hashes, equal in the copy. */

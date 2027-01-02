@@ -1,24 +1,28 @@
-/* The allocator for small blocks (runtime/alloc.c) against a shadow table:
+/* The allocator (runtime/alloc.c) against a shadow table:
  * random allocations, frees and resizes, with every block's contents checked
  * against what was written into it. Two live blocks that overlap, a free
  * list entry inside a live block, or a resize that loses bytes all show as a
  * wrong byte.
  *
  *     alloc_test THREADS STEPS [SEED]
+ *     alloc_test spike THREADS     memory after a spike (Linux)
+ *     alloc_test grow              a growing large block (Linux)
+ *     alloc_test setting MS        M31_MEMORY_RETURN_MS over a build with MS
  *
  * STEPS is the total over the threads. A thread hands some of its blocks to
  * another one, which checks and frees them, so blocks come back to their
  * page from every side. The threads run in rounds and end after each: the
- * next round's threads take over the heaps the last one left. Sizes are 1 to
- * 320 bytes, so that resizes cross into glibc's sizes and back. In a heap
+ * next round's threads take over the heaps the last one left. Most sizes are
+ * small, some are of every middle class and a few are large, and resizes
+ * cross from any to any. In a heap
  * watch build the allocator's own counts must be zero at the end.
  *
  * alloc.c is included rather than linked: it needs nothing of the runtime. */
 #include "../alloc.c"
 
 #include <stdio.h>
+#include <sys/resource.h>
 
-#define SIZE_MAX_TEST 320
 #define TABLE 4096
 #define ROUNDS 4
 #define THREADS_MAX 64
@@ -63,20 +67,30 @@ static uint8_t byte_at(uint8_t stamp, uint32_t i) {
     return (uint8_t)(stamp + i * 7);
 }
 
-static void fill(const Entry *e) {
-    for (uint32_t i = 0; i < e->n; i++) e->p[i] = byte_at(e->stamp, i);
+/* The next byte of a block that is written and checked: every one of the
+ * first and the last 300, and some between. */
+static uint32_t after(uint32_t i, uint32_t n) {
+    return i < 300 || i + 300 >= n ? i + 1 : i + 300 + 97 < n ? i + 97 : n - 300;
 }
 
+static void fill(const Entry *e) {
+    for (uint32_t i = 0; i < e->n; i = after(i, e->n)) e->p[i] = byte_at(e->stamp, i);
+}
+
+/* The first `n` bytes of `e`, which were written as part of `e->n`. */
 static void check(const Entry *e, uint32_t n) {
-    for (uint32_t i = 0; i < n; i++) {
+    for (uint32_t i = 0; i < n; i = after(i, e->n)) {
         CHECK(e->p[i] == byte_at(e->stamp, i), "byte %u of %u at %p", i, e->n, (void *)e->p);
     }
 }
 
 /* Mostly small sizes, as a program's are. */
 static uint32_t pick_size(uint64_t r) {
-    uint32_t max = (r & 3) == 0 ? SIZE_MAX_TEST : 64;
-    return (uint32_t)((r >> 8) % max) + 1;
+    uint32_t max = 64;
+    if ((r & 3) == 0) max = 256;
+    if ((r & 31) == 1) max = (uint32_t)512 << (r >> 5) % 7;
+    if ((r & 1023) == 2) max = 300000;
+    return (uint32_t)((r >> 10) % max) + 1;
 }
 
 static void entry_new(Entry *e, uint64_t r) {
@@ -84,7 +98,7 @@ static void entry_new(Entry *e, uint64_t r) {
     e->stamp = (uint8_t)(r >> 40);
     if ((r >> 48 & 7) == 0) {
         e->p = rt_buf_zeroed(e->n);
-        for (uint32_t i = 0; i < e->n; i++) CHECK(e->p[i] == 0, "a zeroed block is not");
+        for (uint32_t i = 0; i < e->n; i = after(i, e->n)) CHECK(e->p[i] == 0, "a zeroed block is not");
     } else {
         e->p = rt_buf_alloc(e->n);
     }
@@ -102,10 +116,11 @@ static void entry_free(Entry *e) {
 
 static void entry_resize(Entry *e, uint64_t r) {
     uint32_t old = e->n;
-    e->p = rt_buf_resize(e->p, old, pick_size(r));
+    uint32_t n = pick_size(r);
+    e->p = rt_buf_resize(e->p, old, n);
     CHECK(e->p != NULL, "out of memory");
-    e->n = pick_size(r);
-    check(e, old < e->n ? old : e->n);
+    check(e, old < n ? old : n);
+    e->n = n;
     fill(e);
 }
 
@@ -163,7 +178,138 @@ static void *worker(void *arg) {
     return NULL;
 }
 
+#if defined(__linux__) && !RT_ALLOC_GLIBC
+/* ---- what the system sees -------------------------------------------------- */
+
+static long resident(void) {
+    long size = 0, pages = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    CHECK(f != NULL && fscanf(f, "%ld %ld", &size, &pages) == 2, "statm");
+    fclose(f);
+    return pages * sysconf(_SC_PAGESIZE);
+}
+
+#define SPIKE_BLOCKS 200000
+static pthread_barrier_t phase;
+static Entry *spikes[THREADS_MAX];
+static long start_rss;
+
+/* About 60 MB in each thread, in blocks of every class. Half the threads
+ * free their own and half another's. The heap of a thread whose blocks were
+ * freed for it learns of it when it next uses up a page or is idle. */
+static void *spike(void *arg) {
+    int me = (int)(intptr_t)arg;
+    Entry *t = spikes[me];
+    for (int round = 0; round < 3; round++) {
+        uint64_t s = (uint64_t)(me + 1) * 7919 + (uint64_t)round;
+        for (int i = 0; i < SPIKE_BLOCKS; i++) {
+            uint64_t r = rnd(&s);
+            t[i].n = (r & 63) != 0 ? 1 + (uint32_t)(r >> 8) % 256 : 1 + (uint32_t)(r >> 8) % 32768;
+            t[i].stamp = (uint8_t)i;
+            t[i].p = rt_buf_alloc(t[i].n);
+            CHECK(t[i].p != NULL, "out of memory");
+            fill(&t[i]);
+        }
+        pthread_barrier_wait(&phase);
+        Entry *of = spikes[me % 4 < 2 ? me : me % 4 == 2 && me + 1 < n_threads ? me + 1
+                           : me % 4 == 3 ? me - 1 : me];
+        for (int i = 0; i < SPIKE_BLOCKS; i++) entry_free(&of[i]);
+        pthread_barrier_wait(&phase);
+        /* An idle carrier, in rounds 0 and 2, and one with some work. */
+        for (int ms = 0; ms < 500 + mem_tick_ns / 500000; ms += 5) {
+            if (round == 1) {
+                Entry few[64];
+                for (int i = 0; i < 6400; i++) {
+                    Entry *e = &few[i % 64];
+                    if (i >= 64) rt_buf_free(e->p, e->n);
+                    e->n = 1 + (uint32_t)(rnd(&s) >> 8) % 8000;
+                    e->p = rt_buf_alloc(e->n);
+                    CHECK(e->p != NULL, "out of memory");
+                }
+                for (int i = 0; i < 64; i++) rt_buf_free(few[i].p, few[i].n);
+            } else {
+                rt_mem_idle();
+            }
+            usleep(5000);
+            if (me == 0 && (ms == 100 || ms == mem_tick_ns / 500000)) {
+                printf("%s, %d ms after: %ld KB a thread\n", round == 1 ? "busy" : "idle", ms,
+                       (resident() - start_rss) / n_threads / 1024);
+            }
+        }
+        pthread_barrier_wait(&phase); /* main measures */
+        pthread_barrier_wait(&phase);
+    }
+    return NULL;
+}
+
+static int spike_main(int threads) {
+    n_threads = threads;
+    CHECK(n_threads >= 1 && n_threads <= THREADS_MAX, "threads");
+    pthread_barrier_init(&phase, NULL, (unsigned)n_threads + 1);
+    pthread_t id[THREADS_MAX];
+    for (int i = 0; i < n_threads; i++) {
+        spikes[i] = calloc(SPIKE_BLOCKS, sizeof(Entry));
+        CHECK(spikes[i] != NULL, "out of memory");
+        memset(spikes[i], 1, SPIKE_BLOCKS * sizeof(Entry));
+    }
+    long before = start_rss = resident();
+    for (int i = 0; i < n_threads; i++) {
+        CHECK(pthread_create(&id[i], NULL, spike, (void *)(intptr_t)i) == 0, "pthread_create");
+    }
+    for (int round = 0; round < 3; round++) {
+        pthread_barrier_wait(&phase);
+        long top = resident() - before;
+        pthread_barrier_wait(&phase);
+        pthread_barrier_wait(&phase);
+        long after = resident() - before;
+        printf("spike: %ld KB a thread, %ld KB a thread after\n", top / n_threads / 1024,
+               after / n_threads / 1024);
+        /* 128 KB for the thread itself: its stack and C library state. */
+        CHECK(after <= n_threads * ((2L << 20) + (128L << 10)), "%ld bytes stayed", after);
+        pthread_barrier_wait(&phase);
+    }
+    for (int i = 0; i < n_threads; i++) pthread_join(id[i], NULL);
+    return 0;
+}
+
+static long faults(void) {
+    struct rusage u;
+    getrusage(RUSAGE_SELF, &u);
+    return u.ru_minflt;
+}
+
+/* A buffer doubled from 40 KB to 80 MB: no doubling may touch its bytes. */
+static int grow_main(void) {
+    size_t n = 40000;
+    uint8_t *p = rt_buf_alloc(n);
+    memset(p, 42, n);
+    while (n < 80000000) {
+        long f = faults();
+        p = rt_buf_resize(p, n, 2 * n);
+        CHECK(p != NULL, "out of memory");
+        f = faults() - f;
+        CHECK(f <= 4, "%ld page faults to grow from %zu bytes", f, n);
+        CHECK(p[0] == 42 && p[n - 1] == 42, "a byte was lost at %zu", n);
+        memset(p + n, 42, n);
+        n *= 2;
+    }
+    rt_buf_free(p, n);
+    printf("grow: to %zu bytes without a copy\n", n);
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "setting") == 0) rt_memory_return_default((uint32_t)atoi(argv[2]));
+    mem_return_init();
+    if (argc == 3 && strcmp(argv[1], "setting") == 0) {
+        printf("%lld ms\n", (long long)(mem_tick_ns / 500000));
+        return 0;
+    }
+#if defined(__linux__) && !RT_ALLOC_GLIBC
+    if (argc == 3 && strcmp(argv[1], "spike") == 0) return spike_main(atoi(argv[2]));
+    if (argc == 2 && strcmp(argv[1], "grow") == 0) return grow_main();
+#endif
     CHECK(argc >= 3, "usage: alloc_test THREADS STEPS [SEED]");
     n_threads = atoi(argv[1]);
     long steps = atol(argv[2]);
@@ -184,18 +330,20 @@ int main(int argc, char **argv) {
         while (boxes[i].len > 0) entry_free(&boxes[i].e[--boxes[i].len]);
     }
 #if RT_HEAPWATCH && !RT_ALLOC_GLIBC
-    RtMemUse use[RT_MEM_CLASSES];
+    RtMemUse use[RT_MEM_USES];
     rt_mem_use(use);
     uint64_t held = 0;
-    for (int c = 0; c < RT_MEM_CLASSES; c++) {
+    for (int c = 0; c < RT_MEM_USES; c++) {
         CHECK(use[c].unused == use[c].held, "class %d: %llu of %llu bytes unused", c,
               (unsigned long long)use[c].unused, (unsigned long long)use[c].held);
         held += use[c].held;
     }
     CHECK(held > 0, "nothing was ever held");
-    int64_t live = mem_no_heap.live[1];
-    for (MemHeap *h = mem_all; h != NULL; h = h->all_next) live += h->live[1];
-    CHECK(live == 0, "%lld blocks of class 1 live", (long long)live);
+    for (int c = 1; c < RT_MEM_CLASSES; c++) {
+        int64_t live = mem_no_heap.live[c];
+        for (MemHeap *h = mem_all; h != NULL; h = h->all_next) live += h->live[c];
+        CHECK(live == 0, "%lld blocks of class %d live", (long long)live, c);
+    }
     int heaps = 0;
     for (MemHeap *h = mem_all; h != NULL; h = h->all_next) heaps++;
     CHECK(heaps <= n_threads, "%d heaps for %d threads at a time", heaps, n_threads);

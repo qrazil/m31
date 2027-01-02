@@ -15,8 +15,8 @@
 #   ./build.sh examples/tour.m31 --alloc=glibc [-o mybin]
 #                                           -> every allocation from glibc
 #                                              (-DRT_ALLOC_GLIBC=1);
-#                                              --alloc=own, our allocator for
-#                                              small blocks, is the default
+#                                              --alloc=own, our allocator,
+#                                              is the default
 #                                              (docs/allocator.md)
 set -euo pipefail
 cd "$(dirname "$0")"

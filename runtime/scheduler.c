@@ -1495,6 +1495,7 @@ static void *carrier_main(void *argp) {
             atomic_store_explicit(&c->sched->maybe_idle, true,
                                    memory_order_relaxed);
 
+            rt_mem_idle();
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_nsec += 5 * 1000 * 1000; /* 5ms periodic fallback */

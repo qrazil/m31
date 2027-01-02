@@ -72,10 +72,10 @@ Everything is read once, at start; nothing needs a rebuild.
 
 ## Unused memory
 
-The report has one line for the allocator of small blocks (up to 256 bytes,
-`docs/allocator.md`): how many bytes its pages hold and how many of those are
-in no live object or buffer. `--all` adds a line for each size class, and one
-for the spare pages, which any class may take. The numbers are exact, sampled
+The report has one line for the allocator (`docs/allocator.md`): how many
+bytes it holds and how many of those are in no live object or buffer. `--all`
+adds a line for each size class, one for the spare pages, which any class may
+take, and one for the blocks above 32 KB. The numbers are exact, sampled
 or not, as of the last second.
 
 ## What a run leaves behind
