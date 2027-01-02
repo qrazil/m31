@@ -1,0 +1,25 @@
+46
+3
+b
+true
+true
+true
+[key] 40 -
+[long name of a member] "x\ty" x	y
+[long name of a membeR] none
+[] null -
+[b] none
+true
+1
+[]
+{}
+""
+[[]]
+[1]
+{"":1}
+{"":{"":{}}}
+[[[1,2],3],[4]]
+{"a":[2]}
+{"a":4,"b":3}
+{"é":3,"b":4}
+null

@@ -127,7 +127,9 @@ it. Three restrictions keep that containable, and all three are checked:
     references of the program's own types and make none, and trap on a
     collection that is not empty or not in an arena. They run no system call,
     so the compiler does not treat them as calls that may block.
-    `__list_room` only makes the buffer of a list large enough beforehand.
+    `__list_room` only makes the buffer of a list large enough beforehand, and
+    `__list_put` moves the last ints of one list over ints of another
+    (`json.parse_doc` writes its nodes over the index it has read).
   - **Amended 2027-01-01: `json.stringify` has prims of its own to read and to
     write with.** They are inline functions in rt.h, and a call that may block
     they are not. `__put_word` and `__put_text` put 8 and 16 bytes of text into
