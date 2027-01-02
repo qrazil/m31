@@ -1473,6 +1473,7 @@ static void *carrier_main(void *argp) {
         if (g == NULL) {
             if (atomic_load_explicit(&c->sched->shutdown,
                                       memory_order_relaxed)) {
+                rt_stacks_let_go();
                 return NULL;
             }
             /* Genuinely nothing anywhere: go idle. Set the flag BEFORE
@@ -1501,7 +1502,11 @@ static void *carrier_main(void *argp) {
                 ts.tv_sec += 1;
                 ts.tv_nsec -= 1000000000L;
             }
-            rt_wake_sem_timedwait(&c->wake_sem, &ts);
+            if (!rt_wake_sem_timedwait(&c->wake_sem, &ts)) {
+                /* Nothing to do for 5 ms: the next thread can wait for a
+                 * page more. */
+                rt_stacks_let_go();
+            }
             /* Either a real post or the 5ms fallback firing -- both mean
              * exactly the same thing here: go back to the top and try to
              * find work again. Unlike the old sem_timedwait call, there is

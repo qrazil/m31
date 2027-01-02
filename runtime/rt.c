@@ -4632,6 +4632,7 @@ _Noreturn void rt_trap(const char *msg) {
     at += n;
     buf[at++] = '\n';
     write_all(2, buf, at);
+    rt_stack_show_in_core();
     abort();
 }
 
@@ -5224,6 +5225,7 @@ _Noreturn void rt_panic(Obj *msg) {
         write_all(2, (const char *)m->data, n);
         write_all(2, "\n", 1);
     }
+    rt_stack_show_in_core();
     abort();
 }
 
