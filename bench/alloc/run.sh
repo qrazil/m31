@@ -5,7 +5,8 @@
 #   ./dev alloc-bench [-n ROUNDS] [-c CORE]
 #
 # Builds bench/alloc/alloc.c twice, with and without -DRT_ALLOC_GLIBC=1, and
-# runs each case ROUNDS times (default 7), the two builds in turn, pinned to
+# runs each case ROUNDS times (default 7), pinned, in turn: ours, ours giving
+# memory back at once (M31_MEMORY_RETURN_MS=0), and glibc. They run on
 # CORE (default the last; `remote` also gets the core two below it, which is
 # another physical core where siblings are numbered apart). Prints the median
 # and the best ns per object, one allocation and one free together.
@@ -37,20 +38,19 @@ build() {
 build own
 build glibc -DRT_ALLOC_GLIBC=1
 
-echo "| case | own, ns | glibc, ns | own / glibc |"
+# Median and best of the sorted times in $1.
+of() { sort -n "$WORK/$1" | awk '{ t[NR] = $1 } END { printf "%.1f (best %.1f)", t[int((NR + 1) / 2)], t[1] }'; }
+
+echo "| case | own, ns | own at once, ns | glibc, ns |"
 echo "|---|---|---|---|"
 for c in pair middle large batch build shuffle remote; do
     cores=$core
     [ "$c" = remote ] && cores=$core,$((core - 2))
-    : >"$WORK/own.t"
-    : >"$WORK/glibc.t"
+    rm -f "$WORK"/*.t
     for _ in $(seq "$rounds"); do
-        for b in own glibc; do taskset -c "$cores" "$WORK/$b" "$c" >>"$WORK/$b.t"; done
+        taskset -c "$cores" "$WORK/own" "$c" >>"$WORK/own.t"
+        taskset -c "$cores" "$WORK/own" "$c" 0 >>"$WORK/once.t"
+        taskset -c "$cores" "$WORK/glibc" "$c" >>"$WORK/glibc.t"
     done
-    sort -n -o "$WORK/own.t" "$WORK/own.t"
-    sort -n -o "$WORK/glibc.t" "$WORK/glibc.t"
-    mid=$(((rounds + 1) / 2))
-    paste <(sed -n "1p;${mid}p" "$WORK/own.t") <(sed -n "1p;${mid}p" "$WORK/glibc.t") |
-        awk -v c="$c" 'NR == 1 { ob = $1; gb = $2; om = $1; gm = $2 } NR == 2 { om = $1; gm = $2 }
-            END { printf "| %s | %.1f (best %.1f) | %.1f (best %.1f) | %.2f |\n", c, om, ob, gm, gb, om / gm }'
+    echo "| $c | $(of own.t) | $(of once.t) | $(of glibc.t) |"
 done

@@ -95,6 +95,8 @@ static void remote(long n) {
 
 int main(int argc, char **argv) {
     const char *c = argc > 1 ? argv[1] : "";
+    /* The time unused memory is kept, in milliseconds. */
+    if (argc > 2) rt_memory_return_default((uint32_t)atoi(argv[2]));
     long n = 20000000;
     double t = now();
     if (strcmp(c, "pair") == 0) pair(n *= 5, 24);
