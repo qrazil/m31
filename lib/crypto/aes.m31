@@ -417,7 +417,7 @@ Array<int> expand_words(bytes key, int rounds) {
     for (int index in key_words .. total) {
         int previous = words[index - 1];
         if (index % key_words == 0) {
-            int rotated = (previous >> 8 | (previous & 0xFF) << 24) & 0xFFFF_FFFF;
+            int rotated = previous.rotr32(8);
             previous = substitute_word(rotated) ^ rcon;
             rcon = rcon << 1;
             if (rcon > 0xFF) {

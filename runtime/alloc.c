@@ -773,3 +773,45 @@ static void *rt_buf_resize(void *p, size_t old, size_t n) {
     return q;
 #endif
 }
+
+#if !RT_ALLOC_GLIBC && defined __linux__
+/* Get the pages of new memory that is all about to be used in one call: a
+ * page that is read first costs two faults. Without it (Linux before 5.14)
+ * they come one by one. */
+static void mem_fault_in(char *at, size_t n) {
+#ifndef MADV_POPULATE_WRITE
+#define MADV_POPULATE_WRITE 23
+#endif
+    uintptr_t from = ((uintptr_t)at + mem_system_page - 1) & ~(mem_system_page - 1);
+    uintptr_t end = (uintptr_t)at + n;
+    if (from < end) (void)madvise((void *)from, end - from, MADV_POPULATE_WRITE);
+}
+#endif
+
+/* Grow a large block to `n` bytes without a copy; what is behind the `old`
+ * bytes its owner had is zero. NULL, and nothing has changed, for a block
+ * that cannot. */
+static void *rt_buf_widen(void *p, size_t old, size_t n) {
+#if !RT_ALLOC_GLIBC && defined __linux__
+    if (p == NULL || rt_mem_kind(old) != RT_SPARE_LARGE || n > SIZE_MAX / 2) return NULL;
+    MemLarge *m = (MemLarge *)(void *)((char *)p - MEM_HEAD);
+    size_t had = m->mapped, size = n + MEM_HEAD;
+    if (size > had) {
+        m = mremap(m, had, size, MEM_MAYMOVE);
+        if (m == MAP_FAILED) return NULL;
+        m->mapped = size;
+        MEM_COUNT_LARGE((int64_t)size - (int64_t)had);
+        mem_fault_in((char *)m + had, size - had);
+    }
+    /* What the system adds is zero; the mapping may have been larger than
+     * its owner asked for. */
+    size_t dirty = (had < size ? had : size) - MEM_HEAD;
+    memset((char *)m + MEM_HEAD + old, 0, dirty - old);
+    return (char *)m + MEM_HEAD;
+#else
+    (void)p;
+    (void)old;
+    (void)n;
+    return NULL;
+#endif
+}

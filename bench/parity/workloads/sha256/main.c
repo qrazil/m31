@@ -8,12 +8,12 @@
  *           turns into one ror. The primary twin.
  *   mask64  int64_t words kept in 0 .. 2^32-1, masked with & 0xFFFFFFFF
  *           after every add, and a rotate built from two shifts, an or and
- *           a mask: the shape m31 emits today, without m31's probe, shift
+ *           a mask: the shape m31 emitted before rotr32, without m31's probe, shift
  *           range checks, overflow checks and bounds checks. Sizes what the
  *           missing u32 costs on its own (docs/decisions/parity-rotl32-u32.md).
  *   rot64   int64_t words masked after every add like mask64, but the
- *           rotate is a native 32-bit rotate of the low word: what an
- *           int method rotr32 would give with no new type.
+ *           rotate is a native 32-bit rotate of the low word: what
+ *           int's method rotr32 gives.
  *
  * All three print the same digests.
  *

@@ -1,9 +1,8 @@
 /* sha256: 32-bit word arithmetic emulated on a 64-bit int. FIPS 180-4
  * SHA-256, written out plainly (no lib/crypto, no accelerator). m31 has no
  * u32, so every word is an int kept in 0 .. 2^32-1: additions are masked
- * with & M, and a rotate is two shifts, an or and a mask. The C twin uses
- * uint32_t, where the mask is free -- that masking is the difference this
- * workload measures.
+ * with & MASK, and a rotate is rotr32. The C twin uses uint32_t, where the
+ * mask is free -- that masking is the difference this workload measures.
  *
  * The input is 1 MiB of LCG bytes. Line 1 is the digest of it as is (the
  * C twin can write the same bytes to a file so sha256sum can check it);
@@ -25,10 +24,6 @@ const Array<int> ROUND_CONSTANTS = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
 ];
 
-int rotr(int x, int count) {
-    return ((x >> count) | (x << (32 - count))) & MASK;
-}
-
 /* One 64-byte block of `src` at `off` into the state `h`; `w` is scratch. */
 void compress(Array<int> state, Array<int> schedule, bytes source, int off) {
     int step = 0;
@@ -40,8 +35,8 @@ void compress(Array<int> state, Array<int> schedule, bytes source, int off) {
     while (step < 64) {
         int x = schedule[step - 15];
         int y = schedule[step - 2];
-        int sigma0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3);
-        int sigma1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >> 10);
+        int sigma0 = x.rotr32(7) ^ x.rotr32(18) ^ (x >> 3);
+        int sigma1 = y.rotr32(17) ^ y.rotr32(19) ^ (y >> 10);
         schedule[step] = (schedule[step - 16] + sigma0 + schedule[step - 7] + sigma1) & MASK;
         step = step + 1;
     }
@@ -55,10 +50,10 @@ void compress(Array<int> state, Array<int> schedule, bytes source, int off) {
     int reg_h = state[7];
     step = 0;
     while (step < 64) {
-        int big1 = rotr(reg_e, 6) ^ rotr(reg_e, 11) ^ rotr(reg_e, 25);
+        int big1 = reg_e.rotr32(6) ^ reg_e.rotr32(11) ^ reg_e.rotr32(25);
         int choose = (reg_e & reg_f) ^ (~reg_e & MASK & reg_g);
         int temp1 = (reg_h + big1 + choose + ROUND_CONSTANTS[step] + schedule[step]) & MASK;
-        int big0 = rotr(reg_a, 2) ^ rotr(reg_a, 13) ^ rotr(reg_a, 22);
+        int big0 = reg_a.rotr32(2) ^ reg_a.rotr32(13) ^ reg_a.rotr32(22);
         int majority = (reg_a & reg_b) ^ (reg_a & reg_c) ^ (reg_b & reg_c);
         int temp2 = (big0 + majority) & MASK;
         reg_h = reg_g;

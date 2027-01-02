@@ -170,7 +170,7 @@ void Hasher.block(bytes data, int offset) {
     }
     for (int i in 16 .. 80) {
         int x = schedule[i - 3] ^ schedule[i - 8] ^ schedule[i - 14] ^ schedule[i - 16];
-        schedule[i] = ((x << 1) | (x >> 31)) & 0xFFFF_FFFF;
+        schedule[i] = x.rotl32(1);
     }
     int state_a = state0;  // FIPS 180-4: a
     int state_b = state1;  // FIPS 180-4: b
@@ -201,10 +201,10 @@ void Hasher.block(bytes data, int offset) {
             round_function = state_b ^ state_c ^ state_d;
             round_constant = 0xCA62_C1D6;
         }
-        int next_state_a = (((state_a << 5) | (state_a >> 27)) & 0xFFFF_FFFF) + round_function + state_e + round_constant + schedule[i] & 0xFFFF_FFFF;  // FIPS 180-4: T
+        int next_state_a = state_a.rotl32(5) + round_function + state_e + round_constant + schedule[i] & 0xFFFF_FFFF;  // FIPS 180-4: T
         state_e = state_d;
         state_d = state_c;
-        state_c = ((state_b << 30) | (state_b >> 2)) & 0xFFFF_FFFF;
+        state_c = state_b.rotl32(30);
         state_b = state_a;
         state_a = next_state_a;
     }

@@ -257,7 +257,7 @@ fn runtime(func: &str) -> Runtime {
         "rt_list_push" | "rt_map_set" | "rt_chan_send" => Runtime::Puts(1),
         "rt_list_insert" | "rt_array_put" | "rt_index_set" => Runtime::Puts(2),
         "rt_flat_push" | "rt_flat_put" | "rt_flat_set" => Runtime::Moves,
-        "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get" | "rt_chan_recv"
+        "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_chan_recv"
         | "rt_flat_at" | "rt_flat_pop" | "rt_entry_at" | "rt_key_at" | "rt_map_key_at"
         | "rt_map_val_at" => Runtime::Takes,
         "rt_seq_clone" | "rt_map_clone" | "rt_clone" | "rt_map_keys" | "rt_map_values"
@@ -275,7 +275,7 @@ fn runtime(func: &str) -> Runtime {
         "rt_freeze_enter" | "rt_freeze_leave" | "rt_check_mutable" | "rt_is_mutable"
         | "rt_check_unique" | "rt_hw_forever" | "rt_hw_send" | "rt_hw_receive" | "rt_panic"
         | "rt_print_str" | "rt_len" | "rt_len_of" | "rt_list_new" | "rt_array_blank"
-        | "rt_list_clear" | "rt_map_new" | "rt_map_has" | "rt_map_remove" | "rt_map_len"
+        | "rt_list_clear" | "rt_map_new" | "rt_map_find" | "rt_map_has" | "rt_map_remove" | "rt_map_len"
         | "rt_map_clear" | "rt_seq_slice" | "rt_seq_reverse" | "rt_seq_contains"
         | "rt_seq_index_of" | "rt_sort_int" | "rt_sort_float" | "rt_sort_str" | "rt_sort_obj"
         | "rt_chan_new" | "rt_chan_close" | "rt_concat" | "rt_arena_new" | "rt_arena_hold"
@@ -457,7 +457,7 @@ pub(super) fn calls_reserved(func: &str) -> bool {
     matches!(
         func,
         "rt_map_set"
-            | "rt_map_get"
+            | "rt_map_find"
             | "rt_map_has"
             | "rt_map_remove"
             | "rt_map_clone"

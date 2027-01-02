@@ -253,3 +253,12 @@ fn int_bit_methods_take_no_arguments_and_only_on_int() {
     let e = err("float f = 1.0; print(f.trailing_zeros());");
     assert!(e.contains("has no method `trailing_zeros`"), "{e}");
 }
+
+#[test]
+fn a_rotate_takes_an_int_and_keeps_the_type() {
+    let out =
+        ir("distinct int Word; Word w = Word(1); Word r = w.rotr32(3); print(int(r.rotl32(3)));");
+    assert!(out.contains("rotr32") && out.contains("rotl32"), "{out}");
+    let e = err("distinct int Word; Word w = Word(1); print(int(w.rotr32(w)));");
+    assert!(e.contains("expected int, found Word"), "{e}");
+}

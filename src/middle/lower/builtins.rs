@@ -423,6 +423,7 @@ impl Lowerer {
             self.check_byte_literal(&args.pos[0])?;
         }
         let mut av = vec![o.val()];
+        let before = (self.cur, self.blocks[self.cur].insts.len());
         for (a, w) in args.pos.iter().zip(want.iter()) {
             av.push(self.arg_of(a, *w)?);
         }
@@ -436,7 +437,16 @@ impl Lowerer {
             // and both keeping the allocation, as `clear` does.
             "truncate" => self.rt_void("rt_bytes_truncate", av),
             "drop_front" => self.rt_void("rt_bytes_drop_front", av),
-            "extend" => self.rt_void("rt_bytes_extend", av),
+            "extend" => match self.take_text_copy(av[1], before) {
+                // `b.extend(text.to_bytes())` reads the text itself.
+                Some(text) => {
+                    let from = self.new_val(IrTy::I64);
+                    self.push(Inst::IConst { dst: from, val: 0 });
+                    let to = self.rt_value("rt_len", vec![text], Ty::Int);
+                    self.rt_void("rt_bytes_extend_str", vec![av[0], text, from, to.val()])
+                }
+                None => self.rt_void("rt_bytes_extend", av),
+            },
             "extend_str" => self.rt_void("rt_bytes_extend_str", av),
             "substr" => self.rt_value("rt_bytes_substr", av, Ty::Bytes),
             "trim" => self.rt_value("rt_bytes_trim", av, Ty::Bytes),
@@ -513,6 +523,25 @@ impl Lowerer {
             }
             _ => unreachable!("every name was checked above"),
         })
+    }
+
+    /// The `str` that `copy` was made from, if making it is the last thing that
+    /// was lowered since `before` (a block and a place in it): the copy is
+    /// taken out again. One made earlier is a variable's.
+    fn take_text_copy(&mut self, copy: Value, before: (usize, usize)) -> Option<Value> {
+        let insts = &mut self.blocks[self.cur].insts;
+        if before.0 == self.cur && before.1 == insts.len() {
+            return None;
+        }
+        let text = match insts.last()? {
+            Inst::Call { dst, func, args } if *dst == Some(copy) && func == "rt_str_to_bytes" => {
+                args[0]
+            }
+            _ => return None,
+        };
+        insts.pop();
+        self.stmt_temps.retain(|t| *t != copy);
+        Some(text)
     }
 
     /// The runtime's function that sorts elements of this type, if they have
@@ -1436,11 +1465,15 @@ impl Lowerer {
                         "`get` has no Option type to return; this is a compiler bug",
                     ));
                 };
+                let at = self.rt_value("rt_map_find", vec![o.val(), key.val()], Ty::Int);
+                let zero = self.new_val(IrTy::I64);
+                self.push(Inst::IConst { dst: zero, val: 0 });
                 let has = self.new_val(IrTy::I1);
-                self.push(Inst::Call {
-                    dst: Some(has),
-                    func: "rt_map_has".to_string(),
-                    args: vec![o.val(), key.val()],
+                self.push(Inst::ICmp {
+                    dst: has,
+                    cmp: Cmp::Ge,
+                    lhs: at.val(),
+                    rhs: zero,
                 });
 
                 let some_bb = self.new_block();
@@ -1458,8 +1491,8 @@ impl Lowerer {
                 let raw = self.new_val(self.irty(v));
                 self.push(Inst::Call {
                     dst: Some(raw),
-                    func: "rt_map_get".to_string(),
-                    args: vec![o.val(), key.val()],
+                    func: "rt_map_val_at".to_string(),
+                    args: vec![o.val(), at.val()],
                 });
                 // The map keeps its reference; the Option takes one of its
                 // own, exactly as any container would.
@@ -1618,18 +1651,23 @@ impl Lowerer {
             "wrapping_sub" => Some(ArithOp::WrapSub),
             "wrapping_mul" => Some(ArithOp::WrapMul),
             "unsigned_mul_high" => Some(ArithOp::UMulHigh),
+            "rotr32" => Some(ArithOp::Rotr32),
+            "rotl32" => Some(ArithOp::Rotl32),
             _ => None,
         };
         if let (Ty::Int, Some(wop)) = (prim, wrap) {
             // A distinct int keeps its type, as it does under `+`: the
             // wrapping forms are the same arithmetic with a different answer
-            // at the edges, not a conversion.
+            // at the edges, not a conversion. What a rotate takes is a count,
+            // so a plain int.
             if args.pos.len() != 1 || !args.named.is_empty() {
                 return Err(Diag::new(span, format!("`{m}` takes one argument")));
             }
+            let rotates = matches!(wop, ArithOp::Rotr32 | ArithOp::Rotl32);
+            let want = if rotates { Ty::Int } else { o.ty };
             let b = self.lower_expr(&args.pos[0])?;
-            if b.ty != o.ty {
-                return Err(Diag::new(args.pos[0].span(), self.mismatch(o.ty, b.ty)));
+            if b.ty != want {
+                return Err(Diag::new(args.pos[0].span(), self.mismatch(want, b.ty)));
             }
             let d = self.new_val(IrTy::I64);
             self.push(Inst::Arith {

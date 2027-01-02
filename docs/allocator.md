@@ -38,6 +38,10 @@ allocates comes from glibc (the C library): `malloc` itself is not replaced.
   always unmapped at once. A block that grows moves into a kept one if one
   fits, which costs a copy and no page faults. If none does, it grows with
   `mremap` on Linux, which moves its pages and copies nothing.
+- **The table of a large Map grows where it is** (`rt_buf_widen`): the mapping
+  gets twice as large, and `map_rehash` moves the entries inside it. The new
+  half comes in one `madvise` call, because every page of it is about to be
+  used and a page that is read first costs two faults.
 - **The chunks of arenas** are blocks like any other. An arena that ends leaves
   its chunks in the heap: those up to 32 KB in pages, larger ones among the
   large blocks, which have room for an arena of 16 MB. The next arena
@@ -125,18 +129,17 @@ large block. "Small only" has the small classes alone, leaves larger blocks to
 glibc and gives nothing back.
 
 ns per object, one allocation and one free together, through `rt_alloc` and
-`rc_free` (`./dev alloc-bench`, median of 7), measured when a heap still kept
-4 MB of large blocks:
+`rc_free` (`./dev alloc-bench`, median of 7, 2027-01-02):
 
-| case | now | at once | small only | glibc |
-|---|---|---|---|---|
-| 24 bytes, freed at once | 5.5 | 5.8 | 5.2 | 18.0 |
-| 1000 bytes, freed at once | 9.2 | 8.7 | 17.3 | 16.4 |
-| 64 KB, every page written, freed at once | 52.0 | 36599 | 59.8 | 61.0 |
-| 1000 of 24 bytes, then freed | 6.3 | 6.2 | 5.4 | 23.4 |
-| 1 000 000 of 24 bytes, then freed | 8.4 | 21.3 | 8.0 | 25.6 |
-| 100 000 live of 16 to 256 bytes, one at random replaced | 72.7 | 74.6 | 71.9 | 76.9 |
-| made on one thread, freed on another | 16.3 | 29.1 | 15.1 | 89.8 |
+| case | now | at once | glibc |
+|---|---|---|---|
+| 24 bytes, freed at once | 5.7 | 6.0 | 19.1 |
+| 1000 bytes, freed at once | 10.2 | 9.9 | 19.1 |
+| 64 KB, every page written, freed at once | 54.3 | 37809 | 71.2 |
+| 1000 of 24 bytes, then freed | 6.7 | 6.8 | 25.3 |
+| 1 000 000 of 24 bytes, then freed | 9.8 | 21.6 | 28.4 |
+| 100 000 live of 16 to 256 bytes, one at random replaced | 74.2 | 74.3 | 80.4 |
+| made on one thread, freed on another | 16.6 | 15.6 | 94.5 |
 
 mimalloc was not installed and is not compared.
 
@@ -148,17 +151,28 @@ Whole programs from `bench/parity/workloads`, median user and system time of
 | records | 0.841 | 0.444 | 0.431 | 0.435 | 0.434 | 0.421 | 1.313 | 0.33 |
 | trees | 0.336 | 0.214 | 0.216 | 0.217 | 0.222 | 0.222 | 0.368 | 0.59 |
 | trees_arena | 0.309 | 0.184 | 0.188 | 0.189 | 0.187 | 0.207 | 0.360 | 0.52 |
-| hashmap | 1.203 | 1.165 | 1.169 | 1.161 | 1.165 | 0.947 | 0.841 | 1.39 |
+| hashmap, before its table grew in place | 1.203 | 1.165 | 1.169 | 1.161 | 1.165 | 0.947 | 0.841 | 1.39 |
 
 What separates the columns is page faults: memory that went back is faulted
 in, and cleared, when it is used again. 20 MB cost about 10 ms: 20 MB in
 blocks of 4000 bytes, taken, written and freed, took 11.0 ms when they had
 gone back and 1.1 ms when they were kept. A program that takes and frees all
 the time never waits half a second, so any time but 0 gives the same.
-`hashmap` is slower than with glibc's large blocks at any time, because its
-tables are larger than what a heap keeps: it has 177 000 page faults where
-"small only" has 50 000. Keeping 64 MB took it to 1.00 s where 16 MB took
-1.10, with 78 MB of memory at the peak instead of 54.
+
+Ways to grow the table of `hashmap`, measured together (2027-01-02, one core,
+median of 11, all with one search for `get`):
+
+| | time | page faults | peak memory |
+|---|---|---|---|
+| a new table, 16 MB of large blocks kept | 1.050 s | 176 000 | 54 MB |
+| a new table, 64 MB kept | 0.946 s | 112 000 | 78 MB |
+| in place, a fault for each page | 0.886 s | 100 000 | 30 MB |
+| in place, `madvise` for the new half (now) | 0.782 s | 50 000 | 30 MB |
+| the same, with huge pages from 4 MB on | 0.721 s | 42 000 | 30 MB |
+| C twin | 0.790 s | 194 000 | 49 MB |
+
+Huge pages are not used: the rest is at parity without them, and they round
+memory up to 2 MB.
 
 The time matters to a program that pauses. This one draws 20 MB in blocks of
 4000 bytes, frees them and sleeps, as a reader that draws one page after
@@ -202,13 +216,18 @@ glibc gives memory back in the C twins too. Told to keep it
 took 0.97 s.
 
 Resident memory of a program that builds two million records, drops them, and
-then sleeps (idle) or goes on building small lists (busy), with 1 s,
-also measured with 4 MB:
+then sleeps (idle) or goes on building lists of 5000 or of 100 records (busy),
+with 1 s:
 
-| | peak | 0.1 s after | 1 s | 1.5 s | 2 s |
-|---|---|---|---|---|---|
-| idle | 83 MB | 68 MB | 67 MB | 7 MB | 7 MB |
-| busy | 83 MB | 68 MB | 62 MB | 7 MB | 7 MB |
+| | peak | 0.1 s after | 0.5 s | 1 s | 1.25 s | 1.5 s | 2 s |
+|---|---|---|---|---|---|---|---|
+| idle | 84 MB | 68 MB | 67 MB | 65 MB | 17 to 20 MB | 7 MB | 7 MB |
+| busy, 5000 | 84 MB | 68 MB | 67 MB | 7 MB | 7 MB | 7 MB | 7 MB |
+| busy, 100 | 84 MB | 68 MB | 68 MB | 68 MB | 68 MB | 68 MB | 68 MB |
+
+The last row is the limit named above: lists of 100 records fit in the page
+each class keeps, so no page becomes spare, and the heap never looks at the
+clock until the carrier has nothing to run.
 
 ### The `records` workload was changed
 

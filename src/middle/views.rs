@@ -267,7 +267,6 @@ impl<'a> Blame<'a> {
                                         let read = matches!(
                                             func,
                                             "rt_index_get"
-                                                | "rt_map_get"
                                                 | "rt_map_key_at"
                                                 | "rt_map_val_at"
                                                 | "rt_flat_at"

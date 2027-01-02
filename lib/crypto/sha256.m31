@@ -176,9 +176,9 @@ void Hasher.block(bytes data, int offset) {
      * for the high bits, a shift for the low ones. */
     for (int i in 16 .. 64) {
         int x15 = schedule[i - 15] & 0xFFFF_FFFF;
-        int sigma_low_0 = (((x15 >> 7) | (x15 << 25)) & 0xFFFF_FFFF) ^ (((x15 >> 18) | (x15 << 14)) & 0xFFFF_FFFF) ^ (x15 >> 3);  // FIPS 180-4: sigma0
+        int sigma_low_0 = x15.rotr32(7) ^ x15.rotr32(18) ^ (x15 >> 3);  // FIPS 180-4: sigma0
         int word_two_back = schedule[i - 2] & 0xFFFF_FFFF;
-        int sigma_low_1 = (((word_two_back >> 17) | (word_two_back << 15)) & 0xFFFF_FFFF) ^ (((word_two_back >> 19) | (word_two_back << 13)) & 0xFFFF_FFFF) ^ (word_two_back >> 10);  // FIPS 180-4: sigma1
+        int sigma_low_1 = word_two_back.rotr32(17) ^ word_two_back.rotr32(19) ^ (word_two_back >> 10);  // FIPS 180-4: sigma1
         schedule[i] = schedule[i - 16] + sigma_low_0 + schedule[i - 7] + sigma_low_1 & 0xFFFF_FFFF;
     }
     int state_a = state0;  // FIPS 180-4: a
@@ -198,10 +198,10 @@ void Hasher.block(bytes data, int offset) {
          * the overflow checks on the additions (docs/CRYPTO-PERF.md). */
         state_a = state_a & 0xFFFF_FFFF;
         state_e = state_e & 0xFFFF_FFFF;
-        int bs1 = (((state_e >> 6) | (state_e << 26)) & 0xFFFF_FFFF) ^ (((state_e >> 11) | (state_e << 21)) & 0xFFFF_FFFF) ^ (((state_e >> 25) | (state_e << 7)) & 0xFFFF_FFFF);
+        int bs1 = state_e.rotr32(6) ^ state_e.rotr32(11) ^ state_e.rotr32(25);
         int choice = state_g ^ (state_e & (state_f ^ state_g));  // FIPS 180-4: Ch
         int temp1 = (state_h & 0xFFFF_FFFF) + bs1 + choice + ROUND_CONSTANTS[i] + (schedule[i] & 0xFFFF_FFFF) & 0xFFFF_FFFF;
-        int bs0 = (((state_a >> 2) | (state_a << 30)) & 0xFFFF_FFFF) ^ (((state_a >> 13) | (state_a << 19)) & 0xFFFF_FFFF) ^ (((state_a >> 22) | (state_a << 10)) & 0xFFFF_FFFF);
+        int bs0 = state_a.rotr32(2) ^ state_a.rotr32(13) ^ state_a.rotr32(22);
         int maj = (state_a & state_b) | (state_c & (state_a | state_b));
         int temp2 = bs0 + maj & 0xFFFF_FFFF;
         state_h = state_g;

@@ -2037,8 +2037,7 @@ Obj    *rt_map_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
 Obj    *rt_map_clone(Obj *o);         /* shallow, like rt_seq_clone */
 void    rt_map_set(Obj *o, int64_t k, int64_t v);
 void    rt_map_set2(Obj *o, int64_t k, RtIface v);
-int64_t rt_map_get(Obj *o, int64_t k);
-RtIface rt_map_get2(Obj *o, int64_t k);
+int64_t rt_map_find(Obj *o, int64_t k);
 bool    rt_map_has(Obj *o, int64_t k);
 void    rt_map_remove(Obj *o, int64_t k);
 RT_ACCESSOR int64_t rt_map_len(Obj *o) {
@@ -2085,7 +2084,7 @@ RT_ACCESSOR int64_t rt_map_next(Obj *o, int64_t i, int64_t end) {
     return i;
 }
 
-/* `i` is what rt_map_next gave. */
+/* `i` is what rt_map_next gave, or rt_map_find if that is not -1. */
 RT_ACCESSOR const MapSlot *rt_map_slot(Obj *o, int64_t i) {
     const Map *m = (const Map *)o;
     RT_PROVEN(i >= 0 && i < m->cap && m->slots[i].state == SLOT_FULL, "map entry");
@@ -2198,8 +2197,7 @@ Obj    *rt_bytes_to_text(Obj *o, int64_t to);
 Obj    *rt_insmap_clone(Obj *o);
 void    rt_insmap_set(Obj *o, int64_t k, int64_t v);
 void    rt_insmap_set2(Obj *o, int64_t k, RtIface v);
-int64_t rt_insmap_get(Obj *o, int64_t k);
-RtIface rt_insmap_get2(Obj *o, int64_t k);
+int64_t rt_insmap_find(Obj *o, int64_t k);
 bool    rt_insmap_has(Obj *o, int64_t k);
 void    rt_insmap_remove(Obj *o, int64_t k);
 void    rt_insmap_clear(Obj *o);
@@ -2625,6 +2623,21 @@ static inline int64_t rt_wrapping_mul(int64_t a, int64_t b) {
 static inline int64_t rt_unsigned_mul_high(int64_t a, int64_t b) {
     __extension__ typedef unsigned __int128 rt_u128;
     return rt_u2i((uint64_t)(((rt_u128)(uint64_t)a * (uint64_t)b) >> 64));
+}
+
+/* `a.rotr32(n)` and `a.rotl32(n)`: the low 32 bits of `a`, rotated. Like the
+ * shifts they branch on the count and never on `a`. gcc and clang make one
+ * instruction of each. */
+static inline int64_t rt_rotr32(int64_t a, int64_t n) {
+    if (n < 0 || n > 31) rt_trap("rotate count out of range in rotr32");
+    uint32_t v = (uint32_t)(uint64_t)a;
+    return (int64_t)(uint32_t)(v >> n | v << (-(uint32_t)n & 31));
+}
+
+static inline int64_t rt_rotl32(int64_t a, int64_t n) {
+    if (n < 0 || n > 31) rt_trap("rotate count out of range in rotl32");
+    uint32_t v = (uint32_t)(uint64_t)a;
+    return (int64_t)(uint32_t)(v << n | v >> (-(uint32_t)n & 31));
 }
 
 /* ---- heap watch ---------------------------------------------------------

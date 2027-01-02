@@ -1331,6 +1331,7 @@ pub fn arith(op: ArithOp, l: Range, r: Range) -> Range {
         ArithOp::UMulHigh if l.lo >= 0 && r.lo >= 0 => {
             Range::new(0, ((l.hi as i128 * r.hi as i128) >> 64) as i64)
         }
+        ArithOp::Rotr32 | ArithOp::Rotl32 => Range::new(0, u32::MAX as i64),
         // Made from facts, not read by them.
         ArithOp::UMulHigh | ArithOp::Plain(_) => Range::ALL,
         ArithOp::Div => {
@@ -1414,7 +1415,7 @@ fn bits(l: Range, r: Range) -> Range {
 mod tests {
     use super::*;
 
-    const OPS: [ArithOp; 14] = [
+    const OPS: [ArithOp; 16] = [
         ArithOp::Add,
         ArithOp::Sub,
         ArithOp::Mul,
@@ -1429,6 +1430,8 @@ mod tests {
         ArithOp::WrapSub,
         ArithOp::WrapMul,
         ArithOp::UMulHigh,
+        ArithOp::Rotr32,
+        ArithOp::Rotl32,
     ];
 
     /// The result, or `None` for a trap, as runtime/rt.h defines it.
@@ -1449,6 +1452,9 @@ mod tests {
             ArithOp::WrapSub => Some(a.wrapping_sub(b)),
             ArithOp::WrapMul => Some(a.wrapping_mul(b)),
             ArithOp::UMulHigh => Some(((a as u64 as u128 * b as u64 as u128) >> 64) as i64),
+            ArithOp::Rotr32 | ArithOp::Rotl32 if !(0..32).contains(&b) => None,
+            ArithOp::Rotr32 => Some((a as u32).rotate_right(b as u32) as i64),
+            ArithOp::Rotl32 => Some((a as u32).rotate_left(b as u32) as i64),
             ArithOp::Plain(_) => unreachable!("not in the list"),
         }
     }

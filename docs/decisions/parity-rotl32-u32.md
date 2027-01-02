@@ -1,6 +1,9 @@
 # Parity decision: 32-bit words (`rotr32`/`rotl32`, or a `u32` type)
 
-Status: **proposed, not implemented.** Language-level, so this run (C
+**Done in phase 2 (milestone C4):** `rotr32` and `rotl32`, as designed below.
+The 64-bit `rotr`/`rotl` are not built: nothing in the plan needs them.
+
+Status when this was written: **proposed, not implemented.** Language-level, so this run (C
 parity, branch `perf/c-parity`) writes it down and does not build it.
 Owner: **a future run**, on the language owner's approval. Neither the JSON
 plan (`/home/nox/homelab/apps/neo_reader/.north-star/json/plan_simd.json`,

@@ -1,0 +1,13 @@
+// The bits above the low 32 are ignored, and the result has none of them.
+distinct int Word;
+const int TURNED = 0x1234_5678;
+print(0x1234_5678.rotr32(8).to_str() == 0x7812_3456.to_str());
+print(0x1234_5678.rotl32(8) == 0x3456_7812);
+print((-1).rotr32(5));
+print((1 << 32).rotl32(3));
+print(1.rotr32(0));
+print(1.rotr32(1));
+print(1.rotl32(31));
+print(TURNED.rotr32(32 - 4) == TURNED.rotl32(4));
+Word word = Word(1);
+print(int(word.rotr32(4)));

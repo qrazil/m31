@@ -117,7 +117,13 @@ static void entry_free(Entry *e) {
 static void entry_resize(Entry *e, uint64_t r) {
     uint32_t old = e->n;
     uint32_t n = pick_size(r);
-    e->p = rt_buf_resize(e->p, old, n);
+    uint8_t *wide = n > old && (r >> 40 & 1) != 0 ? rt_buf_widen(e->p, old, n) : NULL;
+    if (wide != NULL) {
+        for (uint32_t i = old; i < n; i++) CHECK(wide[i] == 0, "byte %u behind %u is not zero", i, old);
+        e->p = wide;
+    } else {
+        e->p = rt_buf_resize(e->p, old, n);
+    }
     CHECK(e->p != NULL, "out of memory");
     check(e, old < n ? old : n);
     e->n = n;

@@ -12,9 +12,12 @@
 #   results/2026-12-31-phase2-base-6.txt
 #   results/2026-12-31-phase2-base-7.txt
 #   results/2026-12-31-phase2-base-8.txt
-# records, trees, trees_arena, hashmap, stdlib_text and stdlib_format again,
+# records, trees, trees_arena, stdlib_text and stdlib_format again,
 # with the allocator of milestone H4 (docs/allocator.md), from
 #   results/2027-01-01-h4-1.txt to results/2027-01-01-h4-6.txt
+# hashmap and sha256 again, with milestone C4, from
+#   results/2027-01-02-c4-1.txt to results/2027-01-02-c4-6.txt
+# (dirty only in bench/alloc).
 # The check runs -n 5 (time budget); the ratios hold for any round count.
 #
 # To re-baseline after a deliberate change: run ./dev parity-run -n 5 -l <label> --all
@@ -27,7 +30,7 @@ bytescan           1.61  # median x 1.10; median 1.457 of 6 runs (worst 1.465, b
 dyncall            1.89  # median x 1.10; median 1.716 of 6 runs (worst 1.777, best 1.665, max spread 14.0%), GAP
 fannkuch           1.48  # median x 1.10; median 1.345 of 6 runs (worst 1.415, best 1.343, max spread 6.4%), GAP
 fib                1.20  # by hand: ratio 1.045 in one run of 5 rounds (2027-01-01, milestone C5); re-baseline with the rest, PARITY
-hashmap            1.53  # median x 1.10; median 1.390 of 6 runs (worst 1.395, best 1.375, max spread 1.7%), GAP
+hashmap            1.03  # median x 1.10; median 0.935 of 6 runs (worst 0.937, best 0.928, max spread 2.6%), PARITY
 nbody              1.77  # median x 1.10; median 1.609 of 6 runs (worst 1.620, best 1.603, max spread 1.6%), GAP
 points             1.53  # by hand: ratio 1.39 in one run of 5 rounds (2027-01-01); milestone F1 asked for 1.20, missed: items of 24 bytes against 16, GAP
 records            0.37  # median x 1.10; median 0.329 of 6 runs (worst 0.337, best 0.324, max spread 4.7%), PARITY
@@ -35,7 +38,7 @@ resopt_opt_int     0.80  # median x 1.10; median 0.724 of 6 runs (worst 0.755, b
 resopt_opt_str     1.16  # median x 1.10; median 1.053 of 6 runs (worst 1.130, best 0.987, max spread 11.5%), PARITY
 resopt_res16       0.96  # median x 1.10; median 0.867 of 6 runs (worst 0.914, best 0.794, max spread 12.7%), PARITY
 resopt_res32       0.76  # floor: worst x 1.02; median 0.680 of 6 runs (worst 0.742, best 0.616, max spread 15.9%), PARITY
-sha256             2.34  # median x 1.10; median 2.124 of 6 runs (worst 2.133, best 2.114, max spread 2.1%), GAP
+sha256             1.33  # median x 1.10; median 1.202 of 6 runs (worst 1.213, best 1.196, max spread 1.5%), GAP
 spectral           3.25  # floor: worst x 1.02; median 2.930 of 6 runs (worst 3.186, best 2.835, max spread 10.5%), GAP
 stdlib_format      0.76  # median x 1.10; median 0.683 of 6 runs (worst 0.717, best 0.669, max spread 5.8%), PARITY
 stdlib_math        1.93  # by hand: ratio 1.754 in one run of 5 rounds (2027-01-01, milestone C5); re-baseline with the rest, GAP

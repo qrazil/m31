@@ -30,7 +30,7 @@ fn a_loop_that_changes_no_map_is_not_marked_and_counts_nothing() {
         "rt_map_hold",
         "rt_map_drop",
         "rt_map_keys",
-        "rt_map_get",
+        "rt_map_find",
     ] {
         assert!(!out.contains(absent), "{absent}\n{out}");
     }

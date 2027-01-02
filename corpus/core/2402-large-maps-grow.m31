@@ -1,0 +1,83 @@
+/* Maps that grow far past the size where a table grows in place, against
+ * what the numbers say: `int`, `str`, `float`, object and interface keys or
+ * values, with entries removed on the way, and inside an arena. */
+type Point {
+    int x;
+}
+
+int Point.hash() {
+    return x;
+}
+
+bool Point.eq(Point other) {
+    return x == other.x;
+}
+
+interface Named {
+    int name();
+}
+
+int Point.name() {
+    return x;
+}
+
+const int MANY = 60000;
+
+int key_of(int step) {
+    return step.wrapping_mul(6364136223846793005);
+}
+
+// Every third key is removed again soon after it was added.
+bool is_kept(int step) {
+    return step % 3 != 0 || step > MANY - 10;
+}
+
+Map<int, int> numbers = {};
+Map<str, str> texts = {};
+Map<Point, float> points = {};
+Map<int, Named> named = {};
+for (int step in 0 .. MANY) {
+    numbers.set(key_of(step), step);
+    texts.set("key " + step.to_str(), step.to_str());
+    points.set(Point(step), float(step));
+    named.set(step, Point(step));
+    int old = step - 9;
+    if (old >= 0 && !is_kept(old)) {
+        numbers.remove(key_of(old));
+        texts.remove("key " + old.to_str());
+        points.remove(Point(old));
+        named.remove(old);
+    }
+}
+
+int wrong = 0;
+int there = 0;
+for (int step in 0 .. MANY) {
+    bool kept = false;
+    match (numbers.get(key_of(step))) {
+        case Some(int value): {
+            kept = true;
+            there = there + 1;
+            if (value != step) { wrong = wrong + 1; }
+        }
+        case None: {}
+    }
+    if (kept != is_kept(step)) { wrong = wrong + 1; }
+    match (texts.get("key " + step.to_str())) {
+        case Some(str text): { if (!kept || text != step.to_str()) { wrong = wrong + 1; } }
+        case None: { if (kept) { wrong = wrong + 1; } }
+    }
+    match (points.get(Point(step))) {
+        case Some(float value): { if (!kept || value != float(step)) { wrong = wrong + 1; } }
+        case None: { if (kept) { wrong = wrong + 1; } }
+    }
+    match (named.get(step)) {
+        case Some(Named value): { if (!kept || value.name() != step) { wrong = wrong + 1; } }
+        case None: { if (kept) { wrong = wrong + 1; } }
+    }
+}
+print(wrong);
+print(there == numbers.size() && there == texts.size() && there == points.size() && there == named.size());
+int sum = 0;
+for (_, int value in numbers) { sum = sum + value; }
+print(sum);

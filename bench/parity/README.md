@@ -187,9 +187,9 @@ finaliser, linear probing, rehash when (used+1)·10 ≥ cap·7, and doubling
 from 8.
 *Fairness: same table and same probe sequence. What C leaves out is m31's
 own overhead, which is what is measured: every map operation is a call into
-the runtime TU; `set` checks mutability and takes the reentrancy guard; and
-`match (m.get(k))` compiles to `rt_map_has` followed by `rt_map_get`, which
-is two probes for a hit, where C's `get` probes once.*
+the runtime TU, and `set` checks mutability and takes the reentrancy guard.
+What m31 has and C leaves out: a large table grows where it is
+(docs/allocator.md), where the twin takes a new one with `calloc`.*
 
 **dyncall** measures interface and closure dispatch. Part 1 sums `area()`
 over 1024 shapes of three types held as `List<Shape>`, 100000 times, for
