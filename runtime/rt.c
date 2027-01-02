@@ -3106,6 +3106,31 @@ static MapSlot *map_table(Map *m, size_t size) {
     return t;
 }
 
+/* `m` has a table of `oldcap` slots in the first half of `m->slots`, and the
+ * second half is empty: put every entry where map_probe looks for it.
+ *
+ * It starts behind an empty slot, so no run of entries is cut in two, and
+ * goes around the old table once. An entry that was at `i` finds a place in
+ * front of `i`, at it, or as far along in the second half: only entries from
+ * in front of it can be there, and none has moved back. So no entry is put
+ * where one is that has not been moved yet. */
+static void map_spread(Map *m, int64_t oldcap) {
+    MapSlot *s = m->slots;
+    uint64_t mask = (uint64_t)m->cap - 1;
+    int64_t start = 0;
+    while (s[start].state != SLOT_EMPTY) start++;
+    for (int64_t n = 1; n < oldcap; n++) {
+        int64_t i = (start + n) & (oldcap - 1);
+        if (s[i].state == SLOT_EMPTY) continue;
+        MapSlot e = s[i];
+        s[i] = (MapSlot){ 0 };
+        if (e.state != SLOT_FULL) continue;
+        uint64_t to = hash_key(m, e.k) & mask;
+        while (s[to].state != SLOT_EMPTY) to = (to + 1) & mask;
+        s[to] = e;
+    }
+}
+
 /* Rebuild the table at `cap`, dropping tombstones.
  *
  * `cap` is not always larger. A removed slot has to stay DEAD rather than
@@ -3119,6 +3144,20 @@ static MapSlot *map_table(Map *m, size_t size) {
 static void map_rehash(Map *m, int64_t cap) {
     MapSlot *old = m->slots;
     int64_t oldcap = m->cap;
+
+    /* A large table grows where it is, and only its new half takes memory
+     * from the system. Not with a `hash` of the program: it may look at the
+     * map, which is not in order until the last entry has moved. */
+    if (cap == 2 * oldcap && m->key != MK_OBJ && (m->hdr.flags & RC_F_ARENA) == 0) {
+        MapSlot *wide = rt_buf_widen(old, map_bytes(false, oldcap), map_bytes(false, cap));
+        if (wide != NULL) {
+            m->slots = wide;
+            m->cap = cap;
+            m->used = m->len;
+            map_spread(m, oldcap);
+            return;
+        }
+    }
 
     m->slots = map_table(m, map_bytes(false, cap));
     m->cap = cap;

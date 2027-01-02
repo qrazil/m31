@@ -5,10 +5,9 @@
  * from 8. Same table, same probe sequence, same growth.
  *
  * What it leaves out is m31's overhead, which is what is measured: every
- * call goes through the runtime TU (not inlinable), set checks the map is
- * mutable and takes the reentrancy guard, and `match (m.get(k))` is
- * compiled to rt_map_has then rt_map_get -- two probes for a hit, where
- * this twin's get() probes once. */
+ * call goes through the runtime TU (not inlinable), and set checks the map is
+ * mutable and takes the reentrancy guard. m31 also grows a large table where
+ * it is, where this twin takes a new one with calloc. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

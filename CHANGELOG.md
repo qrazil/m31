@@ -12,9 +12,19 @@ change landed on master.
   in milliseconds: when a program is built it becomes the program's default,
   when the program starts it wins, and 0 gives memory back at once.
 - All sizes come from the runtime's own allocator, large blocks and the chunks
-  of arenas too. A heap keeps up to 16 MB of large blocks for reuse. Programs
-  with tables larger than that, such as `hashmap` in bench/parity, are slower
-  than with glibc's large blocks.
+  of arenas too. A heap keeps up to 16 MB of large blocks for reuse.
+- **A large Map grows where it is.** Its table no longer exists twice while it
+  grows, so a growing map needs about a third less memory at its peak, and
+  only the new half is taken from the system. Not for a map whose keys have a
+  `hash` of the program.
+
+### Added and changed (small operations)
+
+- **`a.rotr32(n)` and `a.rotl32(n)`** on `int` rotate the low 32 bits
+  (reference.md §6.5a). A count outside 0 to 31 traps. The portable SHA-1,
+  SHA-256, ChaCha20 and AES key schedule in `lib/crypto` use them.
+- `m.get(k)` of a Map and an OrderedMap looks for the key once, was twice.
+- `b.extend(text.to_bytes())` copies the text once and makes no `bytes`.
 
 ### Added (loops over maps)
 
