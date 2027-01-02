@@ -237,9 +237,7 @@ fn a_prim_c_callee_stays_extern_and_m31_functions_are_internal() {
 }
 
 #[test]
-fn only_c_main_and_self_recursive_functions_have_external_linkage() {
-    // A self-recursive function stays extern: as a static one, fib
-    // measured 7% slower (src/back/emit_c/mod.rs, `linkage`).
+fn only_c_main_has_external_linkage() {
     let c = crate::compile_str(
         "int twice(int x) { return x + x; }\n\
          int down(int n) { if (n < 1) { return 0; } return down(n - 1); }\n\
@@ -258,16 +256,9 @@ fn only_c_main_and_self_recursive_functions_have_external_linkage() {
         "the prototype carries `unused`: {c}"
     );
     for l in decls {
-        if l.contains("fn_down(") {
-            assert!(
-                l.starts_with("int64_t fn_down("),
-                "recursive, so extern: {l}"
-            );
-        } else {
-            assert!(
-                l.starts_with("static "),
-                "an m31 function with external linkage: {l}"
-            );
-        }
+        assert!(
+            l.starts_with("static "),
+            "an m31 function with external linkage: {l}"
+        );
     }
 }

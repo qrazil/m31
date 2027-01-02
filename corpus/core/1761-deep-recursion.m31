@@ -1,0 +1,36 @@
+// A green thread's stack is 64 MiB of address space (runtime/greenthread.h),
+// so recursion over a chain of 100,000 nodes runs on the main thread and in a
+// spawned one. Without optimisation that is some 30 MiB; with 1 MiB for each
+// thread it ended in "stack overflow".
+type Node {
+    int value;
+    Option<Node> next;
+}
+
+int total(Node n) {
+    match (n.next) {
+        case Some(Node rest): {
+            return total(rest) + n.value;
+        }
+        case None: {
+            return n.value;
+        }
+    }
+}
+
+int measure(int length) {
+    Node chain = Node(1, Option<Node>.None);
+    for (int i in 1 .. length) {
+        chain = Node(1, Option<Node>.Some(chain));
+    }
+    return total(chain);
+}
+
+void work(Chan<int> out, int length) {
+    send(out, measure(length));
+}
+
+print(measure(100000));
+Chan<int> out = Chan<int>(1);
+spawn work(out, 100000);
+print(recv(out));

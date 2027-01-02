@@ -18,6 +18,24 @@ change landed on master.
 - What `read`, `read_until`, `read_all` and `peek` in `lib/` return is still a
   value of its own.
 
+### Changed (stacks)
+
+- **Every thread has 64 MiB of stack**, was 1 MiB (reference.md §7.7): address
+  space, which takes memory only where it is used. The memory of a stack goes
+  back to the system after its thread has ended. Where the system refuses that
+  much address space a stack has 1 MiB, as before.
+- **Fewer and cheaper stack checks** (docs/concurrency-decision.md, "Who
+  checks, and how"): none in a function whose calls are all known and small;
+  one for a whole recursion whose depth a parameter bounds, which then also
+  runs without the overflow checks that cannot fire; a compare instead of a
+  call everywhere else on x86-64 and aarch64 Linux.
+- A function that calls into the system or a C library asks for 64 KiB of free
+  stack first, so a `LANG_STACK_SIZE` below about 128 KiB no longer runs such
+  a program.
+- A core dump holds the last MiB of the stack a program trapped on, and no
+  other green thread's stack. With systemd-coredump a trap no longer takes
+  seconds.
+
 ## 0.16.0 (2026-12-23)
 
 JSON written wholly in m31 on a new SIMD type, enums with one reference

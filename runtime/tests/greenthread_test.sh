@@ -8,14 +8,11 @@
 # sub-tests (which are MEANT to abort -- SIGABRT, exit 134) as separate
 # processes, plus one dedicated ASan+UBSan build of everything.
 #
-# A fourth check does not touch this binary at all: it compiles a trivial
-# .m31 program with the actual m31c binary and greps the emitted C for a
-# call to rt_stack_check() -- the compiler side of the Part 3 contract,
-# which runtime/tests/greenthread_test.c cannot reach (see that file's header
-# comment for why). MUST be a real call, never the probe's comparison text
-# inlined directly at the call site -- see rt_stack_limit's own comment in
-# rt.h for the real, reproduced bug that shape causes under cross-carrier
-# park/resume.
+# A fourth check does not touch this binary at all: it compiles a small .m31
+# program with the actual m31c and looks for the stack check in the emitted C
+# -- the compiler's side, which greenthread_test.c cannot reach. It must be
+# the call in rt.h and never a comparison written out in C: see "the stack
+# check" there for the bug that causes when a thread moves to another carrier.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . ./config.sh
@@ -61,7 +58,7 @@ for cc in gcc clang; do
         ofout=$("$bin" overflow 2>&1); rc=$?
         depth=$(echo "$ofout" | grep -o 'depth [0-9]*' | tail -1 | awk '{print $2}')
         if [ "$rc" -eq 134 ] && echo "$ofout" | grep -q "^trap: stack overflow$" \
-                && [ -n "$depth" ] && [ "$depth" -ge 5 ] && [ "$depth" -le 100000 ]; then
+                && [ -n "$depth" ] && [ "$depth" -ge 5 ] && [ "$depth" -le 200000 ]; then
             note "overflow trap [$label]" "ok (trapped at depth $depth, exit 134)"
         else
             note "overflow trap [$label]" FAILED
@@ -120,18 +117,13 @@ else
 fi
 
 # ---- 3. the compiler side of the Part 3 contract ---------------------------
-# runtime/tests/greenthread_test.c cannot reach src/back/emit_c/mod.rs at all (it is a C
-# program; emit_c.rs is part of the Rust compiler). This checks the OTHER
-# half of the same contract directly: that the compiler actually emits a
-# call to rt_stack_check(), the real out-of-line probe rt.h documents and
-# rt.c defines -- not the comparison inlined at the call site, which is
-# what this used to check for before the cross-carrier caching bug was
-# found and fixed (rt_stack_limit's own comment in rt.h has the account).
+# That the compiler emits rt_stack_check() (rt.h) where src/middle/probe.rs
+# says so, and nowhere else.
 LANGC="./target/debug/$LANG_BIN"
 if [ -x "$LANGC" ]; then
-    # `g` is a probe leaf (src/middle/probe.rs: calls nothing, cannot park,
-    # small frame) and must have no probe; `f` calls `g` and must keep it.
-    printf 'int g() { return 1; }\nint f() { return g() + 1; }\nprint(f());\n' \
+    # The whole tree of `g` is known and small, so it must not check; `f` is
+    # recursive, and nothing bounds its depth, so it must.
+    printf 'int g(int n) { return n + 1; }\nint f(int n) { if (n == 7) { return g(n); } return f(g(n) * 3 %% 11) + 1; }\nprint(f(1));\n' \
         >"$WORK/probe_fn.$LANG_EXT"
     if "$LANGC" -emit-c "$WORK/probe_fn.$LANG_EXT" --out "$WORK/probe_fn.c" 2>"$WORK/m31c.err"; then
         # The body of one emitted function: from its definition line (the
@@ -139,10 +131,10 @@ if [ -x "$LANGC" ]; then
         body_of() { awk -v fn="$1" '$0 ~ fn"\\(" && /\{$/ { on = 1 } on { print } on && /^}/ { exit }' "$WORK/probe_fn.c"; }
         if body_of '____f' | grep -qF 'rt_stack_check();' \
                 && ! body_of '____g' | grep -qF 'rt_stack_check'; then
-            note "emit_c.rs probe text" "ok (probe in the caller, none in the leaf)"
+            note "emit_c.rs probe text" "ok (in the recursive function, none in the one it calls)"
         else
             note "emit_c.rs probe text" FAILED
-            echo "    expected rt_stack_check(); in f and no probe in the leaf g"
+            echo "    expected rt_stack_check(); in f and no check in g"
             fail=1
         fi
         # And it must still build warning-free, exactly like every other
@@ -185,13 +177,25 @@ if cc -O0 -Wall -Wextra -I runtime -pthread \
         -o "$tbin" 2>"$WORK/tunable.err"; then
     default_size=$("$tbin" stacksize 2>&1)
     custom_size=$(LANG_STACK_SIZE=2097152 "$tbin" stacksize 2>&1)
-    if [ "$default_size" = "1048576" ] && [ "$custom_size" = "2097152" ]; then
+    if [ "$default_size" = "67108864" ] && [ "$custom_size" = "2097152" ]; then
         note "LANG_STACK_SIZE is tunable" "ok (default $default_size, LANG_STACK_SIZE=2097152 -> $custom_size)"
     else
         note "LANG_STACK_SIZE is tunable" FAILED
-        echo "    default (env unset): got [$default_size], want [1048576] (RT_STACK_SIZE)"
+        echo "    default (env unset): got [$default_size], want [67108864] (RT_STACK_SIZE)"
         echo "    LANG_STACK_SIZE=2097152: got [$custom_size], want [2097152]"
         fail=1
+    fi
+    # Where the system has not enough address space for the usual size, a
+    # program still runs, on smaller stacks.
+    if [ "$(uname -s)" = Linux ]; then
+        small=$( (ulimit -v 4194304 && "$tbin" stacksize) 2>&1)
+        if [ "$small" = "1048576" ]; then
+            note "stacks under a limit on address space" "ok ($small)"
+        else
+            note "stacks under a limit on address space" FAILED
+            echo "    got [$small], want [1048576] (RT_STACK_SIZE_SMALL)"
+            fail=1
+        fi
     fi
 else
     note "LANG_STACK_SIZE is tunable" FAILED

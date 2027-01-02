@@ -1,0 +1,26 @@
+// Threads that start and end in waves, each running some way down its stack.
+// The stacks of ended ones are kept for the next, or given back to the
+// system and reused (runtime/greenthread.c): either way a new thread starts
+// at the top of one with nothing left over that it could see.
+int deep(int n, List<int> data) {
+    if (n == 0) {
+        return data[0];
+    }
+    return deep(n - 1, data) + data[n % data.size()];
+}
+
+void work(Chan<int> out, int n) {
+    send(out, deep(n, [n, 1, 2]));
+}
+
+Chan<int> out = Chan<int>(8);
+int total = 0;
+for (int wave in 0 .. 20) {
+    for (int k in 0 .. 200) {
+        spawn work(out, wave * 50 + k);
+    }
+    for (int k in 0 .. 200) {
+        total = total + recv(out);
+    }
+}
+print(total);

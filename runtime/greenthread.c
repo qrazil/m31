@@ -50,8 +50,10 @@ static size_t g_stack_size = 0;
 static pthread_once_t g_stack_size_once = PTHREAD_ONCE_INIT;
 
 static void init_stack_size(void) {
-    g_stack_size = (size_t)stack_env_parse_u32("LANG_STACK_SIZE",
-                                                (uint32_t)RT_STACK_SIZE);
+    size_t size = stack_env_parse_u32("LANG_STACK_SIZE", (uint32_t)RT_STACK_SIZE);
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    /* Whole pages: rt_stack_free gives pages back. */
+    g_stack_size = (size + page - 1) / page * page;
 }
 
 /* See greenthread.h's own declaration comment. */
@@ -75,7 +77,7 @@ _Noreturn void rt_ctx_entry_returned(void) {
  * Part 2 -- slab stack allocator
  * ====================================================================== */
 
-/* One slab: a single 64 MiB mmap holding RT_SLAB_STACKS fixed-size stacks,
+/* One slab: a single mmap holding RT_SLAB_STACKS fixed-size stacks,
  * plus a free list of which indices within it are not currently handed out.
  *
  * The free list is a plain array used as a LIFO stack of free indices
@@ -105,7 +107,7 @@ struct rt_slab {
  * Investigating c=10000's specifically wide run-to-run variance (3x+
  * between trials under otherwise-identical, calm conditions): rt_stack_
  * alloc holds g_slab_lock -- one GLOBAL mutex -- for its entire duration,
- * including rt_slab_new's mmap(1 GiB) call on the ~1-in-1024 new-thread
+ * including rt_slab_new's mmap call on the ~1-in-1024 new-thread
  * event that needs a fresh slab. Every concurrent green-thread spawn,
  * across every carrier, contends for this same lock meanwhile. c=10000's
  * ramp-up needs roughly 10 such slab crossings; fewer levels need fewer,
@@ -125,16 +127,38 @@ static pthread_mutex_t g_slab_lock = PTHREAD_MUTEX_INITIALIZER;
  * explicit about not optimising this walk; see greenthread.h. */
 static rt_slab_t *g_slabs = NULL;
 
+/* Address space for one slab, or MAP_FAILED. Under MAP_NORESERVE it does not
+ * count against what the system lets a process promise to use. */
+static void *slab_map(size_t bytes) {
+    void *mem = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+#ifdef __linux__
+    if (mem != MAP_FAILED) {
+        /* With transparent huge pages on for every mapping, the first byte a
+         * thread touches would take 2 MiB. */
+        madvise(mem, bytes, MADV_NOHUGEPAGE);
+        /* A core dump is written through a pipe on most systems, and a pipe
+         * takes every untouched byte as a zero: 2 s per GiB of stacks that
+         * nobody used. rt_stack_show_in_core puts back what is of use. */
+        madvise(mem, bytes, MADV_DONTDUMP);
+    }
+#endif
+    return mem;
+}
+
+/* Called with g_slab_lock held. */
 static rt_slab_t *rt_slab_new(void) {
     size_t slab_bytes = rt_stack_size() * RT_SLAB_STACKS;
-    void *mem = mmap(NULL, slab_bytes, PROT_READ | PROT_WRITE,
-                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void *mem = slab_map(slab_bytes);
+    if (mem == MAP_FAILED && g_slabs == NULL && getenv("LANG_STACK_SIZE") == NULL) {
+        /* Before the first stack, so every one still has the same size. */
+        g_stack_size = RT_STACK_SIZE_SMALL;
+        slab_bytes = g_stack_size * RT_SLAB_STACKS;
+        mem = slab_map(slab_bytes);
+    }
     if (mem == MAP_FAILED) {
-        /* The exact size is no longer a fixed number worth naming here --
-         * RT_STACK_SIZE's own comment and LANG_STACK_SIZE (greenthread.h)
-         * are why -- demand-paged virtual memory, so this trapping at all
-         * means the address space itself is exhausted, not real RAM. */
-        rt_trap("out of memory: mmap failed allocating a new stack slab");
+        rt_trap("out of address space for green-thread stacks; a smaller "
+                "LANG_STACK_SIZE makes room for more");
     }
     rt_slab_t *slab = malloc(sizeof *slab);
     if (slab == NULL) {
@@ -151,7 +175,40 @@ static rt_slab_t *rt_slab_new(void) {
     return slab;
 }
 
-rt_stack_t rt_stack_alloc(void) {
+/* The stacks of ended threads that still have their memory, the last one on
+ * top: some with each carrier, which uses them without a lock, and the rest
+ * where every carrier finds them. Threads often end on another carrier than
+ * the one that starts them, so a carrier's own are not enough. The functions
+ * that use `warm` do not park. */
+static _Thread_local rt_stack_t warm[RT_WARM_STACKS];
+static _Thread_local uint32_t   warm_n = 0;
+
+/* Under g_slab_lock. `shared_used` counts how often one was taken or put. */
+static rt_stack_t shared[RT_WARM_SHARED];
+static uint32_t   shared_n = 0;
+static uint64_t   shared_used = 0;
+
+/* Move up to half of what a carrier may keep from the shared ones to it. */
+static void warm_fetch(void) {
+    pthread_mutex_lock(&g_slab_lock);
+    shared_used++;
+    while (shared_n > 0 && warm_n < RT_WARM_STACKS / 2) {
+        warm[warm_n++] = shared[--shared_n];
+    }
+    pthread_mutex_unlock(&g_slab_lock);
+}
+
+/* And from it to the shared ones, as far as those have room. */
+static void warm_put(void) {
+    pthread_mutex_lock(&g_slab_lock);
+    shared_used++;
+    while (shared_n < RT_WARM_SHARED && warm_n > RT_WARM_STACKS / 2) {
+        shared[shared_n++] = warm[--warm_n];
+    }
+    pthread_mutex_unlock(&g_slab_lock);
+}
+
+static rt_stack_t slab_take(void) {
     pthread_mutex_lock(&g_slab_lock);
 
     rt_slab_t *s = g_slabs;
@@ -197,30 +254,15 @@ rt_stack_t rt_stack_alloc(void) {
     out.top = (char *)out.base + stack_size;
     out.slab = s;
     out.index = idx;
-#if RT_TSAN_BUILD
-    /* This lease's own TSan fiber identity -- see greenthread.h's "A note
-     * on ThreadSanitizer" comment for why this is created per-lease (here)
-     * rather than once per physical slot, and runtime/scheduler.c's
-     * carrier_dispatch/rt_sched_spawn for where it is actually switched to
-     * and (eventually) torn down. Created outside the slab lock on
-     * purpose -- it has nothing to do with free-list bookkeeping, and
-     * __tsan_create_fiber is not something that needs that lock's
-     * protection. */
-    out.tsan_fiber = __tsan_create_fiber(0);
-#endif
     return out;
 }
 
-void rt_stack_free(rt_stack_t *s) {
-#if RT_TSAN_BUILD
-    /* Destroyed before the slot is returned to the free list, same
-     * reasoning as above: this is about the lease's logical identity, not
-     * the slot's physical reuse, and by the time a stack is freed
-     * (runtime/scheduler.c's carrier_dispatch, `finished` branch) this OS
-     * thread's current TSan fiber has already been switched back to the
-     * carrier's own native fiber (green_trampoline's own switch-away),
-     * so this is never the current fiber of any thread here. */
-    __tsan_destroy_fiber(s->tsan_fiber);
+/* Give the memory of a stack to the system and its place to its slab. */
+static void slab_give(rt_stack_t *s) {
+#ifdef __linux__
+    madvise(s->base, rt_stack_size(), MADV_DONTNEED);
+#else
+    madvise(s->base, rt_stack_size(), MADV_FREE);
 #endif
     pthread_mutex_lock(&g_slab_lock);
     rt_slab_t *slab = s->slab;
@@ -231,6 +273,70 @@ void rt_stack_free(rt_stack_t *s) {
     slab->in_use[s->index] = false;
     slab->free_idx[slab->free_top++] = s->index;
     pthread_mutex_unlock(&g_slab_lock);
+}
+
+__attribute__((noinline)) rt_stack_t rt_stack_alloc(void) {
+    if (warm_n == 0) warm_fetch();
+    rt_stack_t out = warm_n > 0 ? warm[--warm_n] : slab_take();
+#if RT_TSAN_BUILD
+    /* This lease's own TSan fiber identity -- see greenthread.h's "A note
+     * on ThreadSanitizer" comment for why this is created per-lease (here)
+     * rather than once per physical slot, and runtime/scheduler.c's
+     * carrier_dispatch/rt_sched_spawn for where it is actually switched to
+     * and (eventually) torn down. */
+    out.tsan_fiber = __tsan_create_fiber(0);
+#endif
+    return out;
+}
+
+__attribute__((noinline)) void rt_stack_free(rt_stack_t *s) {
+#if RT_TSAN_BUILD
+    /* This is about the lease's logical identity, not the slot's physical
+     * reuse, and by the time a stack is freed (runtime/scheduler.c's
+     * carrier_dispatch, `finished` branch) this OS thread's current TSan
+     * fiber has already been switched back to the carrier's own native fiber
+     * (green_trampoline's own switch-away), so this is never the current
+     * fiber of any thread here. */
+    __tsan_destroy_fiber(s->tsan_fiber);
+#endif
+    if (warm_n == RT_WARM_STACKS) warm_put();
+    if (warm_n < RT_WARM_STACKS) {
+        warm[warm_n++] = *s;
+    } else {
+        slab_give(s);
+    }
+}
+
+__attribute__((noinline)) void rt_stacks_let_go(void) {
+    static _Thread_local uint64_t seen = 0;
+    while (warm_n > 0) slab_give(&warm[--warm_n]);
+    /* The shared ones too, once no carrier has touched them since this one
+     * asked before. */
+    bool more = true;
+    while (more) {
+        pthread_mutex_lock(&g_slab_lock);
+        more = shared_n > 0 && shared_used == seen;
+        rt_stack_t s;
+        if (more) s = shared[--shared_n];
+        seen = shared_used;
+        pthread_mutex_unlock(&g_slab_lock);
+        if (more) slab_give(&s);
+    }
+}
+
+void rt_stack_show_in_core(void) {
+#ifdef __linux__
+    char here;
+    if (rt_stack_limit == 0) return;
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    uintptr_t from = (uintptr_t)&here / page * page;
+    uintptr_t top = rt_stack_limit - RT_STACK_GUARD + rt_stack_size();
+    if (from < top) {
+        size_t n = top - from;
+        size_t most = (size_t)1024 * 1024;
+        madvise((void *)from, n < most ? n : most, MADV_DODUMP);
+    }
+#endif
 }
 
 /* DIAGNOSTIC ONLY, not for master -- see diag_slab_allocs' own comment. */

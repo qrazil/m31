@@ -711,6 +711,15 @@ resopt_res32 -50.2%, resopt_res16 -33.5%, resopt_opt_int -26.8%, spectral
 fib is unchanged (-0.6%): it is recursive, so not a leaf. Full `./gates.sh`
 exited 0 on `64d4a80`, and again on the tip at M9.
 
+**C5 of phase 2 replaced it.** No call is left: a function whose whole call
+tree is known and fits the guard zone does not check, `fib(n)` checks once for
+all its levels, and the rest compares in place
+(`docs/concurrency-decision.md`, "Who checks, and how"). Recursive functions
+are static like all others. Measured with `bench/parity/run.sh -n 5`
+(`results/2027-01-01-c5-{before,after}.txt`), m31/C before -> after: fib 3.574
+-> 1.045, stdlib_math 2.256 -> 1.754. What is said of probe calls elsewhere in
+this document, of fib and stdlib_math above all, is from before C5.
+
 **F4, measured and not landed (Q3 rule).** The fix: a value enum whose
 variant carries one value enum with a union stores one tag word for both
 levels. The merged variant `k` of an `n`-variant enum stores `n + inner_tag`,
@@ -996,7 +1005,7 @@ the landed fixes (F1, F3, S1) only.
 
 | knob | removes | stands for |
 |---|---|---|
-| nostackcheck | `rt_stack_check()` in every function | F3 (upper bound) |
+| nostackcheck | the stack check in every function that has one | F3, C5 |
 | static-fns | external linkage of every `fn_*` | F1 |
 | inline-rc | the out-of-line `rc_inc`/`rc_dec` fast path (zero still calls rt.c) | F2 |
 | inline-strbyte | the out-of-line `str.byte_at` (same bounds check, inline) | C1 |

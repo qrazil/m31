@@ -226,6 +226,9 @@ exactly this for 25 years; its generated C contains
 a local as a stack-pointer proxy. Gambit's `___POLL_TRIGGER` does stack
 overflow, GC request **and preemption** in one compare-and-branch.
 
+What is built, and the 64 MiB a stack has by now, is in
+`docs/concurrency-decision.md`, "Stacks: fixed, but not limited".
+
 ### Mechanism
 
 | | switch cost | portability | health |

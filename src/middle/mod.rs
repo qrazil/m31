@@ -1,5 +1,6 @@
 //! Middle end: monomorphisation, lowering to IR, and the IR itself.
 
+pub mod bounded;
 pub mod classes;
 pub mod facts;
 pub mod flat;

@@ -54,9 +54,9 @@
 # passes --ablate <knob> to run.sh (knobs are bench/parity/ablate/<knob>.sh)
 # and reports like a normal check.
 #
-# Why slowcall2 and a minimum of 2: the extra calls sit next to the stack
-# probe, and F3 removed the probe from leaf functions, so only call-heavy
-# workloads slow down by much. On the M8T tip (f09ce13) fib moved +39%
+# Why slowcall2 and a minimum of 2: only call-heavy workloads slow down by
+# much. The extra calls are in every function now; when they sat next to the
+# stack probe, which leaf functions did not have, this was measured. On the M8T tip (f09ce13) fib moved +39%
 # (slowcall) and +92% (slowcall2) over its threshold and stdlib_math +2% and
 # +32%. resopt_opt_str, sha256 and spectral moved 0-3% over theirs, or 32%
 # for resopt_opt_str under slowcall and 2% under slowcall2: code-layout

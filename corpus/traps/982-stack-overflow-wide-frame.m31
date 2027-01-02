@@ -1,7 +1,8 @@
-// A function that calls nothing but declares more locals than a probe leaf
-// may (src/middle/probe.rs, LEAF_FRAME_MAX) keeps its stack probe. Called at
-// every level of a deep recursion, the overflow must still be a clean trap,
-// never a SIGSEGV or a write past the bottom of the stack.
+// A function that calls nothing but declares many locals: its frame has to fit
+// in the guard zone below its caller, or it checks the stack itself
+// (src/middle/probe.rs). Called at every level of a deep recursion, the
+// overflow must still be a clean trap, never a SIGSEGV or a write past the
+// bottom of the stack.
 
 int wide(int x) {
     int a0 = x + 1; int a1 = a0 * 3; int a2 = a1 + a0; int a3 = a2 * 5;

@@ -1,0 +1,31 @@
+// Bounded recursion asks for the room of all its levels at once
+// (src/middle/bounded.rs). Started from the bottom of a deep recursion it
+// does not get it, and the version that checks each level runs instead.
+int count(int n) {
+    if (n <= 0) {
+        return 0;
+    }
+    return count(n - 1) + 1;
+}
+
+int down(int n) {
+    if (n < 0) {
+        return 0;
+    }
+    return down(n + 1) + count(4000);
+}
+
+int sink(int n) {
+    if (n < 0) {
+        return 0;
+    }
+    return count(n % 4000) + sink(n + 1);
+}
+
+void work(Chan<int> out) {
+    send(out, sink(0));
+}
+
+Chan<int> out = Chan<int>(1);
+spawn work(out);
+print(down(0) + recv(out));

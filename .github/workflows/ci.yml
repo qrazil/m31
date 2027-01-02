@@ -73,3 +73,25 @@ jobs:
         env:
           M31C_KEEP_CHECKS: assert
         run: bash scripts/run.sh
+
+  # src/middle/probe.rs leaves the stack check out where the frames of a
+  # function and of all it calls fit in the guard zone. How large they are it
+  # estimates; this compares the estimate with what gcc and clang report, for
+  # every function of the corpus. aarch64.yml does the same there.
+  stack-usage:
+    name: Stack frames against their bounds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Build the compiler
+        run: cargo build
+
+      - name: Compare
+        timeout-minutes: 60
+        run: bash scripts/stack-usage.sh
