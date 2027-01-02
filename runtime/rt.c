@@ -4636,49 +4636,28 @@ _Noreturn void rt_trap(const char *msg) {
     abort();
 }
 
-/* ---- green threads, Phase 1: the probe's slow path ----------------------
- *
- * See rt.h for the contract this keeps with src/back/emit_c/mod.rs's emitted probe
- * and docs/concurrency-decision.md for the design. The fast path (the
- * comparison itself) is inline in every emitted function on purpose, so it
- * costs one compare and one untaken branch there; everything that happens
- * only when the probe actually fires lives here instead, out of line, the
- * same reason rt_trap and rt_frozen_trap above are out of line.
- *
- * Thread-local, zero-initialised, so every OS thread -- including the
- * process's own main thread, which never runs on a slab stack at all --
- * starts with the probe permanently disabled (rt.h explains why 0 does
- * that) until something explicitly opts a carrier in via rt_fiber_switch
- * (runtime/greenthread.h). */
+/* ---- the stack check (rt.h) --------------------------------------------- */
+
+/* 0, and so no check at all, on every OS thread that runs no green thread;
+ * rt_fiber_switch (runtime/greenthread.h) sets it. */
 _Thread_local uintptr_t rt_stack_limit = 0;
 
-/* `noinline` is declared on the rt.h prototype and repeated here -- see
- * rt_stack_limit's own comment in rt.h for exactly which bug this prevents.
- * A real, separate function call, so every call site gets a fresh
- * `%fs`-relative read of rt_stack_limit's address with nothing for the
- * optimiser to cache across: the caller never emits a TLS access of its own
- * to hoist in the first place. `local`'s address stands in for the caller's
- * current stack depth the same way the old inlined version's did -- one
- * real call frame deeper, which only ever makes the check more
- * conservative, never less. */
-__attribute__((noinline)) void rt_stack_check(void) {
-    RT_COUNT(stack_check);
-    int local;
-    if ((uintptr_t)&local < rt_stack_limit) {
-        rt_stack_probe_slow();
-    }
+#if !RT_STACK_CHECK_INLINE
+/* A call from every place that checks, so that none keeps the address of the
+ * limit (rt.h). Its own frame only makes the answer stricter. */
+__attribute__((noinline)) bool rt_stack_below(size_t size) {
+    char local;
+    return (uintptr_t)&local - size < rt_stack_limit;
 }
+#endif
 
-__attribute__((noinline)) void rt_stack_check_frame(size_t size) {
+#ifdef RT_COUNT_OPS
+void rt_count_stack_check(void) {
     RT_COUNT(stack_check);
-    int local;
-    /* The limit is 0 where nothing is checked. */
-    if (rt_stack_limit != 0 && (uintptr_t)&local < rt_stack_limit + size) {
-        rt_stack_probe_slow();
-    }
 }
+#endif
 
-void rt_stack_probe_slow(void) {
+_Noreturn void rt_stack_probe_slow(void) {
     rt_trap("stack overflow");
 }
 
