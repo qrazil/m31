@@ -125,7 +125,8 @@ large block. "Small only" has the small classes alone, leaves larger blocks to
 glibc and gives nothing back.
 
 ns per object, one allocation and one free together, through `rt_alloc` and
-`rc_free` (`./dev alloc-bench`, median of 7):
+`rc_free` (`./dev alloc-bench`, median of 7), measured when a heap still kept
+4 MB of large blocks:
 
 | case | now | at once | small only | glibc |
 |---|---|---|---|---|
@@ -170,14 +171,18 @@ the mean over the run:
 | 1.5 s | 36.4 ms, 9 MB | 33.7 ms, 16 MB | 33.9 ms, 22 MB | 33.4 ms, 42 MB | 14.4 ms, 65 MB | 47.3 ms, 31 MB |
 | 5 s | 29.9 ms, 8 MB | 33.8 ms, 11 MB | 31.6 ms, 12 MB | 10.2 ms, 20 MB | 14.6 ms, 41 MB | 45.9 ms, 27 MB |
 
-The pauses let the processor slow down, which is most of these times: the same
-work takes 11 ms or less on a busy core, and 10 to 15 ms where the processor
-happened to stay fast. So the times do not show a difference between 0.5 and
-10 s, and the memory does. With a
-pause of 0.1 s the mean is far above 20 MB because the program moves between
-carriers, and each keeps what it freed: with 1 s it was 107 MB and at most 181
-on 12 carriers, and 26 MB with `LANG_NUM_CARRIERS=1`. One buffer of 20 MB instead
-of the small blocks is above the 16 MB a heap keeps, so it always goes back.
+The same work takes 11 ms or less on a busy core; after a pause the processor
+is slow at first, which is probably most of these times. The three cells of 10
+to 15 ms are not an effect of the setting: an earlier run had 32 to 35 ms
+there. So the times show no clear difference between 0.5 and 10 s, and the
+memory does.
+
+With a pause of 0.1 s the mean is far above 20 MB because the program moves
+between carriers, and each keeps what it freed. Measured again with 1 s, it was
+107 MB and at most 181 on 12 carriers, and 26 MB with `LANG_NUM_CARRIERS=1`.
+
+One buffer of 20 MB instead of the small blocks is above the 16 MB a heap
+keeps, so it always goes back.
 
 The limit of 16 MB for large blocks is from `bench/json`, median ms per
 document:
@@ -197,7 +202,8 @@ glibc gives memory back in the C twins too. Told to keep it
 took 0.97 s.
 
 Resident memory of a program that builds two million records, drops them, and
-then sleeps (idle) or goes on building small lists (busy), with 1 s:
+then sleeps (idle) or goes on building small lists (busy), with 1 s,
+also measured with 4 MB:
 
 | | peak | 0.1 s after | 1 s | 1.5 s | 2 s |
 |---|---|---|---|---|---|
