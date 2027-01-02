@@ -3579,5 +3579,28 @@ Neither type can be constructed or changed by a program.
 | `c.is_null()` | whether this is `null` |
 | `c.to_value()` | the `json.Value` that `parse` would have built here |
 
+A cursor is a small object, and one is made for every step into the document.
+Built in the frame with `stack` (§7.7) they cost no allocation at all, nor does
+a number, a bool or a `get`. Only `text()` and `keys()` make something: a string
+that is a piece of the text, and a list of such.
+
+```c
+int sum(json.Cursor node) {
+    int total = node.integer().or(0);
+    for (int index in 0 .. node.size()) {
+        match (stack(node.at(index))) {
+            case Some(json.Cursor child): {
+                total = total + sum(child);        // `child` is in this frame
+            }
+            case None: {
+            }
+        }
+    }
+    return total;
+}
+
+print(sum(stack(doc.root())));
+```
+
 To walk every member of an object, take `keys()` once and then `at(index)`;
 calling `get` for each key is quadratic in the size of the object.

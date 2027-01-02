@@ -694,11 +694,11 @@ Result<Value, Error> value(Parser parser, Arena arena) {
                 } else {
                     done.push(arena.make(Value.Int(parser.mantissa)));
                 }
-            } else if (has_word(text, start, "true")) {
+            } else if (first_byte == 't' && has_word(text, start, "true")) {
                 done.push(arena.make(Value.Bool(true)));
-            } else if (has_word(text, start, "false")) {
+            } else if (first_byte == 'f' && has_word(text, start, "false")) {
                 done.push(arena.make(Value.Bool(false)));
-            } else if (has_word(text, start, "null")) {
+            } else if (first_byte == 'n' && has_word(text, start, "null")) {
                 done.push(Value.Null);
             } else {
                 return fail();
@@ -1158,27 +1158,31 @@ Result<Value, Error> fail() {
  * is asked for one. */
 pub type Doc {
     str text;
-    /* One entry per value and per object key, the root first. `data` is an
-     * int, a float's bits, a bool as 0 or 1, the opening quote of a string,
-     * or where a container's entries start in `children`; `counts` is a
-     * string's closing quote, or a container's size. */
-    List<int> kinds = [];
-    List<int> data = [];
-    List<int> counts = [];
-    /* A container's nodes, in document order: an array's items, or an
-     * object's key and value by turns, each key once. */
-    List<int> children = [];
+    // What the strings with an escape spell, one after the other.
+    str decoded;
+    /* Two ints per value and per object key. The first is its NODE_ kind, and
+     * above those three bits where a string ends, or how many entries a
+     * container has. The second is an int, a float's bits, a bool as 0 or 1,
+     * where a string begins, or where a container's entries do: they are side
+     * by side, an object's as key and value by turns, each key once. The root
+     * is at `top`, and nothing after it is a node. */
+    List<int> nodes;
+    int top;
 }
 
 /// The document's one top-level value.
 pub Cursor Doc.root() {
-    return Cursor(this, 0);
+    return Cursor(this, top);
 }
 
 /** One value inside a `Doc`. A getter answers `None` for every other kind of
  * value, as `Value`'s does.
  *
- *     doc.root().get("user")  -> Some(cursor on that member) */
+ *     doc.root().get("user")  -> Some(cursor on that member)
+ *
+ * A cursor is two words. `stack(doc.root())`, `stack(cursor.get(key))` and
+ * `stack(cursor.at(index))` build it in the frame, so a document is read
+ * without an object on the heap for each value. */
 pub type Cursor {
     Doc doc;
     int node;
@@ -1186,7 +1190,7 @@ pub type Cursor {
 
 /// What kind of value this is.
 pub Kind Cursor.kind() {
-    int found = doc.kinds[node];
+    int found = doc.nodes[node] & 7;
     if (found == NODE_BOOL) {
         return Kind.Bool;
     }
@@ -1212,11 +1216,11 @@ pub Kind Cursor.kind() {
  * no such key. A repeated key gives its last value. The keys are searched one
  * by one. */
 pub Option<Cursor> Cursor.get(str key) {
-    if (doc.kinds[node] == NODE_OBJECT) {
-        int first = doc.data[node];
-        for (int member in 0 .. doc.counts[node]) {
-            if (is_key(doc, doc.children[first + 2 * member], key)) {
-                return Option<Cursor>.Some(Cursor(doc, doc.children[first + 2 * member + 1]));
+    if ((doc.nodes[node] & 7) == NODE_OBJECT) {
+        int first = doc.nodes[node + 1];
+        for (int member in 0 .. (doc.nodes[node] >> 3)) {
+            if (is_key(doc, first + 4 * member, key)) {
+                return Option<Cursor>.Some(Cursor(doc, first + 4 * member + 2));
             }
         }
     }
@@ -1227,20 +1231,22 @@ pub Option<Cursor> Cursor.get(str key) {
  * the order of `keys()`. `None` out of range and for any other value. It
  * costs the same for every index. */
 pub Option<Cursor> Cursor.at(int index) {
-    if (index < 0 || index >= size()) {
+    int head = doc.nodes[node];
+    if (index < 0 || index >= head >> 3 || (head & 7) < NODE_ARRAY) {
         return Option<Cursor>.None;
     }
-    int entry = doc.data[node] + index;
-    if (doc.kinds[node] == NODE_OBJECT) {
-        entry = doc.data[node] + 2 * index + 1;
+    int entry = doc.nodes[node + 1] + 2 * index;
+    if ((head & 7) == NODE_OBJECT) {
+        entry = entry + 2 * index + 2;
     }
-    return Option<Cursor>.Some(Cursor(doc, doc.children[entry]));
+    return Option<Cursor>.Some(Cursor(doc, entry));
 }
 
 /// How many items or members a container has; 0 for any other value.
 pub int Cursor.size() {
-    if (doc.kinds[node] == NODE_ARRAY || doc.kinds[node] == NODE_OBJECT) {
-        return doc.counts[node];
+    int head = doc.nodes[node];
+    if ((head & 7) >= NODE_ARRAY) {
+        return head >> 3;
     }
     return 0;
 }
@@ -1249,10 +1255,10 @@ pub int Cursor.size() {
  * other value. */
 pub List<str> Cursor.keys() {
     List<str> names = [];
-    if (doc.kinds[node] == NODE_OBJECT) {
-        int first = doc.data[node];
-        for (int member in 0 .. doc.counts[node]) {
-            names.push(string_at(doc, doc.children[first + 2 * member]));
+    if ((doc.nodes[node] & 7) == NODE_OBJECT) {
+        int first = doc.nodes[node + 1];
+        for (int member in 0 .. (doc.nodes[node] >> 3)) {
+            names.push(string_at(doc, first + 4 * member));
         }
     }
     return names;
@@ -1260,7 +1266,8 @@ pub List<str> Cursor.keys() {
 
 /// The string, or `None` when this is not a string.
 pub Option<str> Cursor.text() {
-    if (doc.kinds[node] == NODE_STR || doc.kinds[node] == NODE_ESCAPED) {
+    int found = doc.nodes[node] & 7;
+    if (found == NODE_STR || found == NODE_ESCAPED) {
         return Option<str>.Some(string_at(doc, node));
     }
     return Option<str>.None;
@@ -1268,34 +1275,34 @@ pub Option<str> Cursor.text() {
 
 /// The integer, or `None` when this is not an `Int`.
 pub Option<int> Cursor.integer() {
-    if (doc.kinds[node] == NODE_INT) {
-        return Option<int>.Some(doc.data[node]);
+    if ((doc.nodes[node] & 7) == NODE_INT) {
+        return Option<int>.Some(doc.nodes[node + 1]);
     }
     return Option<int>.None;
 }
 
 /// The number as a float -- an `Int` widened -- or `None`.
 pub Option<float> Cursor.number() {
-    if (doc.kinds[node] == NODE_FLOAT) {
-        return Option<float>.Some(float.from_bits(doc.data[node]));
+    if ((doc.nodes[node] & 7) == NODE_FLOAT) {
+        return Option<float>.Some(float.from_bits(doc.nodes[node + 1]));
     }
-    if (doc.kinds[node] == NODE_INT) {
-        return Option<float>.Some(float(doc.data[node]));
+    if ((doc.nodes[node] & 7) == NODE_INT) {
+        return Option<float>.Some(float(doc.nodes[node + 1]));
     }
     return Option<float>.None;
 }
 
 /// The boolean, or `None` when this is not `true` or `false`.
 pub Option<bool> Cursor.boolean() {
-    if (doc.kinds[node] == NODE_BOOL) {
-        return Option<bool>.Some(doc.data[node] == 1);
+    if ((doc.nodes[node] & 7) == NODE_BOOL) {
+        return Option<bool>.Some(doc.nodes[node + 1] == 1);
     }
     return Option<bool>.None;
 }
 
 /// Whether this is `null`.
 pub bool Cursor.is_null() {
-    return doc.kinds[node] == NODE_NULL;
+    return (doc.nodes[node] & 7) == NODE_NULL;
 }
 
 /** This value and everything under it as a `Value`: what `parse` would have
@@ -1306,13 +1313,13 @@ pub Value Cursor.to_value() {
     Value top = build_shell(doc, node, arena, pending);
     while (pending.size() > 0) {
         BuildJob job = pending.pop();
-        int first = doc.data[job.node];
-        for (int entry in 0 .. doc.counts[job.node]) {
-            if (doc.kinds[job.node] == NODE_OBJECT) {
-                str key = arena_string(doc, doc.children[first + 2 * entry], arena);
-                job.members.set(key, build_shell(doc, doc.children[first + 2 * entry + 1], arena, pending));
+        int first = doc.nodes[job.node + 1];
+        for (int entry in 0 .. (doc.nodes[job.node] >> 3)) {
+            if ((doc.nodes[job.node] & 7) == NODE_OBJECT) {
+                str key = arena_string(doc, first + 4 * entry, arena);
+                job.members.set(key, build_shell(doc, first + 4 * entry + 2, arena, pending));
             } else {
-                job.items.push(build_shell(doc, doc.children[first + entry], arena, pending));
+                job.items.push(build_shell(doc, first + 2 * entry, arena, pending));
             }
         }
     }
@@ -1330,7 +1337,7 @@ pub enum Kind {
     Object;
 }
 
-// A node's entry in `kinds`. A string with an escape has its own.
+// A node's kind. A string with an escape has its own; the containers are last.
 const int NODE_NULL = 0;
 const int NODE_BOOL = 1;
 const int NODE_INT = 2;
@@ -1339,9 +1346,9 @@ const int NODE_STR = 4;
 const int NODE_ESCAPED = 5;
 const int NODE_ARRAY = 6;
 const int NODE_OBJECT = 7;
-/* The most members whose keys are compared pairwise for a repeat; a larger
- * object, or one with an escape in a key, goes through a map. */
-const int PAIRWISE_KEYS = 32;
+/* The most members whose keys are compared with each other for a repeat; a
+ * larger object, or one with an escape in a key, goes through a map. */
+const int COMPARED_KEYS = 64;
 
 /** `text` checked and indexed, to be read through `Doc.root`. It fails on
  * exactly the texts `parse` fails on.
@@ -1349,11 +1356,14 @@ const int PAIRWISE_KEYS = 32;
  *     json.parse_doc("{\"a\": [1, 2]}")  -> Ok(a Doc) */
 pub Result<Doc, Error> parse_doc(str text) {
     Parser parser = Parser(text);
-    Doc doc = Doc(text);
-    if (!did_index_structure(text, parser.positions, parser.backslashes) || !did_fill(parser, doc)) {
+    if (!did_index_structure(text, parser.positions, parser.backslashes) || !did_decode_strings(parser)) {
         return Result<Doc, Error>.Err(Error.Syntax);
     }
-    return Result<Doc, Error>.Ok(doc);
+    int top = note_values(parser);
+    if (top < 0) {
+        return Result<Doc, Error>.Err(Error.Syntax);
+    }
+    return Result<Doc, Error>.Ok(Doc(text, parser.decoded, parser.positions, top));
 }
 
 // A container `to_value` has made but not filled yet.
@@ -1366,18 +1376,18 @@ type BuildJob {
 /* The `Value` of one node, in `arena`. A container comes back empty, and the job of
  * filling it is pushed on `pending`. */
 Value build_shell(Doc doc, int node, Arena arena, List<BuildJob> pending) {
-    int found = doc.kinds[node];
+    int found = doc.nodes[node] & 7;
     if (found == NODE_STR || found == NODE_ESCAPED) {
         return arena.make(Value.Str(arena_string(doc, node, arena)));
     }
     if (found == NODE_INT) {
-        return arena.make(Value.Int(doc.data[node]));
+        return arena.make(Value.Int(doc.nodes[node + 1]));
     }
     if (found == NODE_FLOAT) {
-        return arena.make(Value.Float(float.from_bits(doc.data[node])));
+        return arena.make(Value.Float(float.from_bits(doc.nodes[node + 1])));
     }
     if (found == NODE_BOOL) {
-        return arena.make(Value.Bool(doc.data[node] == 1));
+        return arena.make(Value.Bool(doc.nodes[node + 1] == 1));
     }
     if (found == NODE_ARRAY) {
         List<Value> items = arena.make([]);
@@ -1392,34 +1402,32 @@ Value build_shell(Doc doc, int node, Arena arena, List<BuildJob> pending) {
     return Value.Null;
 }
 
-// The string a string node spells, in `arena`: a piece of the text if it can be.
+// The string a string node spells, in `arena`.
 str arena_string(Doc doc, int node, Arena arena) {
-    if (doc.kinds[node] == NODE_STR) {
-        return arena.make(doc.text.substr(doc.data[node] + 1, doc.counts[node]));
+    if ((doc.nodes[node] & 7) == NODE_STR) {
+        return arena.make(doc.text.substr(doc.nodes[node + 1], doc.nodes[node] >> 3));
     }
-    return arena.make(clone(string_at(doc, node)));
+    return arena.make(doc.decoded.substr(doc.nodes[node + 1], doc.nodes[node] >> 3));
 }
 
-// The string a string node spells. `parse_doc` has checked its escapes.
+// The string a string node spells: a piece of a text, not a copy.
 str string_at(Doc doc, int node) {
-    int open = doc.data[node];
-    if (doc.kinds[node] == NODE_STR) {
-        return doc.text.substr(open + 1, doc.counts[node]);
+    if ((doc.nodes[node] & 7) == NODE_STR) {
+        return doc.text.substr(doc.nodes[node + 1], doc.nodes[node] >> 3);
     }
-    bytes out = [];
-    if (!did_unescape(Parser(doc.text), open + 1, out)) {
-        trap("json.Doc: a checked string has a bad escape");
-    }
-    return text_of(out);
+    return doc.decoded.substr(doc.nodes[node + 1], doc.nodes[node] >> 3);
 }
 
-// Whether the key at `node` spells `key`, without making a string if it can.
+// Whether the key at `node` spells `key`.
 bool is_key(Doc doc, int node, str key) {
-    if (doc.kinds[node] == NODE_ESCAPED) {
-        return string_at(doc, node) == key;
+    int from = doc.nodes[node + 1];
+    if ((doc.nodes[node] >> 3) - from != key.size()) {
+        return false;
     }
-    int from = doc.data[node] + 1;
-    return doc.counts[node] - from == key.size() && is_same_bytes(doc.text, from, key, 0, key.size());
+    if ((doc.nodes[node] & 7) == NODE_STR) {
+        return is_same_bytes(doc.text, from, key, 0, key.size());
+    }
+    return is_same_bytes(doc.decoded, from, key, 0, key.size());
 }
 
 // Whether `length` bytes of `left` and of `right` are the same.
@@ -1431,6 +1439,10 @@ bool is_same_bytes(str left, int left_from, str right, int right_from, int lengt
         }
         offset = offset + 8;
     }
+    if (offset < length && length >= 8) {
+        // The last eight, of which some are compared again.
+        return left.word_at(left_from + length - 8) == right.word_at(right_from + length - 8);
+    }
     while (offset < length) {
         if (left.byte_at(left_from + offset) != right.byte_at(right_from + offset)) {
             return false;
@@ -1440,213 +1452,257 @@ bool is_same_bytes(str left, int left_from, str right, int right_from, int lengt
     return true;
 }
 
-// Add a node and give its number.
-int add_node(Doc doc, int kind, int datum, int count) {
-    doc.kinds.push(kind);
-    doc.data.push(datum);
-    doc.counts.push(count);
-    return doc.kinds.size() - 1;
-}
-
-/* `value`'s walk over the index, noting each value instead of building it.
- * False wherever `value` fails. `open` holds the containers not yet closed,
- * `marks` where each one's nodes begin in `pending`. */
-bool did_fill(Parser parser, Doc doc) {
+/* `value`'s walk over the index, noting each value as a node of a `Doc`
+ * instead of building it: where the root is, or -1 wherever `value` fails. As
+ * there, what is read goes onto `done`, and a container takes its entries from
+ * it when it closes.
+ *
+ * The nodes go over the index itself, from its front. A node is two ints, and
+ * by the time it is put there, two entries of the index at least have been
+ * read for it: its own, and the delimiter or the end mark after it. */
+int note_values(Parser parser) {
     str text = parser.text;
     int text_length = text.size();
     List<int> positions = parser.positions;
+    List<int> done = [];
+    /* For each container still open, where its entries begin in `done`, or
+     * -1 - that place for an object. */
     List<int> open = [];
-    List<int> marks = [];
-    List<int> pending = [];
+    int next = 0;
+    // The place after the last node in the index.
+    int place = 0;
+    bool is_object = false;
     bool is_key_expected = false;
     while (true) {
-        int start = positions[parser.next];
+        int start = positions[next];
         if (is_key_expected) {
             is_key_expected = false;
             if (start >= text_length || text.byte_at(start) != '"') {
-                return false;
+                return -1;
             }
-            int key = note_string(parser, doc);
-            start = positions[parser.next];
-            if (key < 0 || start >= text_length || text.byte_at(start) != ':') {
-                return false;
+            note_string(parser, done, start + 1, positions[next + 1]);
+            start = positions[next + 2];
+            if (start >= text_length || text.byte_at(start) != ':') {
+                return -1;
             }
-            pending.push(key);
-            parser.next = parser.next + 1;
-            start = positions[parser.next];
+            next = next + 3;
+            start = positions[next];
         }
         if (start >= text_length) {
-            return false;
+            return -1;
         }
         int first_byte = text.byte_at(start);
-        int node = 0;
+        next = next + 1;
         if (first_byte == '{' || first_byte == '[') {
-            parser.next = parser.next + 1;
-            int after = positions[parser.next];
+            int after = positions[next];
             int closer = ']';
             int kind = NODE_ARRAY;
             if (first_byte == '{') {
                 closer = '}';
                 kind = NODE_OBJECT;
             }
-            node = add_node(doc, kind, 0, 0);
             if (after < text_length && text.byte_at(after) == closer) {
-                parser.next = parser.next + 1;
+                next = next + 1;
+                done.push(kind);
+                done.push(0);
             } else {
                 if (open.size() >= max_depth()) {
-                    return false;
+                    return -1;
                 }
-                open.push(node);
-                marks.push(pending.size());
-                is_key_expected = first_byte == '{';
+                is_object = first_byte == '{';
+                is_key_expected = is_object;
+                if (is_object) {
+                    open.push(-1 - done.size());
+                } else {
+                    open.push(done.size());
+                }
                 continue;
             }
         } else if (first_byte == '"') {
-            node = note_string(parser, doc);
-            if (node < 0) {
-                return false;
-            }
-        } else {
-            parser.next = parser.next + 1;
-            if (first_byte == '-' || is_digit(first_byte)) {
-                match (read_number(parser, start)) {
-                    case Ok(bool is_float): {
-                        int kind = NODE_INT;
-                        if (is_float) {
-                            kind = NODE_FLOAT;
-                        }
-                        node = add_node(doc, kind, parser.mantissa, 0);
+            note_string(parser, done, start + 1, positions[next]);
+            next = next + 1;
+        } else if (first_byte == '-' || is_digit(first_byte)) {
+            match (read_number(parser, start)) {
+                case Ok(bool is_float): {
+                    if (is_float) {
+                        done.push(NODE_FLOAT);
+                    } else {
+                        done.push(NODE_INT);
                     }
-                    case Err(Error failure): {
-                        return false;
-                    }
+                    done.push(parser.mantissa);
                 }
-            } else if (has_word(text, start, "true")) {
-                node = add_node(doc, NODE_BOOL, 1, 0);
-            } else if (has_word(text, start, "false")) {
-                node = add_node(doc, NODE_BOOL, 0, 0);
-            } else if (has_word(text, start, "null")) {
-                node = add_node(doc, NODE_NULL, 0, 0);
-            } else {
-                return false;
+                case Err(Error failure): {
+                    return -1;
+                }
             }
+        } else if (first_byte == 't' && has_word(text, start, "true")) {
+            done.push(NODE_BOOL);
+            done.push(1);
+        } else if (first_byte == 'f' && has_word(text, start, "false")) {
+            done.push(NODE_BOOL);
+            done.push(0);
+        } else if (first_byte == 'n' && has_word(text, start, "null")) {
+            done.push(NODE_NULL);
+            done.push(0);
+        } else {
+            return -1;
         }
         bool is_closing = true;
         while (is_closing) {
+            int next_at = positions[next];
             if (open.size() == 0) {
-                return positions[parser.next] >= text_length;
+                if (next_at < text_length) {
+                    return -1;
+                }
+                __list_put(positions, place, done, 0);
+                return place;
             }
-            int container = open[open.size() - 1];
-            bool is_object = doc.kinds[container] == NODE_OBJECT;
-            pending.push(node);
-            int next_at = positions[parser.next];
             if (next_at >= text_length) {
-                return false;
+                return -1;
             }
-            parser.next = parser.next + 1;
+            next = next + 1;
             int delimiter = text.byte_at(next_at);
             if (delimiter == ',') {
                 is_key_expected = is_object;
                 is_closing = false;
-            } else if (is_object && delimiter == '}' || !is_object && delimiter == ']') {
-                open.pop();
-                close_container(doc, container, pending, marks.pop());
-                node = container;
+            } else if (is_object && delimiter == '}') {
+                int mark = -1 - open.pop();
+                drop_repeats(parser, done, mark);
+                int size = done.size() - mark;
+                __list_put(positions, place, done, mark);
+                done.push(NODE_OBJECT | size / 4 << 3);
+                done.push(place);
+                place = place + size;
+            } else if (!is_object && delimiter == ']') {
+                int mark = open.pop();
+                int size = done.size() - mark;
+                __list_put(positions, place, done, mark);
+                done.push(NODE_ARRAY | size / 2 << 3);
+                done.push(place);
+                place = place + size;
             } else {
-                return false;
+                return -1;
             }
+            is_object = open.size() > 0 && open[open.size() - 1] < 0;
         }
     }
 }
 
-/* The node of the string whose opening quote is the next entry, or -1 when an
- * escape in it is bad. */
-int note_string(Parser parser, Doc doc) {
-    int open = parser.positions[parser.next];
-    int closing = parser.positions[parser.next + 1];
-    parser.next = parser.next + 2;
+/* Move the elements of `from` at `start` and after to `list`, over as many that
+ * are there from `place` on. */
+prim void __list_put(List<int> list, int place, List<int> from, int start);
+
+// The node of a string between its quotes, onto `done`.
+void note_string(Parser parser, List<int> done, int from, int closing) {
     if (!has_escapes(parser, closing)) {
-        return add_node(doc, NODE_STR, open, closing);
+        done.push(NODE_STR | closing << 3);
+        done.push(from);
+        return;
     }
-    bytes out = [];
-    if (!did_unescape(parser, open + 1, out)) {
-        return -1;
+    int start = 0;
+    if (parser.next_decoded > 0) {
+        start = parser.decoded_ends[parser.next_decoded - 1];
     }
-    return add_node(doc, NODE_ESCAPED, open, closing);
+    done.push(NODE_ESCAPED | parser.decoded_ends[parser.next_decoded] << 3);
+    done.push(start);
+    parser.next_decoded = parser.next_decoded + 1;
 }
 
-/* Move the nodes of `container`, everything in `pending` from `mark` on, to
- * the end of `children`. */
-void close_container(Doc doc, int container, List<int> pending, int mark) {
-    List<int> children = doc.children;
-    int first = children.size();
-    doc.data[container] = first;
-    if (doc.kinds[container] == NODE_OBJECT) {
-        add_members(doc, pending, mark);
-        doc.counts[container] = (children.size() - first) / 2;
-    } else {
-        for (int entry in mark .. pending.size()) {
-            children.push(pending[entry]);
-        }
-        doc.counts[container] = children.size() - first;
-    }
-    while (pending.size() > mark) {
-        pending.pop();
-    }
-}
-
-/* An object's keys and values onto `children`: a repeated key stays where it
- * first was and takes the later value, which is what an `OrderedMap` does. */
-void add_members(Doc doc, List<int> pending, int mark) {
-    List<int> children = doc.children;
-    int first = children.size();
-    bool is_pairwise = (pending.size() - mark) / 2 <= PAIRWISE_KEYS;
+/* Of the members of an object, which are in `done` from `mark` on, take out
+ * those whose key was there before: it stays where it first was and takes the
+ * later value, which is what an `OrderedMap` does. */
+void drop_repeats(Parser parser, List<int> done, int mark) {
+    int size = done.size();
+    bool is_compared = size - mark <= 4 * COMPARED_KEYS;
     int entry = mark;
-    while (is_pairwise && entry < pending.size()) {
-        is_pairwise = doc.kinds[pending[entry]] == NODE_STR;
-        entry = entry + 2;
+    while (is_compared && entry < size) {
+        is_compared = (done[entry] & 7) == NODE_STR;
+        entry = entry + 4;
     }
-    Map<str, int> slots = {};
+    Map<str, int> places = {};
+    /* One bit for each key so far, chosen by what it spells: a key whose bit
+     * is not set yet is a new one. */
+    int seen = 0;
+    int kept = mark;
     entry = mark;
-    while (entry < pending.size()) {
-        int key = pending[entry];
-        int slot = -1;
-        if (is_pairwise) {
-            slot = find_key(doc, first, key);
+    while (entry < size) {
+        int found = -1;
+        if (is_compared) {
+            int bit = key_bit(parser.text, done[entry + 1], done[entry] >> 3);
+            if ((seen & bit) != 0) {
+                found = find_key(parser.text, done, mark, kept, entry);
+            }
+            seen = seen | bit;
         } else {
-            str name = string_at(doc, key);
-            match (slots.get(name)) {
-                case Some(int found): {
-                    slot = found;
+            str name = key_text(parser, done, entry);
+            match (places.get(name)) {
+                case Some(int place): {
+                    found = place;
                 }
                 case None: {
-                    slots.set(name, children.size());
+                    places.set(name, kept);
                 }
             }
         }
-        if (slot < 0) {
-            children.push(key);
-            children.push(pending[entry + 1]);
+        if (found >= 0) {
+            done[found + 2] = done[entry + 2];
+            done[found + 3] = done[entry + 3];
         } else {
-            children[slot + 1] = pending[entry + 1];
+            if (kept < entry) {
+                done[kept] = done[entry];
+                done[kept + 1] = done[entry + 1];
+                done[kept + 2] = done[entry + 2];
+                done[kept + 3] = done[entry + 3];
+            }
+            kept = kept + 4;
         }
-        entry = entry + 2;
+        entry = entry + 4;
+    }
+    while (done.size() > kept) {
+        done.pop();
     }
 }
 
-/* Where in `children`, from `first` on, a key spells what the unescaped key
- * `key` does, or -1. */
-int find_key(Doc doc, int first, int key) {
-    int from = doc.data[key] + 1;
-    int length = doc.counts[key] - from;
-    int slot = first;
-    while (slot < doc.children.size()) {
-        int other = doc.children[slot];
-        int other_from = doc.data[other] + 1;
-        if (doc.counts[other] - other_from == length && is_same_bytes(doc.text, from, doc.text, other_from, length)) {
-            return slot;
+str key_text(Parser parser, List<int> done, int entry) {
+    if ((done[entry] & 7) == NODE_STR) {
+        return parser.text.substr(done[entry + 1], done[entry] >> 3);
+    }
+    return parser.decoded.substr(done[entry + 1], done[entry] >> 3);
+}
+
+/* One of 64 bits for the key in `text` from `from` to `end`: the same wherever
+ * in the text the key is. */
+int key_bit(str text, int from, int end) {
+    int length = end - from;
+    int last = 0;
+    if (end >= 8) {
+        last = text.word_at(end - 8);
+        if (length >= 8) {
+            last = last ^ text.word_at(from).wrapping_mul(0x2545_F491_4F6C_DD1D);
+        } else {
+            // What is before the key goes out.
+            last = last >> 8 * (7 - length) >> 8 & (1 << 8 * length) - 1;
         }
-        slot = slot + 2;
+    } else {
+        for (int offset in 0 .. length) {
+            last = last | text.byte_at(from + offset) << 8 * offset;
+        }
+    }
+    return 1 << ((length ^ last).wrapping_mul(0x1E37_79B9_7F4A_7C15) >> 58 & 63);
+}
+
+/* Where in `done`, from `mark` up to `kept`, a key spells what the one at
+ * `entry` does, or -1. None of them has an escape. */
+int find_key(str text, List<int> done, int mark, int kept, int entry) {
+    int from = done[entry + 1];
+    int length = (done[entry] >> 3) - from;
+    int place = mark;
+    while (place < kept) {
+        int other = done[place + 1];
+        if ((done[place] >> 3) - other == length && is_same_bytes(text, from, text, other, length)) {
+            return place;
+        }
+        place = place + 4;
     }
     return -1;
 }

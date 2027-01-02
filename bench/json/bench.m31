@@ -158,46 +158,48 @@ json.Doc opened(str text) {
     }
 }
 
-// `walk` through a `json.Cursor`, decoding every value and key.
+/* The same checksum through a `json.Cursor`. Every cursor is built in the
+ * frame that uses it, so the walk makes no object for a value but the text of
+ * a string. */
 Checksum walk_doc(json.Doc document) {
     Checksum sum = Checksum();
-    List<json.Cursor> pending = [document.root()];
-    while (pending.size() > 0) {
-        json.Cursor node = pending.pop();
-        sum.nodes = sum.nodes + 1;
-        match (node.kind()) {
-            case Null: {
-            }
-            case Bool: {
-            }
-            case Int: {
-                sum.ints = sum.ints.wrapping_add(node.integer().or(0));
-            }
-            case Float: {
-                sum.floatbits = sum.floatbits.wrapping_add(node.number().or(0.0).to_bits());
-            }
-            case Str: {
-                sum.strbytes = sum.strbytes + node.text().or("").size();
-            }
-            case Array: {
-                push_children(pending, node);
-            }
-            case Object: {
-                for (str key in node.keys()) {
-                    sum.strbytes = sum.strbytes + key.size();
-                }
-                push_children(pending, node);
-            }
-        }
-    }
+    add_value(sum, stack(document.root()));
     return sum;
 }
 
-void push_children(List<json.Cursor> pending, json.Cursor node) {
+void add_value(Checksum sum, json.Cursor node) {
+    sum.nodes = sum.nodes + 1;
+    match (node.kind()) {
+        case Null: {
+        }
+        case Bool: {
+        }
+        case Int: {
+            sum.ints = sum.ints.wrapping_add(node.integer().or(0));
+        }
+        case Float: {
+            sum.floatbits = sum.floatbits.wrapping_add(node.number().or(0.0).to_bits());
+        }
+        case Str: {
+            sum.strbytes = sum.strbytes + node.text().or("").size();
+        }
+        case Array: {
+            add_children(sum, node);
+        }
+        case Object: {
+            for (str key in node.keys()) {
+                sum.strbytes = sum.strbytes + key.size();
+            }
+            add_children(sum, node);
+        }
+    }
+}
+
+void add_children(Checksum sum, json.Cursor node) {
     for (int index in 0 .. node.size()) {
-        match (node.at(index)) {
+        match (stack(node.at(index))) {
             case Some(json.Cursor child): {
-                pending.push(child);
+                add_value(sum, child);
             }
             case None: {
                 trap("no child at " + index.to_str());

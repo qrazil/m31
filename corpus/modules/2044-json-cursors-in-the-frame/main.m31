@@ -1,0 +1,115 @@
+import encoding.json;
+
+/* A `json.Doc` read with every cursor built in the frame, and repeated keys in
+ * objects of every size: what the document keeps has to be what `json.parse`
+ * keeps. */
+
+json.Doc opened(str text) {
+    match (json.parse_doc(text)) {
+        case Ok(json.Doc document): {
+            return document;
+        }
+        case Err(json.Error failure): {
+            trap(failure.to_str());
+        }
+    }
+}
+
+str written(json.Value value) {
+    match (json.stringify(value)) {
+        case Ok(str text): {
+            return text;
+        }
+        case Err(json.Error failure): {
+            return failure.to_str();
+        }
+    }
+}
+
+str parsed(str text) {
+    match (json.parse(text)) {
+        case Ok(json.Value value): {
+            return written(value);
+        }
+        case Err(json.Error failure): {
+            return failure.to_str();
+        }
+    }
+}
+
+int sum(json.Cursor node) {
+    int total = node.integer().or(0);
+    for (int index in 0 .. node.size()) {
+        match (stack(node.at(index))) {
+            case Some(json.Cursor child): {
+                total = total + sum(child);
+            }
+            case None: {
+                trap("no entry");
+            }
+        }
+    }
+    return total;
+}
+
+json.Doc doc = opened("{\"a\": [1, 2, {\"b\": 3}], \"long name of a member\": \"x\\ty\", \"k\\u0065y\": 40, \"\": null}");
+json.Cursor root = stack(doc.root());
+print(sum(root));
+match (stack(root.get("a"))) {
+    case Some(json.Cursor items): {
+        print(items.size());
+        match (stack(items.at(2))) {
+            case Some(json.Cursor last): {
+                print(last.keys().join(","));
+            }
+            case None: {
+                print("none");
+            }
+        }
+        print(items.get("a").is_none());
+        print(items.at(3).is_none());
+        print(items.at(-1).is_none());
+    }
+    case None: {
+        print("none");
+    }
+}
+List<str> names = ["key", "long name of a member", "long name of a membeR", "", "b"];
+for (str name in names) {
+    match (stack(root.get(name))) {
+        case Some(json.Cursor found): {
+            print("[" + name + "] " + written(found.to_value()) + " " + found.text().or("-"));
+        }
+        case None: {
+            print("[" + name + "] none");
+        }
+    }
+}
+// Objects of 1 to 150 members, in which every `period`-th key is one before.
+bool is_same = true;
+List<int> periods = [2, 3, 7, 1000];
+List<str> stems = ["", "a", "seven_7", "a stem longer than eight "];
+for (int members in 1 .. 150) {
+    for (int period in periods) {
+        for (str stem in stems) {
+            List<str> parts = [];
+            for (int member in 0 .. members) {
+                int number = member;
+                if (member % period == period - 1) {
+                    number = member / 2;
+                }
+                parts.push("\"" + stem + number.to_str() + "\":" + member.to_str());
+            }
+            str text = "[0,{" + parts.join(",") + "},{\"last\":[]}]";
+            is_same = is_same && written(opened(text).root().to_value()) == parsed(text);
+            str escaped = text.split("\"" + stem + "1").join("\"" + stem + "\\u0031");
+            is_same = is_same && written(opened(escaped).root().to_value()) == parsed(text);
+        }
+    }
+}
+print(is_same);
+// The smallest documents, whose nodes take as much room as their index.
+List<str> small = ["1", "[]", "{}", "\"\"", "[[]]", "[1]", "{\"\":1}", "{\"\":{\"\":{}}}", "[[[1,2],3],[4]]", "{\"a\":1,\"a\":[2]}", "{\"a\":1,\"a\":2,\"b\":3,\"a\":4}", "{\"é\":1,\"b\":2,\"é\":3,\"b\":4}", " null "];
+for (str text in small) {
+    print(written(opened(text).root().to_value()));
+}

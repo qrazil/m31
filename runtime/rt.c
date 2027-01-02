@@ -1710,6 +1710,22 @@ void rt_list_room(Obj *o, int64_t n) {
     l->cap = n;
 }
 
+/* The elements of `from` at `start` and after leave it, and go over those of
+ * `o` from `place` on, which are as many. None of them is a reference. */
+void rt_list_put(Obj *o, int64_t place, Obj *from, int64_t start) {
+    rt_check_mutable(o);
+    rt_check_mutable(from);
+    Lst *l = (Lst *)o;
+    Lst *f = (Lst *)from;
+    int64_t n = f->len - start;
+    if (start < 0 || n < 0 || place < 0 || n > l->len - place || o == from || l->elem != NULL || f->elem != NULL) {
+        rt_trap("internal: list_put");
+    }
+    if (n == 0) return;
+    memcpy(l->data + place, f->data + start, (size_t)n * sizeof(int64_t));
+    f->len = start;
+}
+
 void rt_list_push_ref(Obj *o, int64_t v) {
     rt_check_mutable(o);
     Lst *l = (Lst *)o;

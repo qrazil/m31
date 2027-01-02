@@ -2060,6 +2060,7 @@ extern const TypeInfo rt_insmap_type;
 Obj    *rt_insmap_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
 /* lib/encoding/json.m31 (rt.c). */
 void    rt_list_room(Obj *l, int64_t n); /* capacity for `n` elements of one slot */
+void    rt_list_put(Obj *l, int64_t place, Obj *from, int64_t start); /* no references */
 void    rt_list_take(Obj *l, Obj *from, int64_t start);
 void    rt_map_take(Obj *m, Obj *names, int64_t start, Obj *values);
 
