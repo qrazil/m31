@@ -11,7 +11,7 @@ my-app/
   README.md                what it is, build, test, layout, release
   RENAMES.md               one entry per release: what moved or was renamed
   my_app.m31               entry point(s), at the root
-  core/MA_core.m31         source, grouped in folders of your choosing
+  core/MA_core.m31         source, in folders by topic (below)
   tests/t_core.m31         one entry point per test, named t_*.m31
   tests/test.sh            the single way to run every check
   scripts/build.sh         build helpers; no tests live here
@@ -47,6 +47,43 @@ release workflow that only tests and publishes the source.
   (a diamond is fine; a conflict or a cycle is an error naming the chain).
 - **CI pins the toolchain** with `M31_REF` (a release tag of this repository)
   in both workflows. Moving it is a commit of its own.
+
+## Where code goes
+
+**Folders are topics, file names end in the kind.** The folder says what the
+code is about, the ending says what the file does, and both read the same in
+every project:
+
+```
+config/NR_config.m31          settings
+books/NR_books_types.m31      data
+books/NR_books_store.m31      reads and saves it
+books/NR_books_api.m31        requests from outside
+books/NR_books_page.m31       what the user sees
+pdf/PDF_parse.m31             no data to save and no page: names of its own
+```
+
+- A topic has only the endings it needs. A small project is one folder, `core/`.
+- `core/` holds logic and never imports `ui/`.
+- No `utils`, `helpers` or `common`: the name has to say what is inside.
+- One kind across all topics is a search: `*_api.m31`.
+
+**One file, one job.** One sentence without "and" describes it. Above 1000
+lines, look for a second job to move out. Generated tables are exempt.
+
+**The order in a file:** what the file is for, imports, constants, types with
+their methods, public functions, private helpers.
+
+**The entry point stays small:** it reads the arguments, connects the parts and
+runs them.
+
+**The README has a "Where to look" table**, from a task to a folder or file
+("add a page", `books/NR_books_page.m31`).
+
+**Every project has `./dev` and `TOOLS.md`.** `./dev help` lists what can be
+run; `TOOLS.md` says what each tool is for.
+
+New code follows this. Older projects move to it when their code is reviewed.
 
 ## Versions
 

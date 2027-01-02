@@ -22,10 +22,19 @@ HEAPWATCH_DIR=$(mktemp -d)
 export M31_HEAPWATCH_DIR=$HEAPWATCH_DIR
 trap 'rm -rf "$HEAPWATCH_DIR"' EXIT
 
+# For a machine that is lost in the middle of a run, as on GitHub, where the
+# log so far is all there is: when a gate began, and with what memory.
+at_start() {
+    local free=
+    [ -r /proc/meminfo ] && free=$(awk '/^MemAvailable/ { printf ", %d MB free", $2 / 1024 }' /proc/meminfo)
+    printf '[%s%s] ' "$(date +%H:%M:%S)" "$free"
+}
+
 fail=0
 run() {
     local name=$1
     shift
+    at_start
     printf '%-28s' "$name"
     local out rc
     # Every gate has a hard time limit (GATE_LIMIT seconds, default 60 min --

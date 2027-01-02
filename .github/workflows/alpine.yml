@@ -5,6 +5,16 @@ name: Alpine (musl)
 # job container: JS actions (checkout) need glibc node on the host, and this
 # way the container is only the thing under test. release.yml reuses the same
 # script for the musl release assets.
+#
+# --ulimit core=1: no core dumps. Hundreds of corpus programs trap on purpose,
+# and the host starts an `apport` for each dump, outside the container. For a
+# program in a container on ubuntu-24.04-arm one takes more than 5 s of CPU
+# time and some 100 MB; they came in faster than they ended and took all of the
+# machine's memory. A limit of 0 does not stop them: where core_pattern is a
+# pipe, Linux leaves the dump out for a limit of exactly 1 byte
+# (fs/coredump.c).
+# --memory: a test that runs away is killed in the container and fails its
+# gate; without a limit it takes the machine and the log with it.
 
 on:
   push:
@@ -30,4 +40,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run every gate in alpine:3.22
         run: |
-          docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh scripts/ci-alpine.sh gates
+          docker run --rm --ulimit core=1 --memory 12g --memory-swap 12g \
+            -v "$PWD:/w" -w /w alpine:3.22 sh scripts/ci-alpine.sh gates
