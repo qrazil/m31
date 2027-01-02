@@ -55,6 +55,7 @@ mod map_loops;
 mod math_builtins;
 mod memory;
 mod methods;
+mod missing;
 mod native;
 mod parser;
 mod pieces;

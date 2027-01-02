@@ -355,7 +355,9 @@ dependency with the same name under one root are an error. `m31c -fmt [--check]
 `.m31-deps`, `.git` and `target`. With `--fix` it also writes `const` before
 each parameter the function never changes (§4.2), and before a method that
 never changes the object it is called for. It does not mark the methods of an
-interface.
+interface, nor a parameter for which some call in the program would then need
+a lock (§4.2). `m31c -lint` reports the same places as `missing const`; the
+compiler accepts a program without them.
 
 Module names are therefore unique across a program: two files called
 `util.m31` in different directories are a collision rather than two modules,
@@ -2143,7 +2145,21 @@ for (int i in 0 .. n)            { ... }      // 0, 1, .. n-1
 
 **Over a collection.** Iterates an `Array`, a `List` or a `bytes` — whose
 elements are `int`s (§3.10). The loop variable is a fresh binding each
-iteration and is **borrowed** from the collection; it is not a copy.
+iteration and is **borrowed** from the collection; it is not a copy. So a
+change through it is a change of the element, and the variable itself cannot be
+assigned:
+
+```c
+for (Box box in boxes) {
+    box.count = 2;              // boxes[i].count is 2
+    box = Box(3);               // error: write boxes[i] = Box(3) in a counting loop
+}
+```
+
+Where the collection is `const` — a parameter, a local, a module constant, a
+`const` block, a part of any of them — the elements are too, and the change is
+refused. A loop over a piece (§3.9b) changes the objects its source has, as
+`piece[i].count = 2` does. Maps follow the same rule, below.
 
 Mutating the collection's length while iterating it is not defined and is not
 checked. Do not.
@@ -2200,10 +2216,9 @@ where `a >= b` runs the body no times; `0 .. 0` is empty and so is `7 .. 2`.
     with one meaning; a step is a second rule that every reader then has to
     check for, and a loop that needs one is a `while`. Walking backwards is
     `for (int k in 0 .. n)` with `int i = n - 1 - k;`, or a `while`.
-  - **The counter belongs to the loop.** It cannot be assigned — the body
-    gets the same `const` binding a collection's loop variable gets — and
-    the loop advances it before the body runs, so `continue` cannot skip
-    past it.
+  - **The counter belongs to the loop.** It cannot be assigned, like
+    every loop variable, and the loop advances it before the body runs, so
+    `continue` cannot skip past it.
 
 That last point is the reason this exists rather than a shorthand for the
 `while` it replaces. Written by hand the increment is the body's **last**

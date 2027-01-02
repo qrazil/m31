@@ -22,7 +22,7 @@ use crate::front::parser::Parser;
 
 /// A diagnostic plus the file it came from. With several modules a bare
 /// line:col does not identify anything.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Located {
     pub path: String,
     pub diag: Diag,

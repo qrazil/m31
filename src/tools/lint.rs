@@ -4,7 +4,11 @@
 //!
 //! Parse-only, like `fmt`: it has to work on a program that does not
 //! typecheck, and on a program whose imports are not on disk (an extracted
-//! repo). It prints findings and an exit code and edits nothing -- except
+//! repo). The one finding that needs the whole program is a missing `const`
+//! (src/tools/fix.rs). Where the program does not compile, that one is left
+//! out and a note says so; the rest and the exit code do not change.
+//!
+//! It prints findings and an exit code and edits nothing -- except
 //! under `--fix`, which rewrites runs of `//` lines into block comments (the
 //! only rule that has a mechanical fix) and touches nothing else.
 //!
@@ -24,8 +28,9 @@
 
 use crate::front::ast::{bare, Args, Expr, Func, MatchArm, Param, Program, Stmt, Ty};
 use crate::front::diag::Span;
-use crate::tools::cli;
+use crate::tools::{cli, fix::const_params};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -43,6 +48,7 @@ pub enum Kind {
     ModuleName,
     BooleanName,
     CommentBlock,
+    MissingConst,
 }
 
 impl Kind {
@@ -62,6 +68,7 @@ impl Kind {
             Kind::ModuleName => "module name",
             Kind::BooleanName => "boolean name",
             Kind::CommentBlock => "comment block",
+            Kind::MissingConst => "missing const",
         }
     }
 }
@@ -1030,6 +1037,14 @@ comment blocks (finding kind \"comment block\"):
   run). One line, a trailing comment and a `// ----` divider are fine.
   --fix rewrites the runs in place, line for line
 
+missing const (finding kind \"missing const\"):
+  a parameter that the function never changes, keeps or returns says const,
+  and so does a method that never changes its object. Needs the program the
+  file is part of: give the whole project, m31c -lint . and a file that is
+  part of no program that compiles is named in a note instead. No finding
+  where a call passes something that could be a second name for the
+  argument, which the compiler would have to lock. m31c -fmt --fix writes it
+
 --summary prints a count per kind (\"boolean name\" included) and the
 twelve most common names";
 
@@ -1064,23 +1079,29 @@ fn check(opts: Opts, summary: bool, fix: bool, inputs: &[String]) -> std::proces
 
     let mut all: Vec<Finding> = Vec::new();
     let mut unparsed = 0;
-    for path in &files {
-        let Ok(mut src) = std::fs::read_to_string(path) else {
-            eprintln!("cannot read {path}");
-            unparsed += 1;
-            continue;
-        };
-        if fix {
+    if fix {
+        // Before anything else is asked, which goes by line and column.
+        for path in &files {
+            let Ok(src) = std::fs::read_to_string(path) else {
+                continue; // reported below
+            };
             let fixed = fix_comments(&src);
             if fixed != src {
                 if let Err(e) = std::fs::write(path, &fixed) {
                     eprintln!("cannot write {path}: {e}");
                     unparsed += 1;
-                    continue;
                 }
-                src = fixed;
             }
         }
+    }
+    let paths: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+    let (mut missing, failed) = const_params(&paths);
+    for (path, file) in files.iter().zip(&paths) {
+        let Ok(src) = std::fs::read_to_string(path) else {
+            eprintln!("cannot read {path}");
+            unparsed += 1;
+            continue;
+        };
         let module = crate::resolve::modules::module_name(path);
         let prog = match parse(&src, &module) {
             Ok(p) => p,
@@ -1091,7 +1112,19 @@ fn check(opts: Opts, summary: bool, fix: bool, inputs: &[String]) -> std::proces
             }
         };
         let named = check_module_name(path, &prog, &opts);
-        for f in named.into_iter().chain(lint(&prog, &src, &opts)) {
+        let consts = missing.remove(file).unwrap_or_default();
+        let consts = consts.into_iter().map(|m| Finding {
+            line: m.span.line,
+            col: m.span.col,
+            kind: Kind::MissingConst,
+            reason: m.text(),
+            name: m.name,
+            suggestion: None,
+        });
+        for f in (named.into_iter())
+            .chain(lint(&prog, &src, &opts))
+            .chain(consts)
+        {
             let hint = f
                 .suggestion
                 .as_ref()
@@ -1117,6 +1150,17 @@ fn check(opts: Opts, summary: bool, fix: bool, inputs: &[String]) -> std::proces
             .map(|(n, c)| format!("{n}:{c}"))
             .collect();
         eprintln!("  most common: {}", shown.join(" "));
+    }
+    if let Some((_, first)) = failed.first() {
+        eprintln!(
+            "not looked for a missing `const` in {} file(s), which are part of no program \
+             that compiles; the first: {}:{}:{}: {}",
+            failed.len(),
+            first.path,
+            first.diag.span.line,
+            first.diag.span.col,
+            first.diag.msg
+        );
     }
     eprintln!(
         "{} finding(s) in {} file(s); {unparsed} file(s) did not parse",

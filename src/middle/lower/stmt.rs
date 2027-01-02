@@ -195,8 +195,8 @@ impl Lowerer {
                     }
                     return Err(self.unknown_variable(name, *span));
                 };
-                // First, since a map's value is a loop variable whose fields may
-                // be set, so it is not bound as a constant.
+                // First, since a loop variable is bound as a constant only where
+                // what the loop goes over is one.
                 if self.loop_vars.iter().any(|v| v == name) {
                     return Err(Diag::new(
                         *span,
@@ -675,8 +675,7 @@ impl Lowerer {
     /// that loop (`apps/tui` §4, `apps/git` §8, `apps/markdown` §1.2), and
     /// it is not a mistake the compiler can catch after the fact.
     ///
-    /// The counter is bound `const`, like any other loop variable, so the
-    /// body cannot assign it either.
+    /// The counter is bound `const`, so the body cannot assign it either.
     ///
     /// Both bounds are evaluated ONCE, left then right, before the loop --
     /// so `for (int i in 0 .. xs.size())` measures once, and pushing inside
@@ -925,6 +924,8 @@ impl Lowerer {
             self.owned.pop();
             return Err(Diag::new(span, self.mismatch(ty, elem)));
         }
+        // What the variable refers to is a part of the collection.
+        let is_const = self.refuse_const_write(iter, span).is_err();
         if coll.owned {
             self.stmt_temps.retain(|t| *t != coll.val());
         } else {
@@ -1040,7 +1041,7 @@ impl Lowerer {
         self.scopes
             .last_mut()
             .unwrap()
-            .insert(name.to_string(), (ty, e, true));
+            .insert(name.to_string(), (ty, e, is_const));
         self.loop_vars.push(name.to_string());
 
         self.loops.push(LoopCtx {

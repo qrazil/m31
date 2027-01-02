@@ -604,16 +604,39 @@ wherever the interface does.
 
 ## Writing `const` is not left to taste
 
-A parameter the function never changes has to say `const`, so that there is
-one way to write a function, and so that a change that takes the speed away
-fails to compile instead of only getting slower.
+Decided by the owner on 2027-01-02: the compiler never refuses a program
+because a `const` is missing. It is a finding of the linter, and CI fails on
+findings, so there is one way to write a function and a change that takes the
+speed away is seen. Whoever runs the compiler alone is free to leave the word
+out, or to take it away again. A `const` that is written is checked as always.
 
-`m31c -fmt --fix` writes the word. It asks the same walk as the error
-(`missing`, src/middle/views.rs), with one difference: an interface method
-that does not say `const` may do anything to its arguments, whatever the
-types in this program do, since a library does not know who will implement
-it. Marks that are there already do not change the answer, so one run finds
-everything. With `--check` it only reports.
+`m31c -lint` reports a parameter the function never changes, as `missing
+const`, and `m31c -fmt --fix` writes the word; with `--check` it only reports.
+Both ask `missing` (src/middle/views.rs), which is the walk that checks a
+written `const`, with one difference: an interface method that does not say
+`const` may do anything to its arguments, whatever the types in this program
+do, since a library does not know who will implement it.
+
+**They are silent where the word would cost something.** At `draw(editor,
+editor.page)`, where `draw` changes the page through the editor, a `const
+Page page` makes the compiler lock the page for the call, and the change
+traps. So a parameter is left out if one call in the program would need a lock
+for it, also a call through an interface. That is not a second set of rules:
+`missing` writes the marks into a copy of the program and asks the function
+that places the locks (`clashes`).
+
+Marks have an effect on each other, since a view that is handed on needs no
+second lock. The search starts with every mark, takes away those that need a
+lock, and asks again until none does. A mark can only take away the lock of
+another, never cause one, so what is left is the largest set without a lock,
+it does not depend on an order, and a second run finds nothing new.
+
+"One call in the program" means the programs that were given: a file is asked
+about in every program it was found part of, and one of them is enough to
+leave a parameter out. So give the linter the whole project, with its tests:
+`m31c -lint .`. A library linted alone does not show how others call it. The
+rest of the linter still only parses. Where a file is part of no program that
+compiles, this one finding is left out and a note on stderr says so.
 
 It leaves alone: a parameter of a generic function, which is a view for every
 type it may be used with or for none; one the body assigns; one whose type
@@ -621,10 +644,6 @@ cannot change or can hold a resource; a `prim`; a lambda; and a method a type ha
 nobody wrote. A method that never changes the object it is called for gets
 `const` in front of its result type. It does not mark interface methods: that
 promise binds code that is not written yet, so a person makes it.
-
-The error itself is off. It is switched on for everybody after the fixer has
-been over the library and the programs; until then the environment variable
-`M31C_CONST=error` turns it on for tests.
 
 ## What a view costs the strict way
 

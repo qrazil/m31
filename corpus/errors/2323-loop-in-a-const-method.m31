@@ -1,0 +1,15 @@
+type Box {
+    int number;
+}
+
+type Shelf {
+    Array<Box> boxes;
+}
+
+const void Shelf.reset() {
+    for (Box box in boxes) {
+        box.number = 0;
+    }
+}
+
+Shelf([Box(1)]).reset();

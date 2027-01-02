@@ -1,0 +1,8 @@
+type Box {
+    int number;
+}
+
+const List<Box> BOXES = [Box(1)];
+for (Box box in BOXES) {
+    box.number = 0;
+}
