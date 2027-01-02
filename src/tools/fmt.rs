@@ -868,6 +868,28 @@ impl Fmt {
                 self.depth -= 1;
                 self.line("}");
             }
+            Stmt::ForMap {
+                key,
+                val,
+                iter,
+                body,
+                span,
+            } => {
+                let var = |v: &Option<LoopVar>| match v {
+                    Some(v) => format!("{} {}", self.ty(v.ty), v.name),
+                    None => "_".to_string(),
+                };
+                self.line(&format!(
+                    "for ({}, {} in {}) {{",
+                    var(key),
+                    var(val),
+                    self.expr(iter)
+                ));
+                self.depth += 1;
+                self.block(body, self.body_close(*span));
+                self.depth -= 1;
+                self.line("}");
+            }
             Stmt::ConstBlock { names, body, span } => {
                 let names: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
                 self.line(&format!("const {} {{", names.join(", ")));
@@ -1237,6 +1259,7 @@ fn stmt_span(s: &Stmt) -> Span {
         | Stmt::Spawn { span, .. }
         | Stmt::While { span, .. }
         | Stmt::ForIn { span, .. }
+        | Stmt::ForMap { span, .. }
         | Stmt::ForRange { span, .. }
         | Stmt::If { span, .. }
         | Stmt::ConstBlock { span, .. } => *span,

@@ -1,0 +1,23 @@
+// Letting go of something may run code that changes the map.
+type Trace {
+    Map<str, int> seen;
+}
+
+void Trace.drop() {
+    seen.set("gone", 1);
+}
+
+type Owner {
+    Option<Trace> trace;
+}
+
+void look(Map<str, int> ages, Owner owner) {
+    for (str name, _ in ages) {
+        print(name);
+        owner.trace = Option<Trace>.None;
+        print("not reached");
+    }
+}
+
+Map<str, int> ages = {"zoe": 3};
+look(ages, Owner(Option<Trace>.Some(Trace(ages))));

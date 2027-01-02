@@ -1,0 +1,4 @@
+corpus/errors/2312-map-loop-one-name-twice.m31:2:16: `word` names both the key and the value; rename one
+  |
+2 | for (str word, str word in words) {
+  |                ^

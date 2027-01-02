@@ -1,0 +1,21 @@
+// The loop in the function is over, the one around its call is not.
+type Table {
+    OrderedMap<str, int> ages;
+}
+
+void Table.add(str name) {
+    for (str other, _ in ages) {
+        if (other == name) {
+            return;
+        }
+    }
+    ages.set(name, 1);
+    print("added " + name);
+}
+
+Table table = Table({"zoe": 3, "ann": 4});
+table.add("bob");
+for (str name, _ in table.ages) {
+    table.add(name);
+    table.add("new");
+}

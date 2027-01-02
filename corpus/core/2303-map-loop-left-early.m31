@@ -1,0 +1,146 @@
+// A loop over a map may be left on every way there is. After that the map is
+// one that no loop goes over: new keys and `clear` work.
+type Table {
+    Map<str, int> plain;
+    OrderedMap<str, int> ordered;
+}
+
+Table filled() {
+    Table out = Table({}, {});
+    for (int i in 0 .. 6) {
+        out.plain.set("k" + i.to_str(), i);
+        out.ordered.set("k" + i.to_str(), i);
+    }
+    return out;
+}
+
+// Grows both tables, which a loop would not let happen.
+void free(Table table, str what) {
+    for (int i in 0 .. 40) {
+        table.plain.set("new" + i.to_str(), i);
+        table.ordered.set("new" + i.to_str(), i);
+    }
+    print(what + " " + table.plain.size().to_str() + " " + table.ordered.size().to_str());
+    table.plain.clear();
+    table.ordered.clear();
+}
+
+void touch(Table table, str key) {
+    table.plain.set(key, 0);
+    table.ordered.set(key, 0);
+}
+
+str by_return(Table table) {
+    for (str key, _ in table.plain) {
+        touch(table, key);
+        for (str other, int number in table.ordered) {
+            touch(table, other);
+            if (number == 3) {
+                return other;
+            }
+        }
+    }
+    return "";
+}
+
+Result<int, str> check(int number) {
+    if (number > 2) {
+        return Result<int, str>.Err("too large");
+    }
+    return Result<int, str>.Ok(number);
+}
+
+Result<int, str> by_question_mark(Table table) {
+    int sum = 0;
+    for (str key, int number in table.ordered) {
+        touch(table, key);
+        for (str other, _ in table.plain) {
+            touch(table, other);
+            sum = sum + check(number)?;
+        }
+    }
+    return Result<int, str>.Ok(sum);
+}
+
+void by_break(Table table) {
+    for (str key, _ in table.plain) {
+        touch(table, key);
+        for (str other, _ in table.plain) {
+            touch(table, other);
+            break;
+        }
+        for (str other, _ in table.ordered) {
+            if (other == "k1") {
+                continue;
+            }
+            touch(table, other);
+        }
+        break;
+    }
+}
+
+int by_const_block(Table table) {
+    for (str key, _ in table.plain) {
+        touch(table, key);
+        const table {
+            for (str other, int number in table.ordered) {
+                if (number == 2) {
+                    return other.size();
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+// The same map in each of ten calls.
+int by_recursion(Table table, int depth) {
+    for (str key, _ in table.ordered) {
+        touch(table, key);
+        if (depth == 0) {
+            return 1;
+        }
+        return 1 + by_recursion(table, depth - 1);
+    }
+    return 0;
+}
+
+Table table = filled();
+print(by_return(table));
+free(table, "return");
+table = filled();
+match (by_question_mark(table)) {
+    case Ok(int sum): {
+        print(sum);
+    }
+    case Err(str why): {
+        print(why);
+    }
+}
+free(table, "question mark");
+table = filled();
+by_break(table);
+free(table, "break");
+table = filled();
+print(by_const_block(table));
+free(table, "const block");
+table = filled();
+print(by_recursion(table, 9));
+free(table, "recursion");
+table = filled();
+for (str key, _ in table.plain) {
+    touch(table, key);
+}
+for (str key, _ in table.ordered) {
+    touch(table, key);
+}
+free(table, "end");
+// A copy made in the loop is a map of its own.
+table = filled();
+for (str key, _ in table.ordered) {
+    OrderedMap<str, int> copy = clone(table.ordered);
+    copy.set(key + " more", 1);
+    copy.clear();
+    table.ordered.set(key, copy.size());
+}
+free(table, "copy");

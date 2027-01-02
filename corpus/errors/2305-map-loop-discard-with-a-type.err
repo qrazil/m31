@@ -1,0 +1,4 @@
+corpus/errors/2305-map-loop-discard-with-a-type.m31:2:20: a discard is written `_` alone, without a type: write `for (K key, _ in m)`, not `for (K key, V _ in m)`
+  |
+2 | for (str name, int _ in ages) {
+  |                    ^

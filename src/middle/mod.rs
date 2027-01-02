@@ -12,6 +12,7 @@ pub mod kept;
 pub mod locks;
 pub mod loops;
 pub mod lower;
+pub mod map_loops;
 pub mod mono;
 pub mod ordered;
 pub mod pieces;

@@ -1,0 +1,4 @@
+corpus/errors/2301-list-loop-two-variables.m31:2:1: only a map has a key and a value; a loop over a List<str> has one variable: `for (str x in ..)`, and `for (int i in 0 .. n)` counts
+  |
+2 | for (int place, str name in names) {
+  | ^

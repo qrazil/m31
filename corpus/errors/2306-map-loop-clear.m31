@@ -1,0 +1,7 @@
+Map<str, int> ages = {"zoe": 3};
+for (str name, _ in ages) {
+    if (name == "zoe") {
+        ages.clear();
+        break;
+    }
+}

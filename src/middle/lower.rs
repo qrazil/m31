@@ -30,6 +30,7 @@ mod flat;
 mod hold;
 mod lambda;
 mod loops;
+mod map_loops;
 mod mathbuiltin;
 pub use mathbuiltin::is_math_builtin;
 mod native;
@@ -100,14 +101,17 @@ struct Sig {
     native: Option<Box<crate::front::ast::NativeDecl>>,
 }
 
-/// An object that an active `const` block froze.
+/// An object that an active `const` block froze, or a map that an active loop
+/// goes over (map_loops.rs). Both end on every way out.
 #[derive(Clone, Copy)]
 struct Frozen {
     obj: Value,
-    /// What `rt_freeze_enter` gave back.
+    /// What `rt_freeze_enter` or `rt_map_enter` gave back.
     took: Value,
     /// The number of the block's own scope, in `owned`.
     scope: usize,
+    /// A loop over the map `obj`, which freezes nothing.
+    walk: bool,
 }
 
 /// One entry per enclosing `while`, so `break` and `continue` know where to
@@ -285,6 +289,8 @@ pub struct Lowerer {
     /// cannot be reassigned -- this is only so the diagnostic can say WHY,
     /// rather than reporting a `const` the reader never wrote.
     loop_vars: Vec<String>,
+    /// The loops over maps that are being lowered, innermost last.
+    map_loops: Vec<map_loops::MapLoop>,
     /// Counter for synthetic names, so nested loops do not collide.
     synth: u32,
     /// Locals that have been moved out of. Any later use is refused.
@@ -875,6 +881,7 @@ pub fn lower_checked(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
         }
         // First, while every instruction still has its line.
         crate::middle::stack_calls::settle(&mut m)?;
+        crate::middle::map_loops::settle(&mut m);
         crate::middle::stack::check(&mut m)?;
         crate::middle::flat::check(&mut m)?;
         crate::middle::pieces::check(&m)?;
@@ -1152,6 +1159,7 @@ impl Lowerer {
             const_params: Vec::new(),
             loops: Vec::new(),
             loop_vars: Vec::new(),
+            map_loops: Vec::new(),
             synth: 0,
             moved: Vec::new(),
             payload_binds: Vec::new(),
@@ -1869,6 +1877,7 @@ fn stmt_span(s: &Stmt) -> Span {
         | Stmt::Break { span, .. }
         | Stmt::Continue { span, .. }
         | Stmt::ForIn { span, .. }
+        | Stmt::ForMap { span, .. }
         | Stmt::ForRange { span, .. }
         | Stmt::Spawn { span, .. }
         | Stmt::SetIndex { span, .. }

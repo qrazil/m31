@@ -258,7 +258,8 @@ fn runtime(func: &str) -> Runtime {
         "rt_list_insert" | "rt_array_put" | "rt_index_set" => Runtime::Puts(2),
         "rt_flat_push" | "rt_flat_put" | "rt_flat_set" => Runtime::Moves,
         "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get" | "rt_chan_recv"
-        | "rt_flat_at" | "rt_flat_pop" | "rt_entry_at" | "rt_key_at" => Runtime::Takes,
+        | "rt_flat_at" | "rt_flat_pop" | "rt_entry_at" | "rt_key_at" | "rt_map_key_at"
+        | "rt_map_val_at" => Runtime::Takes,
         "rt_seq_clone" | "rt_map_clone" | "rt_clone" | "rt_map_keys" | "rt_map_values"
         | "rt_flat_slice" => Runtime::Copies,
         "rt_array_new" | "rt_list_repeat" => Runtime::Fills,
@@ -281,7 +282,9 @@ fn runtime(func: &str) -> Runtime {
         | "rt_arena_unhold" | "rt_stack_drop" | "rt_stack_freeze" | "rt_stack_room"
         | "rt_flat_array" | "rt_flat_reverse" | "rt_flat_new" | "rt_flat_len" | "rt_flat_clear"
         | "rt_flat_truncate" | "rt_flat_reserve" | "rt_flat_sort" | "rt_flat_use"
-        | "rt_flat_done" => Runtime::Reads,
+        | "rt_flat_done" | "rt_map_end" | "rt_map_next" | "rt_map_enter" | "rt_map_leave"
+        // Only until src/middle/map_loops.rs has been over the program.
+        | "rt_map_hold" | "rt_map_drop" | "rt_map_moved" => Runtime::Reads,
         // Text and bytes, one by one: a raw address (`rt_str_data_addr`)
         // says nothing about the object it came from, and is not here.
         "rt_list_put"

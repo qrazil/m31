@@ -1440,13 +1440,13 @@ str run_cmd(List<str> argv) {
                         io.eprint("load: host not idle after " + gate_wait.to_str() + "s; running anyway (marked ungated)");
                     }
                     Map<str, float> got = run_once(scenario_two, sides[side_index], self_bin, scratch);
-                    for (str key in got.keys()) {
+                    for (str key, float sample in got) {
                         match (per[side_index].get(key)) {
                             case Some(List<float> samples): {
-                                samples.push(got.get(key).or(0.0));
+                                samples.push(sample);
                             }
                             case None: {
-                                List<float> first = [got.get(key).or(0.0)];
+                                List<float> first = [sample];
                                 per[side_index].set(key, first);
                             }
                         }
@@ -1461,8 +1461,8 @@ str run_cmd(List<str> argv) {
         int side_index_two = 0;
         while (side_index_two < sides.size()) {
             Map<str, float> medians = {};
-            for (str key2 in per[side_index_two].keys()) {
-                medians.set(key2, median(per[side_index_two].get(key2).or(none_f)));
+            for (str key2, List<float> samples2 in per[side_index_two]) {
+                medians.set(key2, median(samples2));
             }
             med.push(medians);
             side_index_two = side_index_two + 1;
@@ -1471,7 +1471,7 @@ str run_cmd(List<str> argv) {
         /* Error counters: any nonzero median on the head side fails, and so
          * does any error in any round. */
         List<str> error_keys = [];
-        for (str key3 in per[0].keys()) {
+        for (str key3, _ in per[0]) {
             if (key3.ends_with(".err") || key3.ends_with("lost") || key3 == "stuck" || key3.ends_with(".stuck") || key3.ends_with(".bad")) {
                 error_keys.push(key3);
             }

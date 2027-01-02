@@ -1,0 +1,1 @@
+trap: a new key is added while a loop goes over the map; do it after the loop

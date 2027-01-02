@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Per-call microbenchmarks: bench/parity/mathcall/, bench/parity/textcall/.
+# Per-call microbenchmarks: bench/parity/mathcall/, bench/parity/textcall/,
+# bench/parity/maploop/ (per entry of a loop over a map).
 #
 #   bench/parity/callbench.sh [-n N] [-c core] <dir> [label=m31c ...]
 #
@@ -30,7 +31,7 @@ while [ $# -gt 0 ]; do
     case $1 in
         -n) rounds=$2; shift 2 ;;
         -c) core=$2; shift 2 ;;
-        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
         *) break ;;
     esac
 done

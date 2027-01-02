@@ -1,0 +1,4 @@
+OrderedMap<str, int> ages = {"zoe": 3};
+for (int name, _ in ages) {
+    print(name);
+}

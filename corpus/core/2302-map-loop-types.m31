@@ -1,0 +1,178 @@
+// A loop over maps of every kind of key and value, and in every place a map
+// can be.
+interface Shape {
+    int area();
+}
+
+type Square {
+    int side;
+}
+
+int Square.area() {
+    return side * side;
+}
+
+type Line {
+    int length;
+}
+
+int Line.area() {
+    return 0;
+}
+
+enum Color {
+    Red;
+    Mixed(int, str);
+}
+
+// A key with its own `hash`, which answers the same for four keys in a row.
+type Cell {
+    int column;
+    int row;
+}
+
+int Cell.hash() {
+    return column >> 2;
+}
+
+bool Cell.eq(Cell other) {
+    return column == other.column && row == other.row;
+}
+
+OrderedMap<str, Shape> shapes = {};
+for (int i in 0 .. 12) {
+    if (i % 3 == 0) {
+        shapes.set("s" + i.to_str(), Line(i));
+    } else {
+        shapes.set("s" + i.to_str(), Square(i));
+    }
+}
+int area = 0;
+for (str name, Shape shape in shapes) {
+    shapes.set(name, Line(1));
+    area = area + shape.area();
+}
+print(area);
+Map<int, Square> squares = {1: Square(2), 2: Square(3)};
+for (_, Shape shape in squares) {
+    area = area + shape.area();
+}
+print(area);
+OrderedMap<int, Color> colors = {1: Color.Red, 2: Color.Mixed(4, "blue"), 3: Color.Mixed(5, "green")};
+for (int number, Color color in colors) {
+    match (color) {
+        case Red: {
+            print(number.to_str() + " red");
+        }
+        case Mixed(int part, str name): {
+            print(number.to_str() + " " + part.to_str() + name);
+        }
+    }
+}
+OrderedMap<int, bool> flags = {5: true, -2: false, 1: true};
+for (int number, bool is_set in flags) {
+    print(number.to_str() + " " + is_set.to_str());
+}
+OrderedMap<str, float> halves = {"half": 0.5, "quarter": 0.25};
+float half_sum = 0.0;
+for (str name, float half in halves) {
+    halves.set(name, half * 2.0);
+    half_sum = half_sum + half;
+}
+print(half_sum);
+OrderedMap<str, Option<int>> maybe = {"a": Option<int>.Some(1), "b": Option<int>.None};
+for (str name, Option<int> value in maybe) {
+    print(name + value.or(-1).to_str());
+}
+OrderedMap<str, Option<str>> texts = {"a": Option<str>.Some("x"), "b": Option<str>.None};
+for (str name, Option<str> value in texts) {
+    texts.remove(name);
+    print(name + value.or("none"));
+}
+Map<Cell, int> board = {};
+for (int i in 0 .. 40) {
+    board.set(Cell(i % 8, i / 8), i);
+}
+int weight = 0;
+for (Cell cell, int number in board) {
+    if (cell.row * 8 + cell.column != number) {
+        trap("wrong cell");
+    }
+    board.set(Cell(cell.column, cell.row), number + 1);
+    if (cell.row == 4) {
+        board.remove(Cell(cell.column, 4));
+    }
+    weight = weight + number;
+}
+print(weight.to_str() + " " + board.size().to_str());
+OrderedMap<str, List<int>> lists = {"a": [1, 2], "b": [], "c": [3]};
+for (str name, List<int> numbers in lists) {
+    numbers.push(name.size());
+    int sum = 0;
+    for (int number in numbers) {
+        sum = sum + number;
+    }
+    print(name + sum.to_str());
+}
+OrderedMap<str, OrderedMap<str, int>> nested = {"x": {"p": 1, "q": 2}, "y": {}};
+for (str outer, OrderedMap<str, int> inner in nested) {
+    for (str name, int number in inner) {
+        print(outer + name + number.to_str());
+    }
+}
+// Pieces of a longer text as keys and values.
+str line = "one=1;two=2;three=3";
+OrderedMap<str, str> fields = {};
+for (str part in line.split(";")) {
+    int at = part.index_of("=").or(0);
+    fields.set(part.substr(0, at), part.substr(at + 1, part.size()));
+}
+str turned = "";
+for (str name, str value in fields) {
+    fields.remove(name);
+    turned = turned + value + "=" + name + ";";
+}
+print(turned);
+
+// In an arena, and in the frame.
+type Node {
+    int number;
+    OrderedMap<str, Node> next;
+}
+
+int arena_sum() {
+    Arena arena = Arena();
+    Node top = arena.make(Node(0, {}));
+    for (int i in 1 .. 20) {
+        top.next.set("n" + i.to_str(), arena.make(Node(i, {"up": top})));
+    }
+    int sum = 0;
+    for (str name, Node node in top.next) {
+        if (node.number % 2 == 0) {
+            top.next.remove(name);
+        }
+        for (_, Node up in node.next) {
+            sum = sum + node.number + up.next.size();
+        }
+    }
+    return sum;
+}
+
+print(arena_sum());
+
+int frame_sum() {
+    Map<int, int> numbers = stack({1: 10, 2: 20});
+    OrderedMap<str, Square> things = stack({"a": Square(1), "b": Square(2)});
+    int sum = 0;
+    for (int key, int value in numbers) {
+        numbers.set(key, 1);
+        sum = sum + key * value;
+    }
+    for (str name, Square square in things) {
+        things.remove(name);
+        sum = sum + square.side;
+    }
+    return sum;
+}
+
+print(frame_sum());

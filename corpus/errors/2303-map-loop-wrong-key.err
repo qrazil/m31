@@ -1,0 +1,4 @@
+corpus/errors/2303-map-loop-wrong-key.m31:2:6: type mismatch: expected int, found str
+  |
+2 | for (int name, _ in ages) {
+  |      ^

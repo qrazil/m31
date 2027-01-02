@@ -1,0 +1,18 @@
+zoe=3 ann=4 bob=5 | zoe ann bob | 345
+zoe=3 bob=5 ann=6 | zoe bob ann | 356
+| | 0
+3090012
+0
+105990112
+k0:0 k1:1 k2:2 k3:3 k4:4 k5:5 k6:6 k7:7 k8:8 k9:9 k10:10 k11:11 
+689356
+480
+724
+mon1
+tue2
+wed3
+78
+k1k3k5k7
+2
+zoe,bob,ann
+73

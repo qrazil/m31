@@ -21,7 +21,7 @@ use super::reach::{Set, Types};
 use std::collections::HashMap;
 
 /// A part of a function: for each block, from which instruction to which.
-type Part = HashMap<u32, (usize, usize)>;
+pub(super) type Part = HashMap<u32, (usize, usize)>;
 
 pub struct Locks {
     types: Types,
@@ -187,8 +187,9 @@ impl Locks {
 }
 
 /// Everything that can run after the `rt_freeze_enter` at `k` of block `b`
-/// and before the `rt_freeze_leave` that ends it.
-fn until_leave(f: &Func, b: u32, k: usize) -> Part {
+/// and before the `rt_freeze_leave` that ends it, or the same between
+/// `rt_map_enter` and `rt_map_leave`.
+pub(super) fn until_leave(f: &Func, b: u32, k: usize) -> Part {
     let insts = |b: u32| &f.blocks[b as usize].insts;
     let Inst::Call { dst: took, .. } = &insts(b)[k] else {
         unreachable!("the lock is a call");
@@ -196,7 +197,7 @@ fn until_leave(f: &Func, b: u32, k: usize) -> Part {
     let end = |b: u32, from: usize| {
         let leave = |i: &Inst| {
             matches!(i, Inst::Call { func, args, .. }
-                if func == "rt_freeze_leave" && args.get(1).copied() == *took)
+                if matches!(func.as_str(), "rt_freeze_leave" | "rt_map_leave") && args.get(1).copied() == *took)
         };
         insts(b)[from..].iter().position(leave).map(|n| from + n)
     };

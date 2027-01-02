@@ -251,7 +251,11 @@ impl<'a> Blame<'a> {
                                     None => {
                                         let read = matches!(
                                             func,
-                                            "rt_index_get" | "rt_map_get" | "rt_flat_at"
+                                            "rt_index_get"
+                                                | "rt_map_get"
+                                                | "rt_map_key_at"
+                                                | "rt_map_val_at"
+                                                | "rt_flat_at"
                                         );
                                         let copy = matches!(
                                             func,
@@ -434,7 +438,7 @@ pub fn called(func: &str) -> String {
 
 /// The types of the objects each function may write to, by itself or in what
 /// it calls, other than the objects it makes.
-struct Written {
+pub(super) struct Written {
     by_func: Vec<Set>,
     by_slot: Vec<Set>,
     /// By any destructor.
@@ -444,7 +448,7 @@ struct Written {
 }
 
 impl Written {
-    fn of(m: &Module, types: &Types, index: &HashMap<&str, usize>) -> Written {
+    pub(super) fn of(m: &Module, types: &Types, index: &HashMap<&str, usize>) -> Written {
         let n = m.funcs.len();
         let mut own = vec![Set::default(); n];
         let mut calls: Vec<HashSet<usize>> = vec![HashSet::new(); n];
@@ -521,7 +525,7 @@ impl Written {
 
     /// The types of the objects one instruction may write to, what it calls
     /// included.
-    fn by(
+    pub(super) fn by(
         &self,
         m: &Module,
         types: &Types,

@@ -843,8 +843,8 @@ str position_column(Pos operand) {
 
 // `-a, -addrepo`, or `    -list` for one with no short spelling.
 str cmd_column(str word, Map<str, str> shorts) {
-    for (str letter in shorts.keys()) {
-        if (shorts.get(letter).or("") == word) {
+    for (str letter, str target in shorts) {
+        if (target == word) {
             return "-" + letter + ", -" + word;
         }
     }
@@ -1504,8 +1504,8 @@ List<str> completion_words(Command parser, bool is_root) {
     List<str> shown = [];
     for (int i in 0 .. parser.words.size()) {
         shown.push("-" + parser.words[i]);
-        for (str letter in parser.cmd_shorts.keys()) {
-            if (parser.cmd_shorts.get(letter).or("") == parser.words[i]) {
+        for (str letter, str target in parser.cmd_shorts) {
+            if (target == parser.words[i]) {
                 shown.push("-" + letter);
             }
         }
@@ -1549,8 +1549,8 @@ str completion_bash(List<Command> table) {
         lines.push("        case \"$word\" in");
         for (int i in 0 .. parser.words.size()) {
             str alternatives = "-" + parser.words[i];
-            for (str letter in parser.cmd_shorts.keys()) {
-                if (parser.cmd_shorts.get(letter).or("") == parser.words[i]) {
+            for (str letter, str target in parser.cmd_shorts) {
+                if (target == parser.words[i]) {
                     alternatives = alternatives + "|-" + letter;
                 }
             }
@@ -1664,8 +1664,8 @@ str completion_fish(List<Command> table) {
     str base = "complete -c " + parser.prog;
     for (int i in 0 .. parser.words.size()) {
         lines.push(base + " -o " + parser.words[i] + " -d '" + fish_text(table[i + 1].summary) + "'");
-        for (str letter in parser.cmd_shorts.keys()) {
-            if (parser.cmd_shorts.get(letter).or("") == parser.words[i]) {
+        for (str letter, str target in parser.cmd_shorts) {
+            if (target == parser.words[i]) {
                 lines.push(base + " -o " + letter + " -d '" + fish_text(table[i + 1].summary) + "'");
             }
         }

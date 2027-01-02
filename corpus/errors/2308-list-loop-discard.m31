@@ -1,0 +1,4 @@
+List<str> names = ["zoe"];
+for (_ in names) {
+    print(1);
+}

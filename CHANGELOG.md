@@ -16,6 +16,14 @@ change landed on master.
   with tables larger than that, such as `hashmap` in bench/parity, are slower
   than with glibc's large blocks.
 
+### Added (loops over maps)
+
+- **`for (str name, int age in ages)`** goes over a `Map` or an `OrderedMap`
+  (reference.md §5.5), with `_` for the side that is not used. It builds no
+  list and searches no key again. The body may replace values and remove
+  entries; a new key, or `clear()` reached through a call, traps. `keys()` and
+  `values()` stay and return a `List`.
+
 ### Changed (pieces of lists and bytes)
 
 - **`slice` of a `List`, and `substr`, `trim` and `split` of a `bytes`, copy

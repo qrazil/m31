@@ -1,0 +1,4 @@
+corpus/errors/2308-list-loop-discard.m31:2:8: `_` stands for the key or the value in a loop over a map, which has both: `for (_, V value in m)`; a loop over anything else names its variable
+  |
+2 | for (_ in names) {
+  |        ^

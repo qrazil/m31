@@ -77,11 +77,17 @@ impl Parser {
 
         if self.eat(&Tok::KwFor) {
             self.expect(Tok::LParen)?;
-            let ty = self.expect_ty()?;
-            if ty == Ty::Void {
-                return Err(Diag::new(span, "`void` is not a value type"));
+            let first = self.parse_loop_var()?;
+            if self.eat(&Tok::Comma) {
+                return self.parse_for_map(first, span);
             }
-            let (name, _) = self.expect_ident()?;
+            let Some(LoopVar { ty, name, .. }) = first else {
+                return Err(Diag::new(
+                    self.span(),
+                    "`_` stands for the key or the value in a loop over a map, which has both: \
+                     `for (_, V value in m)`; a loop over anything else names its variable",
+                ));
+            };
             // `for (int i = 0; ..)` is the first mistake every programmer
             // arriving from C, Java, Go, Rust or Python makes, and the
             // absence is a decision (§5.5, §9). Say so here rather than
@@ -263,5 +269,66 @@ impl Parser {
         }
         self.expect(Tok::Semi)?;
         Ok(Stmt::Eval { expr: lhs, span })
+    }
+
+    /// `T name`, or `_` for what the loop does not use.
+    fn parse_loop_var(&mut self) -> Result<Option<LoopVar>, Diag> {
+        let span = self.span();
+        if self.eat(&Tok::Underscore) {
+            return Ok(None);
+        }
+        let ty = self.expect_ty()?;
+        if ty == Ty::Void {
+            return Err(Diag::new(span, "`void` is not a value type"));
+        }
+        if self.peek() == &Tok::Underscore {
+            return Err(Diag::new(
+                self.span(),
+                "a discard is written `_` alone, without a type: write `for (K key, _ in m)`, \
+                 not `for (K key, V _ in m)`",
+            ));
+        }
+        let (name, _) = self.expect_ident()?;
+        Ok(Some(LoopVar { ty, name, span }))
+    }
+
+    /// The rest of `for (K key, V value in m) { .. }`, from the second
+    /// variable on.
+    fn parse_for_map(&mut self, key: Option<LoopVar>, span: Span) -> Result<Stmt, Diag> {
+        let second = self.span();
+        let val = self.parse_loop_var()?;
+        if self.peek() == &Tok::Comma {
+            return Err(Diag::new(
+                self.span(),
+                "a loop has at most two variables, the key and the value of a map",
+            ));
+        }
+        if key.is_none() && val.is_none() {
+            return Err(Diag::new(
+                second,
+                "this loop uses neither the key nor the value; name one of them, or count \
+                 with `for (int i in 0 .. m.size())`",
+            ));
+        }
+        self.expect(Tok::KwIn)?;
+        let outer = std::mem::replace(&mut self.in_range, true);
+        let iter = self.parse_expr(0);
+        self.in_range = outer;
+        let iter = iter?;
+        if self.peek() == &Tok::DotDot {
+            return Err(Diag::new(
+                self.span(),
+                "a range has one counter: `for (int i in 0 .. n)`; two variables are for a map",
+            ));
+        }
+        self.expect(Tok::RParen)?;
+        let body = self.parse_block()?;
+        Ok(Stmt::ForMap {
+            key,
+            val,
+            iter,
+            body,
+            span,
+        })
     }
 }

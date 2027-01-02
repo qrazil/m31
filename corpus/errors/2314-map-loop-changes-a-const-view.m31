@@ -1,0 +1,11 @@
+type Box {
+    int number;
+}
+
+void reset(const Map<str, Box> boxes) {
+    for (_, Box box in boxes) {
+        box.number = 0;
+    }
+}
+
+reset({"a": Box(1)});

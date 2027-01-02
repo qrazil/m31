@@ -164,6 +164,9 @@ Map<str, int> counts = Map<str, int>();
 counts.set("a", 1);
 print(counts.get("a"));
 print(counts.contains("b"));
+for (str word, int count in counts) {    // `_` for a side that is not used
+    print(word + str(count));
+}
 ```
 
 `Map<K, V>` is open-addressed with linear probing — one allocation for the

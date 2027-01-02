@@ -1,0 +1,4 @@
+corpus/errors/2304-map-loop-wrong-value.m31:2:16: type mismatch: expected str, found int
+  |
+2 | for (str name, str age in ages) {
+  |                ^

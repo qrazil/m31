@@ -1,0 +1,157 @@
+// `for (K key, V value in m)`: the loop over a Map and an OrderedMap, with
+// `_` for the side that is not used. An OrderedMap is read in the order of
+// insertion. The order of a Map is not specified, so only sums of it are shown.
+
+void show(OrderedMap<str, int> ages) {
+    str both = "";
+    for (str name, int age in ages) {
+        both = both + name + "=" + str(age) + " ";
+    }
+    str names = "";
+    for (str name, _ in ages) {
+        names = names + name + " ";
+    }
+    int sum = 0;
+    for (_, int age in ages) {
+        sum = sum * 10 + age;
+    }
+    print(both + "| " + names + "| " + str(sum));
+}
+
+int checked(Map<str, int> ages) {
+    int count = 0;
+    for (str name, int age in ages) {
+        if (ages.get(name).or(-1) != age) {
+            trap("another value");
+        }
+        count = count + 1;
+    }
+    int letters = 0;
+    for (str name, _ in ages) {
+        letters = letters + name.size();
+    }
+    int sum = 0;
+    for (_, int age in ages) {
+        sum = sum + age;
+    }
+    return count * 1_000_000 + letters * 10_000 + sum;
+}
+
+OrderedMap<str, int> ages = {"zoe": 3, "ann": 4, "bob": 5};
+show(ages);
+ages.remove("ann");
+ages.set("ann", 6);
+show(ages);
+show({});
+Map<str, int> plain = {"zoe": 3, "ann": 4, "bob": 5};
+print(checked(plain));
+print(checked({}));
+for (int i in 0 .. 100) {
+    plain.set("n" + str(i), 1);
+}
+print(checked(plain));
+
+// A map that an expression makes lives as long as the loop.
+OrderedMap<str, int> made(int count) {
+    OrderedMap<str, int> out = {};
+    for (int i in 0 .. count) {
+        out.set("k" + str(i), i);
+    }
+    return out;
+}
+
+str seen = "";
+for (str key, int value in made(12)) {
+    seen = seen + key + ":" + str(value) + " ";
+}
+print(seen);
+
+// Constants of every kind.
+const OrderedMap<str, int> DAYS = {"mon": 1, "tue": 2, "wed": 3};
+const Map<int, str> WORDS = {1: "one", 2: "two", 3: "three"};
+
+int read_only(const OrderedMap<str, int> view, const Map<int, str> words) {
+    int sum = 0;
+    for (str name, int number in view) {
+        sum = sum * 10 + number + name.size();
+    }
+    for (int number, str word in words) {
+        sum = sum + number * word.size();
+    }
+    return sum;
+}
+
+int frozen_sum(OrderedMap<str, int> ages) {
+    int sum = 0;
+    const OrderedMap<str, int> frozen = ages;
+    for (str name, int age in frozen) {
+        sum = sum * 10 + age + name.size();
+    }
+    const ages {
+        for (_, int age in ages) {
+            sum = sum * 10 + age;
+        }
+    }
+    return sum;
+}
+
+print(frozen_sum(ages));
+print(read_only(DAYS, WORDS));
+print(read_only(ages, {7: "seven"}));
+for (str name, int number in DAYS) {
+    print(name + str(number));
+}
+// Loops in a loop over the same map, continue and break.
+int pairs = 0;
+for (int one, str first in WORDS) {
+    for (int two, str second in WORDS) {
+        if (one == two) {
+            continue;
+        }
+        pairs = pairs + first.size() * second.size();
+    }
+}
+print(pairs);
+str until = "";
+for (str name, int age in made(20)) {
+    if (age % 2 == 0) {
+        continue;
+    }
+    if (age > 8) {
+        break;
+    }
+    until = until + name;
+}
+print(until);
+
+// In generic code, over a field, and over a type of its own.
+List<K> keys_of<K, V>(OrderedMap<K, V> map) {
+    List<K> out = [];
+    for (K key, _ in map) {
+        out.push(key);
+    }
+    return out;
+}
+
+print(keys_of({4: true, 2: false}).size());
+print(keys_of(ages).join(","));
+
+distinct OrderedMap<str, int> Ages;
+
+type Club {
+    Ages ages;
+    Map<str, int> fees;
+}
+
+int Club.total() {
+    int sum = 0;
+    for (_, int age in ages) {
+        sum = sum + age;
+    }
+    for (_, int fee in fees) {
+        sum = sum + fee;
+    }
+    return sum;
+}
+
+print(Club({"a": 1, "b": 2}, {"c": 30, "d": 40}).total());

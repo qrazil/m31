@@ -1,0 +1,4 @@
+corpus/errors/2310-map-loop-three-variables.m31:2:25: a loop has at most two variables, the key and the value of a map
+  |
+2 | for (int place, str name, int age in ages) {
+  |                         ^

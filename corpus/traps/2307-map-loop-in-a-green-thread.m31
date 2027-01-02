@@ -1,0 +1,13 @@
+// The loop ends with the program, wherever it runs.
+void work(Map<str, int> ages, Chan<int> done) {
+    for (_, int age in ages) {
+        print(age);
+        ages.set("new", age);
+    }
+    send(done, 1);
+}
+
+Chan<int> done = Chan<int>(1);
+Map<str, int> ages = {"zoe": 3};
+spawn work(ages, done);
+print(recv(done));

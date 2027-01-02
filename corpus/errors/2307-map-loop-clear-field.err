@@ -1,0 +1,4 @@
+corpus/errors/2307-map-loop-clear-field.m31:8:13: this clears the map that the loop at line 6 goes over; clear it after the loop, or `remove` single entries
+  |
+8 |         ages.clear();
+  |             ^

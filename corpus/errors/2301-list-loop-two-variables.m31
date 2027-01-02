@@ -1,0 +1,4 @@
+List<str> names = ["zoe"];
+for (int place, str name in names) {
+    print(name);
+}

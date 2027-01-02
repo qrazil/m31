@@ -1,0 +1,111 @@
+/* Cost of one entry in a loop over a map (docs/reference.md §5.5), for a map
+ * of 1 048 576 entries and for one of 3, where entering the loop weighs most.
+ *
+ *   loop_*     for (int key, int value in map)
+ *   replace_*  the same, and the body sets the value of the key
+ *   keys_*     over keys(), with a get for each: how it was written before
+ *   ordered_*  loop_* over an OrderedMap
+ *
+ * Each row prints `<name> <ns per entry> <checksum>`; one untimed pass warms
+ * it first. main.c walks the same tables in C. Run it with
+ * bench/parity/callbench.sh. */
+import timer;
+
+const int LARGE = 1048576;
+const int LARGE_ROUNDS = 20;
+const int SMALL_ROUNDS = 10000000;
+
+int next(int state) {
+    return state * 48271 % 2147483647;
+}
+
+Map<int, int> plain_of(int size) {
+    Map<int, int> out = {};
+    int state = 42;
+    for (int i in 0 .. size) {
+        state = next(state);
+        out.set(state, i);
+    }
+    return out;
+}
+
+OrderedMap<int, int> ordered_of(int size) {
+    OrderedMap<int, int> out = {};
+    int state = 42;
+    for (int i in 0 .. size) {
+        state = next(state);
+        out.set(state, i);
+    }
+    return out;
+}
+
+int loop(Map<int, int> map, int rounds) {
+    int sum = 0;
+    for (int round in 0 .. rounds) {
+        for (int key, int value in map) {
+            sum = sum + key + value;
+        }
+    }
+    return sum;
+}
+
+int replace(Map<int, int> map, int rounds) {
+    int sum = 0;
+    for (int round in 0 .. rounds) {
+        for (int key, int value in map) {
+            sum = sum + key + value;
+            map.set(key, value ^ 1);
+        }
+    }
+    return sum;
+}
+
+int keys(Map<int, int> map, int rounds) {
+    int sum = 0;
+    for (int round in 0 .. rounds) {
+        for (int key in map.keys()) {
+            sum = sum + key + map.get(key).or(0);
+        }
+    }
+    return sum;
+}
+
+int ordered(OrderedMap<int, int> map, int rounds) {
+    int sum = 0;
+    for (int round in 0 .. rounds) {
+        for (int key, int value in map) {
+            sum = sum + key + value;
+        }
+    }
+    return sum;
+}
+
+void report(str name, int started, int entries, int sum) {
+    float per_entry = float(timer.monotonic_ns() - started) / float(entries);
+    print(name + " " + per_entry.to_fixed(3) + " " + sum.to_str());
+}
+
+void run(str suffix, int size, int rounds) {
+    Map<int, int> plain = plain_of(size);
+    OrderedMap<int, int> in_order = ordered_of(size);
+    int entries = plain.size() * rounds;
+    loop(plain, 1);
+    int started = timer.monotonic_ns();
+    int sum = loop(plain, rounds);
+    report("loop_" + suffix, started, entries, sum);
+    replace(plain, 2);
+    started = timer.monotonic_ns();
+    sum = replace(plain, rounds);
+    report("replace_" + suffix, started, entries, sum);
+    keys(plain, 1);
+    started = timer.monotonic_ns();
+    sum = keys(plain, rounds);
+    report("keys_" + suffix, started, entries, sum);
+    ordered(in_order, 1);
+    started = timer.monotonic_ns();
+    sum = ordered(in_order, rounds);
+    report("ordered_" + suffix, started, entries, sum);
+}
+
+run("1m", LARGE, LARGE_ROUNDS);
+run("3", 3, SMALL_ROUNDS);

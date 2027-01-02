@@ -1,0 +1,11 @@
+// Two names for one map: only running the program shows that.
+void look(OrderedMap<str, int> ages, OrderedMap<str, int> same) {
+    for (str name, _ in ages) {
+        print(name);
+        same.clear();
+    }
+}
+
+look({"ann": 1}, {"bob": 2});
+OrderedMap<str, int> ages = {"zoe": 3};
+look(ages, ages);

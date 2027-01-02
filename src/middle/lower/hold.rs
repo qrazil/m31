@@ -278,7 +278,7 @@ impl Lowerer {
     /// parameter. The roots `frozen_place` follows chains out of; see there.
     pub(super) fn frozen_name(&self, name: &str) -> Option<Ty> {
         let (ty, val, is_const) = self.binding(name)?;
-        let frozen = self.freezes.iter().any(|z| z.obj == val)
+        let frozen = self.freezes.iter().any(|z| !z.walk && z.obj == val)
             || (is_const && (self.snapshots.contains(&val) || self.const_params.contains(&val)));
         frozen.then_some(ty)
     }

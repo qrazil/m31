@@ -506,6 +506,7 @@ impl Lowerer {
         // name a different value entirely.
         self.stmt_temps.clear();
         self.freezes.clear();
+        self.map_loops.clear();
         self.snapshots.clear();
         self.const_params.clear();
         self.synth = 0;

@@ -108,8 +108,8 @@ if (argv.size() < 2) {
                 }
                 print(fields[1] + " " + answer.to_str());
             }
-            for (int size in total_count.keys()) {
-                io.eprint(size.to_str() + "-bit: " + total_count.get(size).or(1).to_str() + " accepted signatures, " + (total_ns.get(size).or(0) / total_count.get(size).or(1) / 1_000).to_str() + " us each on average (parse + verify)");
+            for (int size, int accepted in total_count) {
+                io.eprint(size.to_str() + "-bit: " + accepted.to_str() + " accepted signatures, " + (total_ns.get(size).or(0) / accepted / 1_000).to_str() + " us each on average (parse + verify)");
             }
         }
     }
