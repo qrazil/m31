@@ -1,0 +1,8 @@
+# ab k1 direct: before vs after m31 binaries, interleaved ABBA
+# date: 2027-01-02T00:01:49-06:00; base: 58d1324eb6ad4ba91dd888476e234df8c3a77adf; patch: k1.patch (ae505a266a7a)
+# pinned to core 11 with taskset; rounds: 11 plus one untimed run each
+# load average at start: 1.45 1.57 1.59
+# time = median user+sys CPU seconds; delta% = after/before - 1; spread% = max IQR/median; NOISY when spread% > 10
+# workload            before     after   delta%  spread% load
+hashmap               0.8556    0.8646     +1.1      8.3 1.86
+# load average at end: 1.86 1.88 1.62
