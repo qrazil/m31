@@ -1244,7 +1244,9 @@ own.push(6);
     `xs.slice(0, 2)[0].x = 1` the object is the one that `xs` has, and it may
     be changed.
   - **A change of the source shows in the piece**: a new value in a slot, and
-    also `insert`, `sort` and `reverse`, which move items.
+    also `insert`, `sort` and `reverse`, which move items. Nothing traps here, so
+    a slice taken to remember how the list was — an undo step, a comparison of
+    before and after, a rotation in place — has to be a `clone`.
   - **The source may grow**, and it may not remove what a piece refers to.
     `pop`, `remove_at`, `truncate` and `clear` **trap** if they take anything
     away below the highest end that a piece has; what lies behind may go.

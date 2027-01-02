@@ -576,8 +576,8 @@ Result<bytes, Error> decrypt(Layout layout, bytes passphrase) {
         return Result<bytes, Error>.Err(Error.BadPadding);
     }
     bytes material = bcryptpbkdf.derive(passphrase, layout.salt, layout.rounds, key_size + iv_size);
-    bytes key = material.substr(0, key_size);
-    bytes initial_vector = material.substr(key_size, key_size + iv_size);
+    bytes key = clone(material.substr(0, key_size));
+    bytes initial_vector = clone(material.substr(key_size, key_size + iv_size));
     // the KDF output is copied into `key` and the IV; clear the original
     for (int index in 0 .. material.size()) {
         material[index] = 0;

@@ -108,7 +108,7 @@ int Http.call(bytes request) {
     if (body_result < 0) {
         return body_result;
     }
-    body = buffer.substr(head_end, head_end + length);
+    body = clone(buffer.substr(head_end, head_end + length));
     buffer.drop_front(head_end + length);
     return status;
 }
