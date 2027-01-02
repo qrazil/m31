@@ -93,7 +93,7 @@ void Twin.step() {
         int from = random.below(3);
         if (from < size && size > 20) {
             flat = flat.slice(from, size);
-            plain = plain.slice(from, size);
+            plain = clone(plain.slice(from, size));
         }
     } else {
         flat = clone(flat);

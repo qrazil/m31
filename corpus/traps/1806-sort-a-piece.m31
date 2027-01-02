@@ -1,0 +1,6 @@
+void order(List<int> xs) {
+    xs.sort();
+}
+
+List<int> source = [3, 2, 1];
+order(source.slice(0, 2));

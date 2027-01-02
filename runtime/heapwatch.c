@@ -2404,8 +2404,7 @@ static void hw_spread_visit(void *ctx, Obj *c, const TypeInfo *ty) {
 
 static void hw_spread_children(HwSpread *w, Obj *o) {
     const TypeInfo *ty = rt_hw_ty(o);
-    if (ty->walk != NULL) ty->walk(o, hw_spread_visit, w);
-    if ((o->flags & RC_F_PIECE) != 0) hw_spread_visit(w, ((StrPiece *)o)->owner, ty);
+    walk_held(o, ty, hw_spread_visit, w);
 }
 
 static void hw_adopt(Obj *v, unsigned target) {
@@ -2581,7 +2580,7 @@ static int64_t hw_arena_reachable(RtArena *a) {
         const TypeInfo *ty = rt_hw_ty(o);
         bytes += (int64_t)(hw_arena_word(o)->words & ~(ARENA_BUFFER | ARENA_SEEN)) * 8;
         bytes += hw_buffer_bytes(o, ty);
-        if (ty->walk != NULL && ty->canon != &rt_arena_type) ty->walk(o, hw_reach_visit, &w);
+        if (ty->canon != &rt_arena_type) walk_held(o, ty, hw_reach_visit, &w);
     }
     hw_arena_each(&w, true);
     free(w.todo);

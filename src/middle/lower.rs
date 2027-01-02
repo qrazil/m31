@@ -877,6 +877,7 @@ pub fn lower_checked(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
         crate::middle::stack_calls::settle(&mut m)?;
         crate::middle::stack::check(&mut m)?;
         crate::middle::flat::check(&mut m)?;
+        crate::middle::pieces::check(&m)?;
         if let Err(names) = crate::middle::views::settle(&mut m)? {
             boxed.extend(names);
             continue;

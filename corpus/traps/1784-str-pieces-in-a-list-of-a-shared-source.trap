@@ -1,1 +1,1 @@
-trap: value crossing a thread boundary is a piece of a string that is still referenced elsewhere; clone it (substr, split and trim refer to the string they cut, clone(piece) has its own bytes)
+trap: value crossing a thread boundary is a piece of something that is still referenced elsewhere; clone the piece (slice, substr, split and trim refer to what they cut, clone(piece) is a copy of its own)

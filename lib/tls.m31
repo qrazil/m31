@@ -2593,7 +2593,8 @@ Result<void, Error> Conn.file_ticket(bytes message) {
     int lifetime = lifetime_high * 65536 + lifetime_low;
     int age_add = age_high * 65536 + age_low;
     bytes nonce = reader.vector8()?;
-    bytes ticket = reader.vector16()?;
+    // Kept for days, unlike the message it came in.
+    bytes ticket = clone(reader.vector16()?);
     bytes extension_block = reader.vector16()?;
     if (reader.remaining() != 0 || ticket.size() == 0) {
         return Result<void, Error>.Err(Error.Malformed);
@@ -2681,7 +2682,7 @@ pub Result<bytes, io.Error> Conn.read(int count) {
     if (take > count) {
         take = count;
     }
-    bytes out = pending.substr(offset, offset + take);
+    bytes out = clone(pending.substr(offset, offset + take));
     offset = offset + take;
     return Result<bytes, io.Error>.Ok(out);
 }
@@ -2689,7 +2690,7 @@ pub Result<bytes, io.Error> Conn.read(int count) {
 /** Everything until the server's `close_notify`. A connection that ends any
  * other way is an `Err`, and what had arrived stays readable with `read`. */
 pub Result<bytes, io.Error> Conn.read_all() {
-    bytes out = pending.substr(offset, pending.size());
+    bytes out = clone(pending.substr(offset, pending.size()));
     bytes none = [];
     pending = none;
     offset = 0;

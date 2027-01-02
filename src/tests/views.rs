@@ -76,15 +76,15 @@ fn a_store_of_a_view_is_refused() {
 
 #[test]
 fn a_view_is_not_returned() {
-    refused("H f(const H h) { return h; }\n", "return a copy");
-    refused("P f(const H h) { return h.p; }\n", "return a copy");
+    refused("H f(const H h) { return h; }\n", "return a `clone`");
+    refused("P f(const H h) { return h.p; }\n", "return a `clone`");
     refused(
         "Option<P> f(const H h) { return Option<P>.Some(h.p); }\n",
         "`h` is a",
     );
     fine("int f(const H h) { return h.p.x; }\n");
     // A clone is one level deep, so this one still has the view's `p`.
-    refused("H f(const H h) { return clone(h); }\n", "return a copy");
+    refused("H f(const H h) { return clone(h); }\n", "return a `clone`");
     fine("P f(const H h) { return clone(h.p); }\n");
 }
 
@@ -132,7 +132,7 @@ fn a_const_method_does_not_change_its_receiver() {
         "const void H.n() { bump(p); }\n",
         "`H.n` is a `const` method, a deep read-only view, and `bump` may change",
     );
-    refused("const P H.n() { return p; }\n", "return a copy");
+    refused("const P H.n() { return p; }\n", "return a `clone`");
     // It calls others on itself only if they change nothing.
     fine("int H.a() { return p.x; }\nconst int H.n() { return a(); }\n");
     refused(

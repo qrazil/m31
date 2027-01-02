@@ -56,6 +56,7 @@ mod memory;
 mod methods;
 mod native;
 mod parser;
+mod pieces;
 mod prove;
 mod refcount;
 mod simd;

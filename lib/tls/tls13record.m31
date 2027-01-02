@@ -526,7 +526,9 @@ Result<Opened, Error> split_inner(bytes inner) {
     if (end - 1 > MAX_PLAINTEXT) {
         return Result<Opened, Error>.Err(Error.RecordOverflow);
     }
-    return Result<Opened, Error>.Ok(Opened(inner[end - 1], inner.substr(0, end - 1)));
+    int content_type = inner[end - 1];
+    inner.truncate(end - 1);
+    return Result<Opened, Error>.Ok(Opened(content_type, inner));
 }
 
 // --- a connection ------------------------------------------------------------
@@ -1011,7 +1013,7 @@ int Connection<S>.ready_handshake_size() {
 }
 
 bytes Connection<S>.take_handshake(int size) {
-    bytes message = handshake_pending.substr(0, size);
+    bytes message = clone(handshake_pending.substr(0, size));
     handshake_pending.drop_front(size);
     if (message[0] == HANDSHAKE_FINISHED) {
         is_peer_finished = true;

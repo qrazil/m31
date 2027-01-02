@@ -476,7 +476,7 @@ impl Lowerer {
                     // A spawn hands every reference to the new thread, which
                     // becomes the only one that may reach it. A channel is
                     // exempt -- it is how threads share.
-                    self.flush_strs_since(mark, &v);
+                    self.flush_sources_since(mark, &v);
                     self.transfer(&v, a, *span)?;
                     let v = self.coerce(v, p.ty);
                     vals.push(v.val());

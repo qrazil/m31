@@ -1,0 +1,6 @@
+// The shape of a read buffer: what was cut off its front has to be cloned
+// before the front goes.
+bytes buffer = "one two".to_bytes();
+bytes word = buffer.substr(0, 3);
+buffer.drop_front(4);
+print("not reached: " + str(word.size()));

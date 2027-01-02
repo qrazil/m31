@@ -324,7 +324,7 @@ int Lcg.below(int bound) {
 }
 
 bytes flipped(bytes original, Lcg random) {
-    bytes copy = original.substr(0, original.size());
+    bytes copy = clone(original);
     int edits = 1 + random.below(4);
     for (int i in 0 .. edits) {
         int where = random.below(copy.size());
@@ -402,7 +402,7 @@ void check_fuzz(Tally tally, str fixtures, str generated) {
             suffix_accepted = suffix_accepted + exercise(original.substr(start, original.size()), hosts);
         }
         tally.expect(file + ": no proper suffix is accepted", suffix_accepted == 0);
-        bytes extended = original.substr(0, original.size());
+        bytes extended = clone(original);
         extended.push(0);
         tally.expect(file + ": a trailing octet is refused", exercise(extended, hosts) == 0);
         Lcg random = Lcg(0x5EED + original.size());
@@ -416,7 +416,7 @@ void check_fuzz(Tally tally, str fixtures, str generated) {
         tally.expect(file + ": " + rounds.to_str() + " random mutations, none trapped, " + violations.to_str() + " broke an invariant", violations == 0);
         int flip_violations = 0;
         for (int position in 0 .. original.size()) {
-            bytes flipped_once = original.substr(0, original.size());
+            bytes flipped_once = clone(original);
             flipped_once[position] = flipped_once[position] ^ 0x01;
             int verdict = exercise(flipped_once, hosts);
             if (is_violation(verdict)) {

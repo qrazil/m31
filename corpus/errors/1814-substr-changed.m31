@@ -1,0 +1,10 @@
+bytes cut(bytes line, bool is_first) {
+    bytes part = line.substr(1, 2);
+    if (is_first) {
+        part = line.trim();
+    }
+    part[0] = 1;
+    return part;
+}
+
+print(cut([1, 2, 3], true).size());

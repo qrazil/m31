@@ -716,7 +716,9 @@ impl Lowerer {
                 });
                 Ok(Val::void())
             }
-            // A fresh collection of the same kind holding `from .. to`.
+            // `from .. to` of the same kind: of a `List` a piece, which refers
+            // to the list and copies nothing (runtime/rt.h, RtPieces), and of
+            // an `Array` a new one.
             //
             // `str` and `bytes` already answer this question, as `substr`,
             // and the contract here is theirs: half-open, so `slice(i, i)`
@@ -748,10 +750,15 @@ impl Lowerer {
                 let d = self.new_val(self.irty(o.ty));
                 self.push(Inst::Call {
                     dst: Some(d),
-                    func: "rt_seq_slice".to_string(),
+                    func: if growable {
+                        "rt_list_slice"
+                    } else {
+                        "rt_seq_slice"
+                    }
+                    .to_string(),
                     args: vec![o.val(), from.val(), to.val()],
                 });
-                // A fresh object, so the caller holds the +1, and the
+                // A new object either way, so the caller holds the +1, and the
                 // receiver's own type -- a distinct one included, as `clone`
                 // does.
                 self.stmt_temps.push(d);
@@ -1553,7 +1560,7 @@ impl Lowerer {
                 if !self.assignable(v.ty, elem) {
                     return Err(Diag::new(args.pos[1].span(), self.mismatch(elem, v.ty)));
                 }
-                self.flush_strs_since(mark, &v);
+                self.flush_sources_since(mark, &v);
                 self.transfer(&v, &args.pos[1], span)?;
                 let v = self.coerce(v, elem);
                 self.push(Inst::Call {
