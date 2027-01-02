@@ -1,0 +1,4 @@
+corpus/errors/2302-map-loop-no-variable.m31:2:9: this loop uses neither the key nor the value; name one of them, or count with `for (int i in 0 .. m.size())`
+  |
+2 | for (_, _ in ages) {
+  |         ^

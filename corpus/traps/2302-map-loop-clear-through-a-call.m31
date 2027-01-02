@@ -1,0 +1,10 @@
+void empty(Map<str, int> map) {
+    map.clear();
+    print("not reached");
+}
+
+Map<str, int> ages = {"zoe": 3, "ann": 4};
+for (_, int age in ages) {
+    print("in the loop");
+    empty(ages);
+}

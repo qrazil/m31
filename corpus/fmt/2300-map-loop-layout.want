@@ -1,0 +1,10 @@
+OrderedMap<str, int> m = {"a": 1};
+for (str key, int value in m) {
+    print(key + str(value));
+}
+for (str key, _ in m) {  // only keys
+    print(key);
+}
+for (_, int value in m) {
+    print(value);
+}

@@ -1,0 +1,165 @@
+/* Random loops over a Map and an OrderedMap whose body replaces and removes
+ * entries, against a simple model: for each key below SPACE whether it is
+ * there, its value, and when it was added. STEPS counts the passes through a
+ * body and is small here; the long run has a million. */
+const int STEPS = 20000;
+const int SPACE = 60;
+
+type Random {
+    int state;
+}
+
+int Random.below(int limit) {
+    state = (state * 48271) % 2147483647;
+    return state % limit;
+}
+
+type Box {
+    int number;
+}
+
+type Model {
+    List<bool> is_there;
+    List<int> values;
+    List<int> added;
+    List<bool> seen;
+    int clock;
+}
+
+void Model.put(int key, int value) {
+    if (!is_there[key]) {
+        is_there[key] = true;
+        clock = clock + 1;
+        added[key] = clock;
+    }
+    values[key] = value;
+}
+
+// The loop shows `key` with `value` now.
+void Model.visit(int key, int value) {
+    if (!is_there[key] || seen[key] || values[key] != value) {
+        trap("wrong entry " + key.to_str());
+    }
+    seen[key] = true;
+}
+
+// A loop is over, or begins. After a complete one nothing may be left out.
+void Model.rest(bool is_complete) {
+    for (int key in 0 .. SPACE) {
+        if (is_complete && is_there[key] && !seen[key]) {
+            trap("left out " + key.to_str());
+        }
+        seen[key] = false;
+    }
+}
+
+Model model_of() {
+    Model out = Model([], [], [], [], 0);
+    for (int key in 0 .. SPACE) {
+        out.is_there.push(false);
+        out.values.push(0);
+        out.added.push(0);
+        out.seen.push(false);
+    }
+    return out;
+}
+
+// Two of five keys are the one the loop is at.
+int pick(Random random, int now) {
+    if (random.below(5) < 2) {
+        return now;
+    }
+    return random.below(SPACE);
+}
+
+int plain_loop(Random random, Map<int, Box> map, Model model) {
+    int steps = 0;
+    bool is_complete = true;
+    for (int key, Box box in map) {
+        model.visit(key, box.number);
+        steps = steps + 1;
+        int other = pick(random, key);
+        int kind = random.below(20);
+        if (kind < 6) {
+            map.remove(other);
+            model.is_there[other] = false;
+        } else if (kind < 12 && model.is_there[other]) {
+            map.set(other, Box(steps));
+            model.put(other, steps);
+        } else if (kind < 14) {
+            if (model.is_there[key]) {
+                box.number = -steps;
+                model.put(key, -steps);
+            }
+        } else if (kind == 14 && random.below(4) == 0) {
+            is_complete = false;
+            break;
+        }
+    }
+    model.rest(is_complete);
+    return steps;
+}
+
+int ordered_loop(Random random, OrderedMap<str, Box> map, Model model) {
+    int steps = 0;
+    int last = 0;
+    bool is_complete = true;
+    for (str name, Box box in map) {
+        int key = name.parse_int().or(-1);
+        model.visit(key, box.number);
+        if (model.added[key] <= last) {
+            trap("out of order");
+        }
+        last = model.added[key];
+        steps = steps + 1;
+        int other = pick(random, key);
+        int kind = random.below(20);
+        if (kind < 6) {
+            map.remove(other.to_str());
+            model.is_there[other] = false;
+        } else if (kind < 12 && model.is_there[other]) {
+            map.set(other.to_str(), Box(steps));
+            model.put(other, steps);
+        } else if (kind < 14) {
+            if (model.is_there[key]) {
+                box.number = -steps;
+                model.put(key, -steps);
+            }
+        } else if (kind == 14 && random.below(4) == 0) {
+            is_complete = false;
+            break;
+        }
+        if (name.parse_int().or(-1) != key) {
+            trap("the key changed");
+        }
+    }
+    model.rest(is_complete);
+    return steps;
+}
+
+Random random = Random(20270102);
+Map<int, Box> plain = {};
+OrderedMap<str, Box> ordered = {};
+Model plain_model = model_of();
+Model ordered_model = model_of();
+int steps = 0;
+while (steps < STEPS) {
+    int count = random.below(SPACE);
+    for (int i in 0 .. count) {
+        int key = random.below(SPACE);
+        plain.set(key, Box(i));
+        plain_model.put(key, i);
+        key = random.below(SPACE);
+        ordered.set(key.to_str(), Box(i));
+        ordered_model.put(key, i);
+    }
+    steps = steps + plain_loop(random, plain, plain_model) + 1;
+    steps = steps + ordered_loop(random, ordered, ordered_model) + 1;
+    if (random.below(50) == 0) {
+        plain.clear();
+        ordered.clear();
+        plain_model = model_of();
+        ordered_model = model_of();
+    }
+}
+print("equal");

@@ -1,0 +1,4 @@
+corpus/errors/2309-range-loop-two-variables.m31:1:24: a range has one counter: `for (int i in 0 .. n)`; two variables are for a map
+  |
+1 | for (int i, int j in 0 .. 3) {
+  |                        ^

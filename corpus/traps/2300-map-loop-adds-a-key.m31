@@ -1,0 +1,9 @@
+// Replacing a value is allowed, and a new key stops the program at once,
+// also where the table still has room.
+Map<str, int> ages = {"zoe": 3};
+for (str name, int age in ages) {
+    ages.set(name, age + 1);
+    print(ages.get(name).or(0));
+    ages.set("ann", 1);
+    print("not reached");
+}

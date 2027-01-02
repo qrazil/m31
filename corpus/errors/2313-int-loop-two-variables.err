@@ -1,0 +1,4 @@
+corpus/errors/2313-int-loop-two-variables.m31:1:28: int cannot be iterated
+  |
+1 | for (int key, int value in 3) {
+  |                            ^

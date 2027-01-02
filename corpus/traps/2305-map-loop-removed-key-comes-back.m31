@@ -1,0 +1,7 @@
+// A key that was removed is a new one.
+OrderedMap<int, str> words = {1: "one", 2: "two"};
+for (int number, str word in words) {
+    words.remove(number);
+    print(word);
+    words.set(number, word);
+}

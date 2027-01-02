@@ -1,0 +1,9 @@
+OrderedMap<str, int> ages = {"zoe": 3, "ann": 4, "bob": 5};
+for (str name, int age in ages) {
+    print(name);
+    ages.set(name, age + 1);
+    if (name == "ann") {
+        ages.set("new", 1);
+        print("not reached");
+    }
+}

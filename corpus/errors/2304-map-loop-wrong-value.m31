@@ -1,0 +1,4 @@
+Map<str, int> ages = {"zoe": 3};
+for (str name, str age in ages) {
+    print(age);
+}

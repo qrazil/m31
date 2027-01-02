@@ -1,0 +1,167 @@
+// What the body of a loop over a map may do to it: replace a value, change a
+// field of one, remove any entry. An entry that is removed before the loop
+// reaches it is skipped. The variables keep what they were given.
+type Box {
+    int number;
+}
+
+type Shelf {
+    Map<str, Box> plain;
+    OrderedMap<str, Box> ordered;
+}
+
+str key_of(int number) {
+    return "key " + number.to_str();
+}
+
+Shelf filled(int count) {
+    Shelf out = Shelf({}, {});
+    for (int i in 0 .. count) {
+        out.plain.set(key_of(i), Box(i));
+        out.ordered.set(key_of(i), Box(i));
+    }
+    return out;
+}
+
+int sum_of(Shelf shelf) {
+    int sum = 0;
+    for (_, Box box in shelf.plain) {
+        sum = sum + box.number;
+    }
+    for (str key, Box box in shelf.ordered) {
+        sum = sum * 3 + box.number + key.size();
+        sum = sum % 1_000_003;
+    }
+    return sum;
+}
+
+// Table sizes where the next new key would make the table grow, or sweep it.
+Array<int> sizes = [1, 2, 5, 6, 7, 8, 9, 21, 22, 23, 32, 44, 100];
+for (int size in sizes) {
+    Shelf shelf = filled(size);
+    // Every entry replaces its own value and the one of the next, and goes on
+    // reading what it was given.
+    for (str key, Box box in shelf.plain) {
+        int number = box.number % 1000;
+        int after = (number + 1) % size;
+        shelf.plain.set(key, Box(number + 1000));
+        shelf.plain.set(key_of(after), Box(after + 1000));
+        if (box.number % 1000 != number || key != key_of(number)) {
+            trap("the variables changed");
+        }
+    }
+    for (str key, Box box in shelf.ordered) {
+        shelf.ordered.set(key, Box(box.number + 1000));
+        box.number = -1;
+    }
+    for (_, Box box in shelf.plain) {
+        box.number = box.number + 1;
+    }
+    print(size.to_str() + ": " + sum_of(shelf).to_str());
+    // Each entry removes itself.
+    int gone = 0;
+    for (str key, Box box in shelf.plain) {
+        shelf.plain.remove(key);
+        gone = gone + box.number + key.size();
+    }
+    for (str key, Box box in shelf.ordered) {
+        shelf.ordered.remove(key);
+        gone = gone + box.number + key.size();
+    }
+    print(gone.to_str() + " " + shelf.plain.size().to_str() + " " + shelf.ordered.size().to_str());
+    // The table is usable and grows again.
+    for (int i in 0 .. 50) {
+        shelf.plain.set(key_of(i), Box(i));
+        shelf.ordered.set(key_of(i), Box(i));
+    }
+    print(shelf.plain.size() + shelf.ordered.size());
+}
+// Removed before the loop reaches it: skipped. Behind it: no matter.
+Shelf shelf = filled(12);
+str seen = "";
+for (str key, Box box in shelf.ordered) {
+    seen = seen + box.number.to_str() + " ";
+    shelf.ordered.remove(key_of(box.number + 1));
+    shelf.ordered.remove(key_of(box.number - 2));
+}
+print(seen + "left " + shelf.ordered.size().to_str());
+int visited = 0;
+for (_, Box box in shelf.plain) {
+    visited = visited + 1;
+    for (int i in 0 .. 12) {
+        if (i != box.number) {
+            shelf.plain.remove(key_of(i));
+        }
+    }
+}
+print(visited.to_str() + " " + shelf.plain.size().to_str());
+// A later entry shows the value it has when the loop gets there.
+OrderedMap<str, int> counts = {"a": 1, "b": 2, "c": 3};
+for (str key, int count in counts) {
+    print(key + count.to_str());
+    counts.set("c", count * 10);
+}
+// The variable is given another map: the loop goes on over the first. Its
+// last reference ends in the loop.
+OrderedMap<str, Box> first = filled(10).ordered;
+int total = 0;
+for (str key, Box box in first) {
+    first = {"other": Box(100)};
+    first.set("new", Box(5));
+    first.clear();
+    total = total + box.number + key.size();
+}
+print(total);
+Shelf holder = filled(10);
+for (_, Box box in holder.plain) {
+    holder = Shelf({}, {});
+    total = total + box.number;
+}
+print(total);
+// Taken out and kept, or handed to another thread.
+List<Box> kept = [];
+Map<str, Box> source = filled(20).plain;
+for (str key, Box box in source) {
+    source.remove(key);
+    if (box.number % 2 == 0) {
+        kept.push(box);
+    }
+}
+int kept_sum = 0;
+for (Box box in kept) {
+    kept_sum = kept_sum + box.number;
+}
+print(kept_sum);
+Chan<Box> out = Chan<Box>(20);
+OrderedMap<str, Box> jobs = filled(20).ordered;
+for (str key, Box job in jobs) {
+    jobs.remove(key);
+    send(out, job);
+}
+int sent = 0;
+for (int i in 0 .. 20) {
+    sent = sent * 2 % 1_000_003 + recv(out).number;
+}
+print(sent);
+
+// An entry's destructor runs when the variable lets go of it.
+type Note {
+    int number;
+    List<str> log;
+}
+
+void Note.drop() {
+    log.push("end " + number.to_str());
+}
+
+List<str> log = [];
+OrderedMap<int, Note> notes = {};
+for (int i in 0 .. 4) {
+    notes.set(i, Note(i, log));
+}
+for (int number, Note note in notes) {
+    notes.remove(number);
+    notes.remove(number + 1);
+    log.push("use " + note.number.to_str());
+}
+print(log.join(", "));

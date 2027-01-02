@@ -1105,17 +1105,15 @@ to express absence the only honest choices were to trap or to make every read
 go through a separate check — and an `Option` cannot be forgotten the way a
 preceding `contains` can, nor does it hash the key twice.
 
-A map is enumerated through `keys()` and `values()`, which each build a new
-`List`. It is not iterable directly: its slots are sparse, so a loop over
-them needs a cursor that skips, which is not the shape `for ... in` has.
-Building a list makes the allocation visible at the call site instead of
-hiding it in the loop. **The order is the table's, not insertion order**, and
-it changes when the table rehashes — do not depend on it. Because the list is
-a copy, the map may be changed while the loop runs.
+A map is read with `for (K key, V value in m)` (§5.5), which builds nothing
+and searches nothing. **The order is the table's, not insertion order**, and
+it changes when the table rehashes — do not depend on it. `keys()` and
+`values()` each build a new `List`, for a program that needs one: to sort the
+keys, or to add entries while it goes over those that were there.
 
 **An `OrderedMap<K, V>` is a map that keeps its order.** It has the methods,
-the literal and the key types of a `Map`, and differs in one promise: `keys()`
-and `values()` come in the order the keys were first set.
+the literal and the key types of a `Map`, and differs in one promise: a loop
+over it, `keys()` and `values()` come in the order the keys were first set.
 
   - `set` on a key that is there replaces the value and keeps its place;
   - `remove` keeps the order of the rest, and a removed key that is set again
@@ -2075,11 +2073,13 @@ while (cond) { ... }
 
 ### 5.5 `for ... in`
 
-The only `for`, in two shapes: over a collection, and over a range.
+The only `for`, in three shapes: over a collection, over a map, and over a
+range.
 
 ```c
-for (int v in xs)      { ... }      // every element
-for (int i in 0 .. n)  { ... }      // 0, 1, .. n-1
+for (int v in xs)                { ... }      // every element
+for (str name, int age in ages)  { ... }      // every entry of a map
+for (int i in 0 .. n)            { ... }      // 0, 1, .. n-1
 ```
 
 **Over a collection.** Iterates an `Array`, a `List` or a `bytes` — whose
@@ -2088,6 +2088,38 @@ iteration and is **borrowed** from the collection; it is not a copy.
 
 Mutating the collection's length while iterating it is not defined and is not
 checked. Do not.
+
+**Over a map.** A loop over a `Map` or an `OrderedMap` has two variables, the
+key and the value, each with its type. `_` stands for the one that is not
+used:
+
+```c
+for (str name, int age in ages) { ... }   // both
+for (str name, _ in ages)       { ... }   // only keys
+for (_, int age in ages)        { ... }   // only values
+```
+
+An `OrderedMap` comes in the order of insertion, a `Map` in no order a program
+may depend on. The loop reads the entries where they are: no list is built, no
+key is searched for again, and nothing is allocated. This is the one way to
+loop over a map; `for (str name in ages)` is an error that says so.
+
+What the body may do to the map it goes over:
+
+| in the body | |
+|---|---|
+| set a key that is there | allowed; the loop shows the new value if it has yet to reach the entry |
+| change a field of a value | allowed, through the variable too (`box.count = 2`), unless the map is `const` |
+| remove any entry | allowed; one the loop has yet to reach is skipped |
+| set a new key | **traps**, at the `set` that adds it; collect the new entries in a list and add them after the loop |
+| `clear()` | a compile error where it is written in the loop, a **trap** where a call leads to it |
+
+A key that was removed in the loop is a new key. The variables keep the key
+and the value they were given, whatever happens to the entry. They cannot be
+assigned. The loop goes over the map its expression gave at the start, and
+holds it: a new map in the variable `ages` changes nothing for the loop. All
+of this is true of the map however the body reaches it, through another name
+or in a function it calls, and ends when the loop is left, on any way.
 
 **Over a range.** `a .. b` counts from `a` up to but **not including** `b`.
 Both bounds are `int` and both are evaluated **once**, left then right,
@@ -3310,8 +3342,8 @@ Stated so the absence is a decision and not an oversight:
     is refused for the same reason as `+=`, and the same pin (§6.1)
   - a range as a **value**: `a .. b` is `for` syntax and nothing else, so
     there is no range type, no iterator protocol and no step (§5.5)
-  - `_` as a general-purpose discard — it is a `case` payload and nothing
-    else (§5.6). Every other binding is a name the program chose to write,
+  - `_` as a general-purpose discard — it is a `case` payload (§5.6) or one
+    side of a loop over a map (§5.5) and nothing else. Every other binding is a name the program chose to write,
     so there is no unused one to hide; variable declarations, parameters,
     loop variables and lambda parameters all keep their names
   - variadic functions
@@ -3380,7 +3412,7 @@ type        = "int" | "float" | "bool" | "str" | "bytes" | "void"
             | [ IDENT "." ] IDENT [ "<" type { "," type } ">" ] ;
 
 block       = "{" { stmt } "}" ;
-stmt        = decl | assign | eval | if | while | forin | forrange | match
+stmt        = decl | assign | eval | if | while | forin | formap | forrange | match
             | constblock
             | "return" [ expr ] ";" | "break" ";" | "continue" ";"
             | "spawn" IDENT args ";" ;
@@ -3405,6 +3437,10 @@ eval        = expr ";" ;
 if          = "if" "(" expr ")" block [ "else" ( if | block ) ] ;
 while       = "while" "(" expr ")" block ;
 forin       = "for" "(" type IDENT "in" expr ")" block ;
+formap      = "for" "(" loopvar "," loopvar "in" expr ")" block ;
+                                                      (* over a map, §5.5; at
+                                                         most one is `_` *)
+loopvar     = type IDENT | "_" ;
 forrange    = "for" "(" "int" IDENT "in" expr ".." expr ")" block ;
                                                       (* half-open, §5.5;
                                                          `..` appears here

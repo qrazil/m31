@@ -1,0 +1,4 @@
+corpus/errors/2300-map-loop-one-variable.m31:2:1: a loop over a Map<str, int> has two variables, the key and the value: `for (str key, int value in ..)`, with `_` for the one that is not used
+  |
+2 | for (str name in ages) {
+  | ^

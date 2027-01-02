@@ -1,0 +1,1 @@
+trap: the map is cleared while a loop goes over the map; do it after the loop

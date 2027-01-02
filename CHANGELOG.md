@@ -5,6 +5,14 @@ change landed on master.
 
 ## Unreleased
 
+### Added (loops over maps)
+
+- **`for (str name, int age in ages)`** goes over a `Map` or an `OrderedMap`
+  (reference.md §5.5), with `_` for the side that is not used. It builds no
+  list and searches no key again. The body may replace values and remove
+  entries; a new key, or `clear()` reached through a call, traps. `keys()` and
+  `values()` stay and return a `List`.
+
 ### Changed (stacks)
 
 - **Every thread has 64 MiB of stack**, was 1 MiB (reference.md §7.7): address

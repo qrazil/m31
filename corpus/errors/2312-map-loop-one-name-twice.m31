@@ -1,0 +1,4 @@
+Map<str, str> words = {"a": "b"};
+for (str word, str word in words) {
+    print(word);
+}

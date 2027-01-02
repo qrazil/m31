@@ -1,0 +1,12 @@
+type Club {
+    OrderedMap<str, int> ages;
+}
+
+void Club.close() {
+    for (_, int age in ages) {
+        print(age);
+        ages.clear();
+    }
+}
+
+Club({"zoe": 3}).close();

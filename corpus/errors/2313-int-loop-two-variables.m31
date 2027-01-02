@@ -1,0 +1,3 @@
+for (int key, int value in 3) {
+    print(key);
+}
