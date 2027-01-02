@@ -102,6 +102,10 @@ impl Range {
         Range::clip(self.lo as i128 + k as i128, self.hi as i128 + k as i128)
     }
 
+    pub fn has(self, x: i64) -> bool {
+        self.lo <= x && x <= self.hi
+    }
+
     pub fn within(self, o: Range) -> bool {
         !self.is_none() && o.lo <= self.lo && self.hi <= o.hi
     }
@@ -1259,19 +1263,11 @@ impl<'a> Facts<'a> {
         if l.is_none() || r.is_none() {
             return None;
         }
-        let ok = match op {
-            ArithOp::Add | ArithOp::Sub | ArithOp::Mul => {
-                let (lo, hi) = corners(op, l, r);
-                fits(lo, hi)
-            }
-            ArithOp::Div | ArithOp::Rem => {
-                let not = |r: Range, x: i64| x < r.lo || r.hi < x;
-                // `!= 0` inside a range that has both signs is a guard.
-                (not(r, 0) || self.differs_from_zero(rhs, p)) && (not(l, i64::MIN) || not(r, -1))
-            }
-            ArithOp::Shl | ArithOp::Shr => r.within(Range::new(0, 63)),
-            _ => false,
-        };
+        // `!= 0` inside a range that has both signs is a guard.
+        let ok = never_traps(op, l, r)
+            || matches!(op, ArithOp::Div | ArithOp::Rem)
+                && self.differs_from_zero(rhs, p)
+                && !least_by_minus_one(l, r);
         ok.then_some(l.lo >= 0 && r.lo >= 0)
     }
 
@@ -1299,8 +1295,27 @@ fn corners(op: ArithOp, l: Range, r: Range) -> (i128, i128) {
     }
 }
 
+/// Whether the division of the least `int` by -1, which has no result, is
+/// among those of `l` by `r`.
+fn least_by_minus_one(l: Range, r: Range) -> bool {
+    l.has(i64::MIN) && r.has(-1)
+}
+
+/// Whether the checked `op` traps for no pair of numbers in `l` and `r`.
+pub fn never_traps(op: ArithOp, l: Range, r: Range) -> bool {
+    match op {
+        ArithOp::Add | ArithOp::Sub | ArithOp::Mul => {
+            let (lo, hi) = corners(op, l, r);
+            fits(lo, hi)
+        }
+        ArithOp::Div | ArithOp::Rem => !r.has(0) && !least_by_minus_one(l, r),
+        ArithOp::Shl | ArithOp::Shr => r.within(Range::new(0, 63)),
+        _ => false,
+    }
+}
+
 /// The result of an operation that did not trap.
-fn arith(op: ArithOp, l: Range, r: Range) -> Range {
+pub fn arith(op: ArithOp, l: Range, r: Range) -> Range {
     if l.is_none() || r.is_none() {
         return Range::NONE;
     }

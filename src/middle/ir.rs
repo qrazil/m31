@@ -278,6 +278,22 @@ impl PlainOp {
 }
 
 impl ArithOp {
+    /// The operation itself, whether its check is still there or not.
+    pub fn checked(self) -> ArithOp {
+        let ArithOp::Plain(p) = self else {
+            return self;
+        };
+        match p {
+            PlainOp::Add => ArithOp::Add,
+            PlainOp::Sub => ArithOp::Sub,
+            PlainOp::Mul => ArithOp::Mul,
+            PlainOp::Div | PlainOp::UDiv => ArithOp::Div,
+            PlainOp::Rem | PlainOp::URem => ArithOp::Rem,
+            PlainOp::Shl => ArithOp::Shl,
+            PlainOp::Shr => ArithOp::Shr,
+        }
+    }
+
     /// Runtime helper implementing this op. Add/sub/mul are checked and trap
     /// on overflow (docs/ir-v0.md §3); div and rem trap on zero and on the
     /// one signed-overflow case, INT64_MIN / -1.
@@ -1590,6 +1606,10 @@ pub fn room_call(func: &str) -> Option<&str> {
 /// What the version of a function is called that builds its result in the
 /// frame of its caller (src/middle/stack_calls.rs).
 pub const IN_ROOM: &str = "$room";
+
+/// What the version of a recursive function is called that checks neither
+/// the stack nor what src/middle/bounded.rs proved.
+pub const FAST: &str = "$fast";
 
 /// The runtime function of a call, wherever it builds.
 pub fn plain_call(func: &str) -> &str {

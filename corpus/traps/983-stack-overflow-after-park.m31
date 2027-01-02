@@ -1,5 +1,5 @@
 // Green threads park and resume many times on a pair of channels, calling a
-// probe leaf (src/middle/probe.rs) on every round, so each resume may land
+// function that does not check its stack (src/middle/probe.rs) on every round, so each resume may land
 // on a different carrier with its own rt_stack_limit. Then one of them
 // recurses without end. The probe must still see this thread's own limit
 // (base + RT_STACK_GUARD) and trap cleanly, under every compiler and -O
