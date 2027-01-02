@@ -11,7 +11,7 @@
  *
  * API */
 // ---
-/*   tls13record.connection(stream)         -> Connection   any `io.Stream`
+/*   tls13record.connection(stream)         -> Connection<S>   over an S, any `io.Stream`
  *
  *   c.install_read_keys(traffic_secret)     -> Result<void, Error>
  *   c.install_write_keys(traffic_secret)    -> void
@@ -548,9 +548,12 @@ pub type Message {
 }
 
 /** A TLS 1.3 connection's two directions over one stream. Made by
- * `connection`; every field is private and only its own methods move them. */
-pub type Connection {
-    io.Stream stream;
+ * `connection`; every field is private and only its own methods move them.
+ * `S` is the type of the stream and has the methods of `io.Stream`. It is a
+ * parameter and not that interface because a connection is a stream itself
+ * and could then lead back to itself (docs/reference.md §7.5). */
+pub type Connection<S> {
+    S stream;
     tls13schedule.Suite suite = tls13schedule.Suite.ChaCha20Poly1305Sha256;
     bytes read_key = [];
     bytes read_iv = [];
@@ -583,7 +586,7 @@ pub type Connection {
 
 /** The NewSessionTicket messages (whole, with their 4-octet headers) that
  * arrived since the last call, which the caller may file as it likes. */
-pub List<bytes> Connection.take_tickets() {
+pub List<bytes> Connection<S>.take_tickets() {
     List<bytes> taken = tickets;
     List<bytes> none = [];
     tickets = none;
@@ -594,7 +597,7 @@ pub List<bytes> Connection.take_tickets() {
  * when the ServerHello has named the suite and before any `install_*_keys`;
  * calling it with keys already installed **traps** (a suite never changes
  * mid-connection). */
-pub void Connection.use_suite(tls13schedule.Suite chosen) {
+pub void Connection<S>.use_suite(tls13schedule.Suite chosen) {
     if (is_read_protected || is_write_protected) {
         trap("tls13record: use_suite after keys were installed");
     }
@@ -609,7 +612,7 @@ pub void Connection.use_suite(tls13schedule.Suite chosen) {
  * and `install_legacy_write_keys`, each right after the ChangeCipherSpec of
  * its direction. The TLS 1.3 key functions trap on a legacy connection, and
  * so does `send_key_update`: TLS 1.2 has no KeyUpdate. */
-pub void Connection.use_legacy_suite(tls13schedule.Suite chosen) {
+pub void Connection<S>.use_legacy_suite(tls13schedule.Suite chosen) {
     use_suite(chosen);
     is_legacy = true;
 }
@@ -618,7 +621,7 @@ pub void Connection.use_legacy_suite(tls13schedule.Suite chosen) {
  * salt for AES-GCM, 12 for ChaCha20-Poly1305), counting records from zero.
  * Same refusal as `install_read_keys` while a handshake message is
  * buffered, and **traps** on a connection that is not legacy. */
-pub Result<void, Error> Connection.install_legacy_read_keys(bytes key, bytes initialization_vector) {
+pub Result<void, Error> Connection<S>.install_legacy_read_keys(bytes key, bytes initialization_vector) {
     if (!is_legacy) {
         trap("tls13record: install_legacy_read_keys on a TLS 1.3 connection");
     }
@@ -639,7 +642,7 @@ pub Result<void, Error> Connection.install_legacy_read_keys(bytes key, bytes ini
 
 /** Starts protecting what this side sends, under `key` and `initialization_vector`, counting
  * records from zero. **Traps** on a connection that is not legacy. */
-pub void Connection.install_legacy_write_keys(bytes key, bytes initialization_vector) {
+pub void Connection<S>.install_legacy_write_keys(bytes key, bytes initialization_vector) {
     if (!is_legacy) {
         trap("tls13record: install_legacy_write_keys on a TLS 1.3 connection");
     }
@@ -657,7 +660,7 @@ pub void Connection.install_legacy_write_keys(bytes key, bytes initialization_ve
  * connection ends (a fatal alert in its place is `PeerAlert`). Legacy
  * connections only: a TLS 1.3 connection ignores the compatibility
  * ChangeCipherSpec by itself. */
-pub Result<void, Error> Connection.receive_change_cipher_spec() {
+pub Result<void, Error> Connection<S>.receive_change_cipher_spec() {
     if (!is_legacy) {
         trap("tls13record: receive_change_cipher_spec on a TLS 1.3 connection");
     }
@@ -689,7 +692,7 @@ pub Result<void, Error> Connection.receive_change_cipher_spec() {
  * derives, and counts its records from zero. `Err(UnexpectedMessage)` if a
  * handshake message is still partly or wholly unread, since RFC 8446 §5.1
  * says none may span a key change. `traffic_secret` not the suite's hash length traps. */
-pub Result<void, Error> Connection.install_read_keys(bytes traffic_secret) {
+pub Result<void, Error> Connection<S>.install_read_keys(bytes traffic_secret) {
     if (is_legacy) {
         trap("tls13record: TLS 1.3 keys on a legacy connection");
     }
@@ -714,7 +717,7 @@ pub Result<void, Error> Connection.install_read_keys(bytes traffic_secret) {
 /** Starts protecting what this side sends, with the keys `traffic_secret`
  * derives, and counts its records from zero. `traffic_secret` not the
  * suite's hash length traps. */
-pub void Connection.install_write_keys(bytes traffic_secret) {
+pub void Connection<S>.install_write_keys(bytes traffic_secret) {
     if (is_legacy) {
         trap("tls13record: TLS 1.3 keys on a legacy connection");
     }
@@ -733,7 +736,7 @@ pub void Connection.install_write_keys(bytes traffic_secret) {
  * as the peer's KeyUpdate says it has. Same refusal as `install_read_keys`
  * while a message is buffered; **traps** if no keys were installed, a
  * caller bug. */
-pub Result<void, Error> Connection.update_read_keys() {
+pub Result<void, Error> Connection<S>.update_read_keys() {
     if (!is_read_protected) {
         trap("tls13record: update_read_keys before install_read_keys");
     }
@@ -743,7 +746,7 @@ pub Result<void, Error> Connection.update_read_keys() {
 /** Moves the send direction to the next key generation. Send the KeyUpdate
  * message under the old keys first -- or call `send_key_update`, which does
  * both. **Traps** if no keys were installed. */
-pub void Connection.update_write_keys() {
+pub void Connection<S>.update_write_keys() {
     if (!is_write_protected) {
         trap("tls13record: update_write_keys before install_write_keys");
     }
@@ -753,7 +756,7 @@ pub void Connection.update_write_keys() {
 /** Pads every protected record this side sends with `padding` zero octets
  * (RFC 8446 §5.4), to hide lengths; 0 to 255, 0 by default. A record whose
  * content leaves less room than that is padded as far as fits. */
-pub void Connection.set_padding(int padding) {
+pub void Connection<S>.set_padding(int padding) {
     if (padding < 0 || padding > 255) {
         trap("tls13record: padding is 0 to 255 octets");
     }
@@ -761,31 +764,31 @@ pub void Connection.set_padding(int padding) {
 }
 
 /// The description of the fatal alert the peer sent, or -1 if it sent none.
-pub int Connection.received_alert() {
+pub int Connection<S>.received_alert() {
     return alert_description;
 }
 
 /// Whether the peer's `close_notify` has arrived.
-pub bool Connection.has_received_close_notify() {
+pub bool Connection<S>.has_received_close_notify() {
     return is_peer_closed;
 }
 
 /// Whether this side has sent its `close_notify`.
-pub bool Connection.has_sent_close_notify() {
+pub bool Connection<S>.has_sent_close_notify() {
     return has_sent_close;
 }
 
 /// How many records have been received under the current read keys.
-pub int Connection.read_records() {
+pub int Connection<S>.read_records() {
     return read_sequence;
 }
 
 /// How many records have been sent under the current write keys.
-pub int Connection.write_records() {
+pub int Connection<S>.write_records() {
     return write_sequence;
 }
 
-Result<void, Error> Connection.write_record(int content_type, bytes content) {
+Result<void, Error> Connection<S>.write_record(int content_type, bytes content) {
     if (is_failed || has_sent_close) {
         return Result<void, Error>.Err(Error.Closed);
     }
@@ -807,7 +810,7 @@ Result<void, Error> Connection.write_record(int content_type, bytes content) {
     return write_wire(wire);
 }
 
-Result<void, Error> Connection.write_wire(bytes wire) {
+Result<void, Error> Connection<S>.write_wire(bytes wire) {
     match (stream.write(wire)) {
         case Ok(int written): {
             return Result<void, Error>.Ok;
@@ -820,7 +823,7 @@ Result<void, Error> Connection.write_wire(bytes wire) {
 }
 
 // `content` in records of at most MAX_PLAINTEXT octets, all of the same type.
-Result<int, Error> Connection.write_fragments(int content_type, bytes content) {
+Result<int, Error> Connection<S>.write_fragments(int content_type, bytes content) {
     if (is_failed || has_sent_close) {
         return Result<int, Error>.Err(Error.Closed);
     }
@@ -839,7 +842,7 @@ Result<int, Error> Connection.write_fragments(int content_type, bytes content) {
 /** Sends one handshake message, header included, in as many records as its
  * length needs. An empty `message` **traps**: RFC 8446 §5.1 forbids a
  * zero-length handshake record, and every message has a four-octet header. */
-pub Result<void, Error> Connection.send_handshake(bytes message) {
+pub Result<void, Error> Connection<S>.send_handshake(bytes message) {
     if (message.size() == 0) {
         trap("tls13record: a handshake message has at least its 4-octet header");
     }
@@ -850,14 +853,14 @@ pub Result<void, Error> Connection.send_handshake(bytes message) {
 /** Sends `data` as application data, in records of at most 2^14 octets.
  * Returns how many octets went -- all of them, or an error, as
  * `net.Conn.write` does. Nothing at all is sent for empty `data`. */
-pub Result<int, Error> Connection.send_application(bytes data) {
+pub Result<int, Error> Connection<S>.send_application(bytes data) {
     return write_fragments(CONTENT_APPLICATION_DATA, data);
 }
 
 /** Sends the compatibility ChangeCipherSpec of RFC 8446 §5 -- one record
  * holding the single octet 1 -- which a middlebox-friendly handshake sends
  * once, unprotected even when write keys are already installed. */
-pub Result<void, Error> Connection.send_change_cipher_spec() {
+pub Result<void, Error> Connection<S>.send_change_cipher_spec() {
     if (is_failed || has_sent_close) {
         return Result<void, Error>.Err(Error.Closed);
     }
@@ -867,7 +870,7 @@ pub Result<void, Error> Connection.send_change_cipher_spec() {
 /** Sends an alert with this `description` (the `ALERT_*` constants): level
  * warning for `close_notify` and `user_canceled`, fatal for the rest.
  * `send_close_notify` is the one to end a connection with. */
-pub Result<void, Error> Connection.send_alert(int description) {
+pub Result<void, Error> Connection<S>.send_alert(int description) {
     bytes alert = [];
     if (description == ALERT_CLOSE_NOTIFY || description == ALERT_USER_CANCELED || description == ALERT_NO_RENEGOTIATION) {
         alert.push(ALERT_LEVEL_WARNING);
@@ -881,7 +884,7 @@ pub Result<void, Error> Connection.send_alert(int description) {
 /** Ends this side's half of the connection the way RFC 8446 §6.1 asks: a
  * `close_notify`, after which nothing more is sent (`Closed`) but the
  * peer's remaining data can still be read until its own `close_notify`. */
-pub Result<void, Error> Connection.send_close_notify() {
+pub Result<void, Error> Connection<S>.send_close_notify() {
     send_alert(ALERT_CLOSE_NOTIFY)?;
     has_sent_close = true;
     return Result<void, Error>.Ok;
@@ -891,7 +894,7 @@ pub Result<void, Error> Connection.send_close_notify() {
  * moves the send direction to the next generation. `should_request_update` asks
  * the peer to do the same for its own sends. **Traps** before write keys
  * are installed: KeyUpdate is a post-handshake message. */
-pub Result<void, Error> Connection.send_key_update(bool should_request_update) {
+pub Result<void, Error> Connection<S>.send_key_update(bool should_request_update) {
     if (!is_write_protected || is_legacy) {
         trap("tls13record: send_key_update before install_write_keys, or on a TLS 1.2 connection");
     }
@@ -905,7 +908,7 @@ pub Result<void, Error> Connection.send_key_update(bool should_request_update) {
 }
 
 // Exactly `count` octets from the stream: `Truncated` if it ends first.
-Result<bytes, Error> Connection.read_exact(int count) {
+Result<bytes, Error> Connection<S>.read_exact(int count) {
     bytes out = [];
     while (out.size() < count) {
         match (stream.read(count - out.size())) {
@@ -925,7 +928,7 @@ Result<bytes, Error> Connection.read_exact(int count) {
 
 /* The next record off the stream, undecrypted, its length checked against
  * `limit` before a byte of the body is read. */
-Result<RawRecord, Error> Connection.read_raw_record() {
+Result<RawRecord, Error> Connection<S>.read_raw_record() {
     bytes header = read_exact(HEADER_SIZE)?;
     if (header[1] != 3) {
         return Result<RawRecord, Error>.Err(Error.BadVersion);
@@ -945,7 +948,7 @@ Result<RawRecord, Error> Connection.read_raw_record() {
 /* One record off the stream, decrypted if the read direction is protected.
  * A compatibility ChangeCipherSpec that may be ignored comes back as
  * `IGNORED`, for the caller to drop. */
-Result<Opened, Error> Connection.read_record() {
+Result<Opened, Error> Connection<S>.read_record() {
     RawRecord raw = read_raw_record()?;
     int content_type = raw.content_type;
     bytes header = raw.header;
@@ -976,7 +979,7 @@ Result<Opened, Error> Connection.read_record() {
 /* A TLS 1.2 record: only handshake, application data and alerts are ever
  * expected here (the one ChangeCipherSpec is `receive_change_cipher_spec`'s),
  * and application data not before the keys. */
-Result<Opened, Error> Connection.read_legacy_record(RawRecord raw) {
+Result<Opened, Error> Connection<S>.read_legacy_record(RawRecord raw) {
     if (raw.content_type != CONTENT_HANDSHAKE && raw.content_type != CONTENT_APPLICATION_DATA && raw.content_type != CONTENT_ALERT) {
         return Result<Opened, Error>.Err(Error.UnexpectedMessage);
     }
@@ -993,7 +996,7 @@ Result<Opened, Error> Connection.read_legacy_record(RawRecord raw) {
 
 /* The size of the first whole handshake message buffered, 0 if there is not
  * one yet, -1 if its header announces more than MAX_HANDSHAKE_MESSAGE. */
-int Connection.ready_handshake_size() {
+int Connection<S>.ready_handshake_size() {
     if (handshake_pending.size() < 4) {
         return 0;
     }
@@ -1007,7 +1010,7 @@ int Connection.ready_handshake_size() {
     return 4 + body_size;
 }
 
-bytes Connection.take_handshake(int size) {
+bytes Connection<S>.take_handshake(int size) {
     bytes message = handshake_pending.substr(0, size);
     handshake_pending.drop_front(size);
     if (message[0] == HANDSHAKE_FINISHED) {
@@ -1017,7 +1020,7 @@ bytes Connection.take_handshake(int size) {
 }
 
 // `receive` without the fatal-alert bookkeeping `receive` adds.
-Result<Message, Error> Connection.receive_unchecked() {
+Result<Message, Error> Connection<S>.receive_unchecked() {
     if (is_failed) {
         return Result<Message, Error>.Err(Error.Closed);
     }
@@ -1072,7 +1075,7 @@ Result<Message, Error> Connection.receive_unchecked() {
 /* Ends the connection over `error`: the fatal alert it calls for, sent if
  * the connection is still writable (and never reported if it is not: the
  * error already in hand is the one the caller needs), then no more use. */
-Error Connection.break_down(Error error) {
+Error Connection<S>.break_down(Error error) {
     int description = alert_for(error);
     if (description >= 0 && !is_failed && !has_sent_close) {
         match (send_alert(description)) {
@@ -1090,7 +1093,7 @@ Error Connection.break_down(Error error) {
  * data, or its `close_notify` (again and again, once it has come). The
  * error cases are `Error`'s; each one that is the peer's fault has sent the
  * alert it deserves, and the connection is dead after any of them. */
-pub Result<Message, Error> Connection.receive() {
+pub Result<Message, Error> Connection<S>.receive() {
     match (receive_unchecked()) {
         case Ok(Message message): {
             return Result<Message, Error>.Ok(message);
@@ -1104,7 +1107,7 @@ pub Result<Message, Error> Connection.receive() {
 /** One whole handshake message, header included, however many records
  * carried it. Anything else arriving first -- application data, a
  * `close_notify` before the handshake is done -- is `UnexpectedMessage`. */
-pub Result<bytes, Error> Connection.receive_handshake() {
+pub Result<bytes, Error> Connection<S>.receive_handshake() {
     Message message = receive()?;
     match (message.kind) {
         case Handshake: {
@@ -1126,7 +1129,7 @@ pub Result<bytes, Error> Connection.receive_handshake() {
  * `NewSessionTicket` is queued for `take_tickets`, and a `KeyUpdate` moves the receive keys
  * on (answering with one of our own if it asks). Any other handshake
  * message is `UnexpectedMessage`. */
-pub Result<bytes, Error> Connection.receive_application() {
+pub Result<bytes, Error> Connection<S>.receive_application() {
     while (true) {
         Message message = receive()?;
         match (message.kind) {
@@ -1150,7 +1153,7 @@ pub Result<bytes, Error> Connection.receive_application() {
 }
 
 // RFC 8446 §4.6: the messages that may arrive once the handshake is done.
-Result<void, Error> Connection.after_handshake(bytes message) {
+Result<void, Error> Connection<S>.after_handshake(bytes message) {
     int message_type = message[0];
     if (is_legacy) {
         return after_legacy_handshake(message);
@@ -1178,7 +1181,7 @@ Result<void, Error> Connection.after_handshake(bytes message) {
  * which asks for a renegotiation. This client never renegotiates (RFC 5746
  * §4.2 allows refusing): it answers `no_renegotiation` as a warning and
  * carries on, and the server may follow it with a fatal alert or not. */
-Result<void, Error> Connection.after_legacy_handshake(bytes message) {
+Result<void, Error> Connection<S>.after_legacy_handshake(bytes message) {
     if (message.size() != 4 || message[0] != 0 || message[1] != 0 || message[2] != 0 || message[3] != 0) {
         return Result<void, Error>.Err(Error.UnexpectedMessage);
     }
@@ -1187,7 +1190,7 @@ Result<void, Error> Connection.after_legacy_handshake(bytes message) {
 
 /** Closes the underlying stream. Send `close_notify` first with
  * `send_close_notify` if the peer should hear the end as an end. */
-pub Result<bool, Error> Connection.close() {
+pub Result<bool, Error> Connection<S>.close() {
     is_failed = true;
     match (stream.close()) {
         case Ok(bool closed): {
@@ -1212,8 +1215,8 @@ type RawRecord {
 
 /** A connection over `stream` -- a `net.Conn`, or any `io.Stream` -- with no
  * keys yet: records go out and come in unprotected until `install_*_keys`. */
-pub Connection connection(io.Stream stream) {
-    return Connection(stream);
+pub Connection<S> connection<S>(S stream) {
+    return Connection<S>(stream);
 }
 
 // --- keys --------------------------------------------------------------------

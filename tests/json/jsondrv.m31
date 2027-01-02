@@ -63,7 +63,7 @@ str kind_of(json.Error error) {
 type Visit {
     json.Cursor cursor;
     List<json.Value> items = [];
-    Map<str, json.Value> members = {};
+    OrderedMap<str, json.Value> members = {};
 }
 
 json.Cursor present(Option<json.Cursor> found) {
@@ -105,7 +105,7 @@ int rank(json.Kind kind) {
 }
 
 // The `Value` of one cursor by its getters; a container comes back empty.
-json.Value shell(json.Cursor cursor, List<Visit> pending) {
+json.Value shell(json.Cursor cursor, Arena arena, List<Visit> pending) {
     match (cursor.kind()) {
         case Null: {
             if (!cursor.is_null()) {
@@ -114,26 +114,26 @@ json.Value shell(json.Cursor cursor, List<Visit> pending) {
             return json.Value.Null;
         }
         case Bool: {
-            return json.Value.Bool(cursor.boolean().or(false));
+            return arena.make(json.Value.Bool(cursor.boolean().or(false)));
         }
         case Int: {
-            return json.Value.Int(cursor.integer().or(0));
+            return arena.make(json.Value.Int(cursor.integer().or(0)));
         }
         case Float: {
-            return json.Value.Float(cursor.number().or(0.0));
+            return arena.make(json.Value.Float(cursor.number().or(0.0)));
         }
         case Str: {
-            return json.Value.Str(cursor.text().or(""));
+            return arena.make(json.Value.Str(cursor.text().or("")));
         }
         case Array: {
-            Visit visit = Visit(cursor);
-            pending.push(visit);
-            return json.Value.Array(visit.items);
+            List<json.Value> items = arena.make([]);
+            pending.push(Visit(cursor, items: items));
+            return arena.make(json.Value.Array(items));
         }
         case Object: {
-            Visit visit = Visit(cursor);
-            pending.push(visit);
-            return json.Value.Object(visit.members);
+            OrderedMap<str, json.Value> members = arena.make({});
+            pending.push(Visit(cursor, members: members));
+            return arena.make(json.Value.Object(members));
         }
     }
 }
@@ -141,19 +141,20 @@ json.Value shell(json.Cursor cursor, List<Visit> pending) {
 // The whole document read through `size`, `keys`, `at`, `get` and the getters.
 json.Value traversed(json.Cursor root) {
     List<Visit> pending = [];
-    json.Value top = shell(root, pending);
+    Arena arena = Arena();
+    json.Value top = shell(root, arena, pending);
     while (pending.size() > 0) {
         Visit visit = pending.pop();
         List<str> keys = visit.cursor.keys();
         for (int index in 0 .. visit.cursor.size()) {
             json.Cursor child = present(visit.cursor.at(index));
             if (keys.size() == 0) {
-                visit.items.push(shell(child, pending));
+                visit.items.push(shell(child, arena, pending));
             } else {
                 if (rank(present(visit.cursor.get(keys[index])).kind()) != rank(child.kind())) {
                     trap("jsondrv: get and at disagree");
                 }
-                visit.members.set(keys[index], shell(child, pending));
+                visit.members.set(keys[index], shell(child, arena, pending));
             }
         }
     }

@@ -1,0 +1,11 @@
+// The size of a text is known only when it is there.
+str name() {
+    return "a" + "b";
+}
+
+void work() {
+    str got = stack(name());
+    print(got);
+}
+
+work();

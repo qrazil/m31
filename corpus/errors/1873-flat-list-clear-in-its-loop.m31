@@ -1,0 +1,18 @@
+// The loop variable refers into the list as well.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+type Board {
+    FlatList<Point> points;
+}
+
+void Board.drain() {
+    for (Point here in points) {
+        points.clear();
+        print(here.xpos);
+    }
+}
+
+Board([Point(1, 2)]).drain();

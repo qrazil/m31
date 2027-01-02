@@ -1,0 +1,98 @@
+import encoding.json;
+
+/* A parsed document is one arena: what is kept of it, what is copied out of
+ * it, and what is built in an arena by hand. */
+
+json.Value read(str text) {
+    match (json.parse(text)) {
+        case Ok(json.Value document): {
+            return document;
+        }
+        case Err(json.Error failure): {
+            print("error: " + failure.to_str() + " in " + text);
+            return json.Value.Null;
+        }
+    }
+}
+
+str written(json.Value value) {
+    match (json.stringify(value)) {
+        case Ok(str text): {
+            return text;
+        }
+        case Err(json.Error failure): {
+            return failure.to_str();
+        }
+    }
+}
+
+// A piece of the document, which keeps all of it.
+str kept_name(int number) {
+    return read("{\"user\": {\"name\": \"Ada " + number.to_str() + "\"}}").member("user").member("name").text().or("");
+}
+
+// Text of its own, and a subtree of its own.
+str own_name(int number) {
+    return clone(read("{\"name\": \"B\\u00f6 " + number.to_str() + "\"}").member("name").text().or(""));
+}
+
+json.Value own_part(int number) {
+    return clone(read("{\"part\": {\"n\": [" + number.to_str() + ", \"x\\ty\", {\"deep\": null}], \"e\": {}}, \"rest\": [1, 2]}").member("part"));
+}
+
+// Takes the arena, so that what it builds can go into a larger value.
+json.Value point(Arena arena, int left, float top) {
+    return arena.make(json.Value.Object({"left": json.Value.Int(left), "top": json.Value.Float(top)}));
+}
+
+List<str> names = [];
+List<json.Value> parts = [];
+for (int number in 0 .. 3) {
+    names.push(kept_name(number));
+    names.push(own_name(number));
+    parts.push(own_part(number));
+}
+print(names.join(", "));
+for (json.Value part in parts) {
+    print(written(part));
+}
+// A copy in an arena at hand can be changed; the document stays as it was.
+json.Value document = read("{\"list\": [1], \"name\": \"old\"}");
+Arena arena = Arena();
+json.Value edited = arena.make(clone(document));
+edited.members().set("name", arena.make(json.Value.Str("new")));
+edited.member("list").items().push(point(arena, 3, 0.5));
+edited.members().set("none", json.Value.Null);
+print(written(edited));
+print(written(document));
+// Containers of every small size, and values without a payload in them.
+for (int count in 0 .. 19) {
+    List<str> items = [];
+    List<str> members = [];
+    for (int index in 0 .. count) {
+        str item = "null";
+        if (index % 3 == 1) {
+            item = "[" + index.to_str() + "]";
+        } else if (index % 3 == 2) {
+            item = "{\"k\":null}";
+        }
+        items.push(item);
+        members.push("\"m" + index.to_str() + "\":" + item);
+    }
+    str text = "[{" + members.join(",") + "},[" + items.join(",") + "]]";
+    if (written(read(text)) != text) {
+        print("differs at " + count.to_str() + ": " + written(read(text)));
+    }
+}
+// A repeated key, with and without a table: first place, last value.
+print(written(read("{\"a\": [1], \"b\": null, \"a\": {\"c\": \"d\"}, \"b\": \"e\", \"a\": null}")));
+print(written(read("{\"a\":[1],\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7,\"h\":8,\"i\":9,\"a\":[2],\"j\":{},\"a\":\"last\"}")));
+// Strings that are decoded, next to ones that are pieces of the text.
+print(written(read("[\"plain\", \"\\\"\\\\\\/\\b\\f\\n\\r\\t\", \"\", \"\\ud83d\\ude00!\", \"a\\u0000b\", \"plain again\", \"\\u00e9\"]")));
+print(read("[\"\\u0061\", \"b\"]").items()[0].text().or("") == "a");
+List<str> refused = ["9223372036854775808", "-9223372036854775809", "9999999999999999999", "-9999999999999999999", "18446744073709551617", "10000000000000000000", "-92233720368547758080"];
+// Whole numbers at the edge of an int; one past it is refused.
+print(written(read("[9223372036854775807, -9223372036854775808, 1000000000000000000, -1000000000000000001, -0]")));
+for (str number in refused) {
+    print(json.parse(number).is_err());
+}

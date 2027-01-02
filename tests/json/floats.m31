@@ -50,7 +50,8 @@ match (io.read(paths[1])) {
             }
             match (line.parse_int()) {
                 case Some(int bits): {
-                    match (json.stringify(json.Value.Float(float.from_bits(bits)))) {
+                    Arena arena = Arena();
+                    match (json.stringify(arena.make(json.Value.Float(float.from_bits(bits))))) {
                         case Ok(str out): {
                             print(out);
                         }

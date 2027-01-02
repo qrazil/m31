@@ -1,0 +1,27 @@
+// It is another function that keeps it.
+type Point {
+    int x;
+    int y;
+}
+
+type Board {
+    List<Point> all = [];
+    Point last = Point(0, 0);
+}
+
+void note(Board board, Point point) {
+    board.last = point;
+}
+
+Point make(Board board) {
+    Point made = Point(1, 2);
+    note(board, made);
+    return made;
+}
+
+void work(Board board) {
+    Point got = stack(make(board));
+    print(got.x);
+}
+
+work(Board());

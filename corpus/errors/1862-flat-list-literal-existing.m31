@@ -1,0 +1,8 @@
+// And so would a literal that names one.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+Point here = Point(1, 2);
+FlatList<Point> points = [Point(3, 4), here];

@@ -1,0 +1,4 @@
+corpus/errors/1890-flat-array-stack-length.m31:8:27: the size of this array is not known at compile time, so it cannot be built on the stack; its length has to be a constant
+  |
+8 |     Array<Point> points = stack([Point(1, 2); count]);
+  |                           ^

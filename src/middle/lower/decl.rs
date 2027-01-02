@@ -492,6 +492,8 @@ impl Lowerer {
         self.in_entry = f.name == ENTRY;
         self.types.clear();
         self.arena_made.clear();
+        self.frame = Default::default();
+        self.items = Default::default();
         self.blocks.clear();
         self.scopes.clear();
         self.owned.clear();
@@ -538,6 +540,12 @@ impl Lowerer {
             ..Default::default()
         };
         self.recv_view = f.is_const;
+        // Written by the program, and once: a generic function says `const`
+        // for every type it may be used with, and not every one is here.
+        let generic = |n: &str| n.contains('$');
+        let written = !generic(&f.name)
+            && !f.recv.as_deref().is_some_and(generic)
+            && !self.promoted.contains(&f.key());
         // A static method is qualified by a type but takes no receiver, so
         // no hidden first parameter and no bare field names inside it.
         if let Some(rname) = f.recv.as_ref().filter(|_| !f.is_static) {
@@ -564,15 +572,13 @@ impl Lowerer {
             source.params.push(ir::ParamSource {
                 name: format!("`{name}` is a `const` method"),
                 span: f.span,
-                may_be_const: false,
+                is_receiver: true,
+                may_be_const: written && !f.is_const && self.can_be_view(rty),
             });
         }
         let mut assigned = Vec::new();
         Self::assigned_names(&f.body, &mut assigned);
-        // Written by the program, and once: a generic function says `const`
-        // for every type it may be used with, and not every one is here.
-        let generic = |n: &str| n.contains('$');
-        let plain = !generic(&f.name) && !f.recv.as_deref().is_some_and(generic);
+        self.items.assigned = assigned.iter().cloned().collect();
 
         for p in &f.params {
             self.check_not_import(&self.cur_module, &p.name, p.span)?;
@@ -605,12 +611,11 @@ impl Lowerer {
             source.params.push(ir::ParamSource {
                 name: format!("`{}` is a `const` parameter", p.name),
                 span: p.span,
-                may_be_const: plain
+                is_receiver: false,
+                may_be_const: written
                     && !p.is_const
                     && !assigned.contains(&p.name)
-                    && self.const_snapshots(p.ty)
-                    && !self.is_const_type(p.ty)
-                    && self.resource_in(p.ty).is_none(),
+                    && self.can_be_view(p.ty),
             });
             if scope
                 .insert(p.name.clone(), (p.ty, v, p.is_const))
@@ -668,7 +673,6 @@ impl Lowerer {
                 ));
             }
             self.release_all();
-            self.restore_freezes_to(0);
             self.terminate(Term::Ret { val: None });
         }
         self.scopes.pop();
@@ -688,6 +692,10 @@ impl Lowerer {
             source.insts.push(std::mem::take(&mut b.spans));
             source.terms.push(b.term_span);
         }
+        source.stack = std::mem::take(&mut self.frame.sites);
+        source.stack.append(&mut self.items.moved);
+        source.items = std::mem::take(&mut self.items.shown);
+        source.assigned = std::mem::take(&mut self.frame.assigned);
         self.sources.push(source);
         let blocks: Vec<Block> = self
             .blocks

@@ -1,0 +1,12 @@
+// A variable that names an item stays with it.
+type Point {
+    int x;
+    int y;
+}
+
+Array<Point> points = [Point(1, 2), Point(3, 4)];
+Point best = points[0];
+if (points[1].x > best.x) {
+    best = points[1];
+}
+print(best.x);

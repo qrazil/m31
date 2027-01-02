@@ -119,6 +119,27 @@ it. Three restrictions keep that containable, and all three are checked:
     buf)` and `__getcwd(buf)` are the ones that use it (§7); the last two
     pass the buffer's whole size as the capacity, which is the range check. A `str` is never written: it is immutable, and
     `__write_str` only reads one.
+  - **Amended 2027-01-01: two prims of `encoding.json` move elements between
+    collections.** `__list_take` and `__map_take` fill an empty list or map in
+    an arena with the last elements of lists on the heap, in one step and with
+    just the room they need: a buffer that is outgrown stays in the arena, and
+    a loop of `push` pays for each element's reference twice. They move
+    references of the program's own types and make none, and trap on a
+    collection that is not empty or not in an arena. They run no system call,
+    so the compiler does not treat them as calls that may block.
+    `__list_room` only makes the buffer of a list large enough beforehand, and
+    `__list_put` moves the last ints of one list over ints of another
+    (`json.parse_doc` writes its nodes over the index it has read).
+  - **Amended 2027-01-01: `json.stringify` has prims of its own to read and to
+    write with.** They are inline functions in rt.h, and a call that may block
+    they are not. `__put_word` and `__put_text` put 8 and 16 bytes of text into
+    a `bytes` that is long enough, and trap if it is not; `__bytes_room` makes
+    it longer, where the new bytes are anything; `__bytes_to_text` turns it into
+    a `str` without a copy and without a look at whether it is UTF-8, which is
+    the library's promise. `__key_at` and `__entry_at` give an entry of a map or
+    a list by position **without counting a reference**, the only prims that do:
+    the writer runs no code of the program, so nothing can take the entry away
+    while it is used.
 
 ---
 
@@ -141,11 +162,11 @@ program cannot tell `prim` exists except by reading `lib/`.
 `__`-prefixed names are reserved outright — a program may not declare one
 either. C reserves them for the same reason and it costs nobody anything.
 
-Added 2026-12-22: two `prim` names are not C. `__float_append` and
-`__int_append` (encoding/json.m31) are lowered to `append` and `append_int`
-in lib/__floatfmt.m31, so a number is written onto a `bytes` without a `str`
-made on the way, by the one formatter every float goes through. Being m31,
-they may grow the buffer.
+Added 2026-12-22, changed 2027-01-01: some `prim` names are not C.
+`__put_float`, `__put_int` and `__put_small_int` (encoding/json.m31) are
+lowered to `put`, `put_int` and `put_small_int` in lib/__floatfmt.m31, so a
+number is written into a `bytes` without a `str` made on the way, by the one
+formatter every float goes through.
 
 ### Assembly and C-ABI functions: `prim "c"`
 

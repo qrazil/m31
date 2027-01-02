@@ -17,6 +17,7 @@ import random;
 // --- the naive parser --------------------------------------------------------
 type Naive {
     str text;
+    Arena arena = Arena();
     int position = 0;
     bool is_failed = false;
 }
@@ -56,18 +57,18 @@ json.Value Naive.value(int depth) {
     skip();
     int first = peek();
     if (first == '"') {
-        return json.Value.Str(quoted());
+        return arena.make(json.Value.Str(quoted()));
     }
     if (first == '[') {
         position = position + 1;
-        List<json.Value> items = [];
+        List<json.Value> items = arena.make([]);
         if (did_take(']')) {
-            return json.Value.Array(items);
+            return arena.make(json.Value.Array(items));
         }
         while (!is_failed) {
             items.push(value(depth + 1));
             if (did_take(']')) {
-                return json.Value.Array(items);
+                return arena.make(json.Value.Array(items));
             }
             if (!did_take(',')) {
                 return fail();
@@ -77,9 +78,9 @@ json.Value Naive.value(int depth) {
     }
     if (first == '{') {
         position = position + 1;
-        Map<str, json.Value> members = {};
+        OrderedMap<str, json.Value> members = arena.make({});
         if (did_take('}')) {
-            return json.Value.Object(members);
+            return arena.make(json.Value.Object(members));
         }
         while (!is_failed) {
             skip();
@@ -92,7 +93,7 @@ json.Value Naive.value(int depth) {
             }
             members.set(key, value(depth + 1));
             if (did_take('}')) {
-                return json.Value.Object(members);
+                return arena.make(json.Value.Object(members));
             }
             if (!did_take(',')) {
                 return fail();
@@ -101,10 +102,10 @@ json.Value Naive.value(int depth) {
         return fail();
     }
     if (did_word("true")) {
-        return json.Value.Bool(true);
+        return arena.make(json.Value.Bool(true));
     }
     if (did_word("false")) {
-        return json.Value.Bool(false);
+        return arena.make(json.Value.Bool(false));
     }
     if (did_word("null")) {
         return json.Value.Null;
@@ -242,18 +243,18 @@ json.Value Naive.number() {
     if (is_float) {
         match (literal.parse_float()) {
             case Some(float real): {
-                return json.Value.Float(real);
+                return arena.make(json.Value.Float(real));
             }
             case None: {
                 // Too large for a double: an infinity, which `shown` reports.
                 float zero = 0.0;
-                return json.Value.Float(1.0 / zero);
+                return arena.make(json.Value.Float(1.0 / zero));
             }
         }
     }
     match (literal.parse_int()) {
         case Some(int found): {
-            return json.Value.Int(found);
+            return arena.make(json.Value.Int(found));
         }
         case None: {
             return fail();

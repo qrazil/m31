@@ -22,7 +22,7 @@ same outputs.
 | `bench/load/load.m31` | `load gen` (the generator) and `load run` (orchestrator and table) |
 | `scripts/run.sh` | gcc/clang x -O0/-O2, twins, refcount invariant |
 | `json-suite` | `tests/json/suite.sh` | `--simd=scalar`, `--doc`, `--pin` |
-| `json-diff` | `tests/json/diff.py` | `--build OUT ... [--simd=scalar]`, `--old/--new [--doc]`, `--oracle python` |
+| `json-diff` | `tests/json/diff.py` | `--build OUT ... [--simd=scalar]`, `--old/--new [--sorted] [--doc]`, `--oracle python` |
 | `json-bench` | `bench/json/run.py --scratch $M31_JSON_SCRATCH` | `--check`, `--verify`, `--variant simd\|scalar`, `--m31-env K=V` |
 | `json-ab` | `bench/json/ab.py A_ROOT B_ROOT [--files F,G] [--reps N] [--pin C]` | parse and stringify speed of two built trees, interleaved on one core; prints B/A per file, which holds on a throttling host where MB/s do not; needs `M31_JSON_SCRATCH` |
 | `json-profile` | `bench/json/profile/profile.py FILE...` | sampled shares per category for stringify and parse (`--op`); FILE is a path, a document name in `$M31_JSON_SCRATCH/corpus`, or `all`; `--top N` lists the hottest functions; warns when over 5 % of the time is in functions it does not know; needs a release build; x86-64 Linux |
@@ -69,6 +69,7 @@ Run the gates as `GATE_LOAD_BASE=origin/master ./dev gates-quick` (or
 | `gates.sh [--quick]` | every gate; `GATE_LOAD=auto\|1\|0` controls the load-suite gate; `xfail` lines print XFAIL/XPASS and are not counted |
 | `scripts/run.sh` | the differential corpus |
 | `scripts/one.sh [--sanitize] <case>... \| @FILE` | the named corpus cases (or those FILE lists) with run.sh semantics; `--sanitize` runs scripts/sanitize.sh over the same set (`TMPDIR=$PWD/tmp/<label>`) |
+| `M31C_KEEP_CHECKS=assert` before any of these | `m31c` keeps the checks it proved unnecessary, each as an assertion about the compiler: `internal error: a removed check was needed` is a bug in src/middle/facts.rs |
 | `scripts/sanitize.sh` | every corpus program under ASan+UBSan |
 | `scripts/bench.sh` | bench/* vs C/Go/Python, best wall clock |
 | `bench/parity/selftest.sh [--time] [workload...]` | every parity workload's m31 program and C twin (each `c_variants` line) print `expected.txt`; runs `check.sh` hooks; `--time` adds one-run user CPU; heavy 2G; see `bench/parity/README.md` |
@@ -79,7 +80,7 @@ Run the gates as `GATE_LOAD_BASE=origin/master ./dev gates-quick` (or
 | `tests/ordered_map/test_dict.sh [COUNT] [SEED]` | random operations on an OrderedMap against Python's dict, under ASan+UBSan; 400 000 by default, `SANITIZE=0` for a large count |
 | `tests/ordered_map/iterate.m31` | ns per entry of reading an OrderedMap in order, against a Map through its sorted keys, for 3 to 100 000 entries; build it with build.sh |
 | `tests/json/suite.sh [--simd=scalar] [--doc] [--pin]` | JSONTestSuite conformance; `--doc` runs the cases through `json.parse_doc` |
-| `tests/json/diff.py` | byte differential between two `jsondrv` builds and the CPython value oracle; `--doc` drives the new driver through json.Doc |
+| `tests/json/diff.py` | byte differential between two `jsondrv` builds (`--sorted` against one that sorts keys: 0.16.0 and older) and the CPython value and key order oracle; `--doc` drives the new driver through json.Doc |
 | `tests/json/jsondrv.m31` | the differential driver; `--doc` reads through json.Doc and its cursor |
 | `tests/json/gen.py` | seeded JSON document generator for diff.py |
 | `bench/json/run.py` | JSON throughput against simdjson/yyjson/RapidJSON/serde_json/sonic-rs; idle-gated |

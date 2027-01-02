@@ -1,0 +1,12 @@
+// An item ends with its array.
+type Point {
+    int x;
+    int y;
+}
+
+Point last() {
+    Array<Point> points = [Point(1, 2), Point(3, 4)];
+    return points[1];
+}
+
+print(last().x);

@@ -14,8 +14,14 @@
  *
  * API */
 // ---
-/*   sshjump.ChannelWire w = sshjump.open(transport, "inner.example", 22)?;
- *   ssh.connect_with_offer(w, check, offer)       // w is an ssh.Wire
+/*   Arena hops = Arena();                         // one for the whole chain
+ *   ssh.connect_with_offer(tcp, check, offer, arena: hops)   // the jump host
+ *   sshjump.ChannelWire w = sshjump.open(transport, "inner.example", 22, hops)?;
+ *   ssh.connect_with_offer(w, check, offer, arena: hops)     // w is an ssh.Wire
+ *
+ * A transport leads to its wire and this wire to the transport of the jump
+ * host, for any number of hops, so all of them live in one arena, which ends
+ * with the last reference to the connection (docs/reference.md §7.5).
  *
  * The wire owns the jump host's transport and channel; closing it hangs up
  * the channel and then the jump connection.
@@ -37,14 +43,20 @@ import ssh.sshexec;
 
 pub type ChannelWire {
     ssh.Transport jump;
-    sshexec.Channel channel;
+    sshexec.Flow flow;
     int timeout_ms = 0;
+}
+
+// The channel on the jump host's connection that carries our bytes.
+sshexec.Channel ChannelWire.tunnel() {
+    return sshexec.channel_on(jump, flow);
 }
 
 /* Reads jump-host messages until some bytes for us are buffered, the
  * channel ends, or (with `is_blocking` false) the jump socket has nothing.
  * `Err` is the transport's failure. */
 Result<void, io.Error> ChannelWire.pump_until_data(bool is_blocking) {
+    sshexec.Channel channel = tunnel();
     while (!channel.has_pending() && !channel.is_eof()) {
         if (!is_blocking) {
             match (jump.wait(0)) {
@@ -86,7 +98,7 @@ Result<void, io.Error> ChannelWire.pump_until_data(bool is_blocking) {
 /// Between 1 and `byte_count` bytes, or empty at the end of the connection.
 pub Result<bytes, io.Error> ChannelWire.read(int byte_count) {
     pump_until_data(true)?;
-    return Result<bytes, io.Error>.Ok(channel.take_output(byte_count));
+    return Result<bytes, io.Error>.Ok(tunnel().take_output(byte_count));
 }
 
 /// Bytes up to and including `delimiter`, or `limit` bytes, or the end.
@@ -107,7 +119,7 @@ pub Result<bytes, io.Error> ChannelWire.read_until(bytes delimiter, int limit) {
 
 /// All of `data`, in channel packets as the jump host's window allows.
 pub Result<int, io.Error> ChannelWire.write(bytes data) {
-    match (channel.write(data)) {
+    match (tunnel().write(data)) {
         case Ok(int sent): {
             return Result<int, io.Error>.Ok(sent);
         }
@@ -120,7 +132,7 @@ pub Result<int, io.Error> ChannelWire.write(bytes data) {
 /** Closes the channel (waiting for the jump host's CLOSE) and then the jump
  * connection. */
 pub Result<bool, io.Error> ChannelWire.close() {
-    Result<void, sshexec.Error> closed = channel.close();
+    Result<void, sshexec.Error> closed = tunnel().close();
     Result<bool, ssh.Error> hung_up = jump.disconnect();
     return Result<bool, io.Error>.Ok(true);
 }
@@ -139,6 +151,7 @@ pub Result<bool, net.Error> ChannelWire.set_read_timeout(int timeout_millisecond
 
 /// Whether bytes of the inner connection can be read without waiting.
 pub Result<bool, net.Error> ChannelWire.wait(int timeout_milliseconds) {
+    sshexec.Channel channel = tunnel();
     if (channel.has_pending() || channel.is_eof()) {
         return Result<bool, net.Error>.Ok(true);
     }
@@ -170,11 +183,12 @@ pub int ChannelWire.fileno() {
 }
 
 /** Opens a connection to `host`:`port` through `jump` (an authenticated
- * transport to the jump host). `Err` names the reason. */
-pub Result<ChannelWire, str> open(ssh.Transport jump, str host, int port) {
+ * transport to the jump host). `arena` is the one `jump` was made in; any
+ * other traps. `Err` names the reason. */
+pub Result<ChannelWire, str> open(ssh.Transport jump, str host, int port, Arena arena) {
     match (sshexec.direct_tcpip(jump, host, port)) {
         case Ok(sshexec.Channel channel): {
-            return Result<ChannelWire, str>.Ok(ChannelWire(jump, channel));
+            return Result<ChannelWire, str>.Ok(arena.make(ChannelWire(jump, channel.state())));
         }
         case Err(sshexec.Error error): {
             return Result<ChannelWire, str>.Err(error.to_str());

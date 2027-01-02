@@ -1,0 +1,23 @@
+// Nor how large an object behind an interface.
+interface Shape {
+    int area();
+}
+
+type Box {
+    int side;
+}
+
+int Box.area() {
+    return side;
+}
+
+Shape shape() {
+    return Box(1);
+}
+
+void work() {
+    Shape got = stack(shape());
+    print(got.area());
+}
+
+work();

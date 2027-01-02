@@ -60,7 +60,7 @@
 
 use crate::middle::ir::{Block, BlockId, Func, Inst, IrTy, Module, Term, Value};
 use crate::middle::loops::{
-    def_blocks, loop_headers, natural_loop, predecessors, redirect, successors, Doms,
+    def_blocks, loop_headers, natural_loop, predecessors, redirect, rename_uses, successors, Doms,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -84,16 +84,19 @@ pub const SAFE_CALLS: &[&str] = &[
     "rt_bytes_get_at",
     "rt_bytes_set_at",
     "rt_len",
+    // The address of an item, which nothing here reads once for a loop.
+    "rt_flat_at",
+    "rt_flat_len",
     "rt_str_byte_at",
     "rt_str_data_addr",
     "rt_str_byte_at_ptr",
     // What src/middle/prove.rs leaves of a `byte_at` it proved in range.
-    "rt_str_byte_at_raw",
     // Eight bytes of a `str` at once: a bounds check and a load.
     "rt_str_word_at",
     // The frozen check ahead of a field store (`p.at = p.at + 1` in a
     // scanner's loop): it reads one flag word and traps, nothing else.
     "rt_check_mutable",
+    crate::middle::prove::MUTABLE_KNOWN,
     // Its non-trapping twin, which src/middle/unswitch.rs asks before a
     // loop: it reads the same flag word.
     "rt_is_mutable",
@@ -570,6 +573,35 @@ fn try_hoist_loop(
     // Rewrite every access inside the loop to use the hoisted pointer and
     // length. A store's frozen check still names the object -- only the
     // bounds check and the dereference move.
+    // The loop's own reads of those lengths are the one read before it: a
+    // number less to keep, and `i < xs.size()` then is about the very length
+    // `xs[i]` is checked against (src/middle/facts.rs).
+    let mut same: HashMap<Value, Value> = HashMap::new();
+    for b in f.blocks.iter_mut().filter(|b| set.contains(&b.id)) {
+        b.insts.retain(|i| {
+            let Inst::Call {
+                dst: Some(d),
+                func,
+                args,
+            } = i
+            else {
+                return true;
+            };
+            let map = match func.as_str() {
+                "rt_len_of" => &seq_map,
+                "rt_bytes_len" => &bytes_map,
+                "rt_len" => &str_map,
+                _ => return true,
+            };
+            let Some((_, len)) = map.get(&args[0]) else {
+                return true;
+            };
+            same.insert(*d, *len);
+            false
+        });
+    }
+    rename_uses(f, &same);
+
     for b in &mut f.blocks {
         if !set.contains(&b.id) {
             continue;

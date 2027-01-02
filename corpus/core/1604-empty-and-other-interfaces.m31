@@ -58,7 +58,7 @@ void containers() {
     Map<int, Any> by = {};
     int i = 0;
     for (Any a in all) { by.set(i, a); by.set(i, a); one(a); i = i + 1; }
-    Array<Any> four = [all[0]; 4];
+    List<Any> four = [all[0]; 4];
     four[1] = all[6];
     four[1] = all[7];
     Holder h = Holder(all[6]);

@@ -247,7 +247,10 @@ impl<'a> Blame<'a> {
                                     }
                                     Some(_) => {}
                                     None => {
-                                        let read = matches!(func, "rt_index_get" | "rt_map_get");
+                                        let read = matches!(
+                                            func,
+                                            "rt_index_get" | "rt_map_get" | "rt_flat_at"
+                                        );
                                         let copy = matches!(
                                             func,
                                             "rt_clone"
@@ -256,6 +259,7 @@ impl<'a> Blame<'a> {
                                                 | "rt_map_values"
                                                 | "rt_map_keys"
                                                 | "rt_seq_slice"
+                                                | "rt_flat_slice"
                                                 | "rt_array_new"
                                                 | "rt_list_repeat"
                                         );
@@ -418,7 +422,7 @@ fn edges(t: &Term) -> Vec<(super::ir::BlockId, &Vec<Value>)> {
 
 /// A function as a reader calls it: `f` for `lib#f`, `Box.get` for
 /// `lib#Box.get`, and without the types of an instantiation.
-fn called(func: &str) -> String {
+pub fn called(func: &str) -> String {
     let plain = |s: &str| s.split('$').next().unwrap_or(s).to_string();
     match func.split_once('.') {
         Some((t, name)) => format!("{}.{}", plain(bare(t)), plain(name)),
@@ -593,6 +597,12 @@ fn writes_itself(
                     out.join(&types.held(f.ty_of(*a)));
                 }
             }
+            // An item is an object with other names, and gets new content.
+            if matches!(func, "rt_flat_set" | "rt_flat_sort" | "rt_flat_reverse") {
+                if let Some(list) = f.ty_of(args[0]).type_id() {
+                    out.join(&types.held(m.types[list as usize].fields[0].1));
+                }
+            }
         }
         _ => {}
     }
@@ -685,6 +695,9 @@ fn private(f: &Func, v: Value, keeps: Option<&Keeps>, index: &HashMap<&str, usiz
                     without_arena(func, &[v]).0,
                     "rt_clone"
                         | "rt_list_new"
+                        | "rt_flat_new"
+                        | "rt_flat_array"
+                        | "rt_flat_slice"
                         | "rt_list_repeat"
                         | "rt_array_new"
                         | "rt_array_blank"
@@ -713,9 +726,11 @@ fn private(f: &Func, v: Value, keeps: Option<&Keeps>, index: &HashMap<&str, usiz
     let lent = |x: Fate| !(x.stored() || x.returned());
     let ok = |i: &Inst| match i {
         _ if fresh(i) => true,
-        Inst::LoadField { .. } | Inst::RcInc { .. } | Inst::RcDec { .. } | Inst::Site { .. } => {
-            true
-        }
+        Inst::LoadField { .. }
+        | Inst::RcInc { .. }
+        | Inst::RcDec { .. }
+        | Inst::StackEnd { .. }
+        | Inst::Site { .. } => true,
         Inst::StoreField { val, .. } => *val != v,
         Inst::CallIface { slot, args, .. } => args
             .iter()
@@ -845,6 +860,7 @@ fn front(m: &mut Module, types: &Types) {
                     insts: vec![vec![at]],
                     terms: vec![at],
                     params: old.params.clone(),
+                    ..Source::default()
                 };
                 fronts.push((front, source));
                 name
@@ -1150,7 +1166,7 @@ fn drop_checks(m: &mut Module, types: &Types, keeps: Option<&Keeps>) {
                 }
                 Inst::Call { func, args, .. } => {
                     let (func, args) = without_arena(func, args);
-                    if func != "rt_freeze_enter" && func != "rt_snapshot" {
+                    if !matches!(func, "rt_freeze_enter" | "rt_snapshot" | "rt_stack_freeze") {
                         continue;
                     }
                     locked.join(&types.reach(f.ty_of(args[0])));
@@ -1183,7 +1199,10 @@ fn drop_checks(m: &mut Module, types: &Types, keeps: Option<&Keeps>) {
                         && *free
                             .entry(obj)
                             .or_insert_with(|| private(f, obj, keeps, &index)));
-                if drop {
+                let Inst::Call { func, .. } = &mut f.blocks[bi].insts[k] else {
+                    unreachable!("this is the check");
+                };
+                if drop && !super::prove::unneeded(func) {
                     f.blocks[bi].insts.remove(k);
                 } else {
                     k += 1;
@@ -1193,13 +1212,16 @@ fn drop_checks(m: &mut Module, types: &Types, keeps: Option<&Keeps>) {
     }
 }
 
-/// A parameter that could say `const` and does not.
+/// A parameter or a method that could say `const` and does not.
 #[derive(Debug, Clone)]
 pub struct Missing {
     pub module: String,
-    /// Where `const` belongs: the start of the parameter's type.
+    /// Where `const` belongs: the start of the parameter's type, or of the
+    /// method's result type.
     pub span: Span,
+    /// The parameter, or the method whose receiver it is.
     pub name: String,
+    pub is_receiver: bool,
 }
 
 /// Every parameter of the program that could say `const`, in the order of
@@ -1223,6 +1245,7 @@ pub fn missing(m: &Module) -> Vec<Missing> {
                     module: src.module.clone(),
                     span: p.span,
                     name: p.name.split('`').nth(1).unwrap_or_default().to_string(),
+                    is_receiver: p.is_receiver,
                 });
             }
         }

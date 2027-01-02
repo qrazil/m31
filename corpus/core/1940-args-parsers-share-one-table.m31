@@ -1,0 +1,67 @@
+/* A program's parser and those of its commands are handles on one table. What
+ * is declared through any of them is seen from all, in the order of the
+ * commands; the texts a parser prints from are its fields as they are when it
+ * is asked; and a result keeps its table after the parsers are gone. */
+import args;
+
+args.Parser build() {
+    args.Parser table = args.Parser("tool", summary: "does things");
+    args.Parser add = table.command("add", "add one", short: "a");
+    args.Parser bare = table.command("bare", "takes nothing", epilog: "nothing at all");
+    // The first command again, after the second one exists.
+    add.epilog = "after the table";
+    add.positional("name");
+    add.integer("width", default: "80", short: "w", help: "the width");
+    table.flag("loud", short: "l");
+    // Set after the last declaration, as a program does.
+    table.version = "1.2";
+    table.epilog = "the end";
+    print(add.usage());
+    print(bare.usage());
+    return table;
+}
+
+void answer(args.Parser table, List<str> line) {
+    print("---- " + line.join(" "));
+    match (table.parse(line)) {
+        case Ok(args.Parsed parsed): {
+            print(parsed.help().or(parsed.version().or("parsed")));
+        }
+        case Err(args.UsageError error): {
+            print("error: " + error.to_str());
+        }
+    }
+}
+
+List<args.Parsed> typed(List<str> line) {
+    args.Parsed parsed = build().parse_or_exit(line);
+    print(parsed.is_flag_set("loud"));
+    return parsed.commands();
+}
+
+// Asking a parser writes nothing to it.
+void shown(const args.Parser table) {
+    print(table.usage());
+    print(table.help());
+}
+
+args.Parser table = build();
+shown(table);
+answer(table, ["--help"]);
+answer(table, ["-add", "--help"]);
+answer(table, ["-bare", "--help"]);
+answer(table, ["--version"]);
+answer(table, ["--loud"]);
+answer(table, ["-bare", "extra"]);
+answer(table, ["-add", "x", "--width", "wide"]);
+print("---- commands");
+for (args.Parsed command in typed(["--loud", "-add", "one", "--w", "7", "-bare", "-a", "two"])) {
+    str line = command.word();
+    if (command.word() == "add") {
+        line = line + " " + command.positional("name") + " " + command.integer("width").or(0).to_str() + " " + command.is_given("width").to_str();
+    }
+    print(line);
+}
+args.Parser alone = args.Parser("alone");
+print(alone.help());
+print(alone.parse([]).is_ok());

@@ -128,6 +128,25 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
         StaticSlot::Str(i) => format!("(int64_t)(intptr_t)&str{i}"),
         StaticSlot::Obj(i) => format!("(int64_t)(intptr_t)&k{i}"),
     };
+    // The fields of a struct, each as the struct declares it. A field pointing
+    // at another static is `(Obj *)&k{j}`, which comes first, because a
+    // constant's parts are laid out before it.
+    let fields = |tid: u32, slots: &[StaticSlot]| -> Vec<String> {
+        let t = &m.types[tid as usize];
+        assert_eq!(t.fields.len(), slots.len(), "one slot per field");
+        let parts = t.fields.iter().zip(slots);
+        parts
+            .map(|((_, fty), s)| match (fty, s) {
+                (IrTy::F64, StaticSlot::Word(v)) => c_double(f64::from_bits(*v as u64)),
+                (IrTy::I1, StaticSlot::Word(v)) => {
+                    (if *v != 0 { "true" } else { "false" }).to_string()
+                }
+                (IrTy::Ref(_), StaticSlot::Str(i)) => format!("(Obj *)&str{i}"),
+                (IrTy::Ref(_), StaticSlot::Obj(i)) => format!("(Obj *)&k{i}"),
+                (_, s) => slot(s),
+            })
+            .collect()
+    };
     // Eight to a line: the float-formatting table has 684 entries, and one
     // line of it would be unreadable in a debugger.
     let rows = |items: Vec<String>| -> String {
@@ -159,6 +178,42 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                     "static const struct {{ Obj hdr; const TypeInfo *elem; int64_t len; int64_t data[{cap}]; }} \
                      k{i} __attribute__((unused)) = {{\n    RT_STATIC_HDR(0, &{ti}), {elem}, {},\n    {{\n{body}\n    }}\n}};",
                     slots.len()
+                )
+                .unwrap();
+            }
+            // As `rt_flat_array` lays it out, the items behind the struct.
+            StaticObj::FlatArray { elem, items } => {
+                let info = type_info(&m.types, *elem);
+                let size = inst::item_size(*elem);
+                let item = |(n, i): (usize, &u32)| {
+                    let StaticObj::Struct { tid, slots } = &m.statics[*i as usize] else {
+                        unreachable!("an item is a struct")
+                    };
+                    let mut parts = vec![format!("RT_STATIC_ITEM_HDR({n}, {size}, {info})")];
+                    parts.extend(fields(*tid, slots));
+                    format!("        {{ {} }}", parts.join(", "))
+                };
+                let (member, body) = if items.is_empty() {
+                    (String::new(), String::new())
+                } else {
+                    let all: Vec<String> = items.iter().enumerate().map(item).collect();
+                    (
+                        format!(
+                            "T{} items[{}]; ",
+                            elem.type_id().expect("a struct"),
+                            items.len()
+                        ),
+                        format!(",\n    {{\n{}\n    }}", all.join(",\n")),
+                    )
+                };
+                writeln!(
+                    o,
+                    "static const struct {{ Flat array; const void *holder; {member}}} \
+                     k{i} __attribute__((unused)) = {{\n    {{ RT_STATIC_HDR(0, \
+                     &rt_flat_arr_type), {info}, {n}, {n}, (char *)&k{i} + sizeof(Flat) + \
+                     RT_FLAT_HEAD, {size}, RT_FLAT_STEP({size}), 0, true, NULL }},\n    \
+                     &k{i}{body}\n}};",
+                    n = items.len()
                 )
                 .unwrap();
             }
@@ -305,24 +360,10 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                 .unwrap();
             }
             // A user struct, laid out as `Inst::Alloc` would leave it: the
-            // header, then each field as the struct declares it. A field
-            // pointing at another static is `(Obj *)&k{j}`, which comes
-            // first, because a constant's parts are laid out before it.
+            // header, then the fields.
             StaticObj::Struct { tid, slots } => {
-                let t = &m.types[*tid as usize];
-                assert_eq!(t.fields.len(), slots.len(), "one slot per field");
                 let mut parts = vec![format!("RT_STATIC_HDR(0, &ti_T{tid})")];
-                for ((_, fty), s) in t.fields.iter().zip(slots) {
-                    parts.push(match (fty, s) {
-                        (IrTy::F64, StaticSlot::Word(v)) => c_double(f64::from_bits(*v as u64)),
-                        (IrTy::I1, StaticSlot::Word(v)) => {
-                            (if *v != 0 { "true" } else { "false" }).to_string()
-                        }
-                        (IrTy::Ref(_), StaticSlot::Str(i)) => format!("(Obj *)&str{i}"),
-                        (IrTy::Ref(_), StaticSlot::Obj(i)) => format!("(Obj *)&k{i}"),
-                        (_, s) => slot(s),
-                    });
-                }
+                parts.extend(fields(*tid, slots));
                 writeln!(
                     o,
                     "static const T{tid} k{i} __attribute__((unused)) = {{\n    {}\n}};",

@@ -1,0 +1,9 @@
+// The length is fixed.
+type Point {
+    int x;
+    int y;
+}
+
+Array<Point> points = [Point(1, 2); 3];
+points.push(Point(3, 4));
+print(points.size());

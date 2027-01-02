@@ -26,6 +26,7 @@ mod builtins;
 mod consts;
 mod decl;
 mod expr;
+mod flat;
 mod hold;
 mod lambda;
 mod loops;
@@ -36,6 +37,7 @@ mod privacy;
 mod refcount;
 mod scope;
 mod simd;
+mod stack;
 mod stmt;
 mod ty;
 use consts::ConstInfo;
@@ -98,6 +100,16 @@ struct Sig {
     native: Option<Box<crate::front::ast::NativeDecl>>,
 }
 
+/// An object that an active `const` block froze.
+#[derive(Clone, Copy)]
+struct Frozen {
+    obj: Value,
+    /// What `rt_freeze_enter` gave back.
+    took: Value,
+    /// The number of the block's own scope, in `owned`.
+    scope: usize,
+}
+
 /// One entry per enclosing `while`, so `break` and `continue` know where to
 /// jump and which values to carry.
 struct LoopCtx {
@@ -109,10 +121,6 @@ struct LoopCtx {
     /// Scope depth at the top of the loop body. `break`/`continue` must
     /// release every scope inside this one before jumping.
     depth: usize,
-    /// `freezes.len()` at the top of the loop body. `break`/`continue` must
-    /// restore any `const` block frozen since -- but not one that encloses
-    /// the whole loop -- for the same reason `depth` exists, one space over.
-    freeze_depth: usize,
     /// Whether any `break` leaves this loop. A `while (true)` that nothing
     /// breaks out of never finishes, so what follows it is unreachable.
     broke: bool,
@@ -254,8 +262,8 @@ pub struct Lowerer {
     /// pushed it -- the same discipline `scopes` and `owned` already keep.
     /// `return`, `break`, `continue` and `?` leave one or more `const`
     /// blocks without unwinding this call stack, so each of those emits the
-    /// restoring calls itself (`restore_freezes_to`) before jumping.
-    freezes: Vec<(Value, Value)>,
+    /// restoring calls itself (`release_to_depth`) before jumping.
+    freezes: Vec<Frozen>,
     /// The values `rt_snapshot` returned for the `const` locals bound so far
     /// in this function: the object each such name holds is frozen for as
     /// long as the name is in scope, which is what lets a direct field or
@@ -316,6 +324,9 @@ pub struct Lowerer {
     /// They are made while a body is being lowered, which is in the middle
     /// of the loop that lowers bodies, so they are lowered after it.
     synth_funcs: Vec<Func>,
+    /// The methods a type has through an embedded one, by `Func::key`. The
+    /// program never wrote these, so nobody can write `const` in them.
+    promoted: std::collections::HashSet<String>,
     /// How many lambda types have been synthesised, so each gets a name of
     /// its own. A lambda is not cached the way a function's name is: two
     /// lambdas that look alike are still two sites with two capture sets.
@@ -355,9 +366,17 @@ pub struct Lowerer {
     type_loops: Option<loops::LoopLog>,
     /// Whether the program uses `Arena` at all.
     arenas: bool,
-    /// The handle of the arena whose `make(..)` is being lowered: what is
-    /// built meanwhile goes there (src/middle/lower/arena.rs).
-    make_arena: Option<Value>,
+    /// Where what is built now goes: into an arena while a `make(..)` is
+    /// being lowered (src/middle/lower/arena.rs), into the frame inside a
+    /// `stack(..)` (src/middle/lower/stack.rs).
+    place: ir::Place,
+    /// What `stack(..)` built in this function so far.
+    frame: stack::Frame,
+    /// The items of FlatLists and arrays this function refers to (flat.rs).
+    items: flat::Items,
+    /// Set while an expression is lowered that may run never, or again in
+    /// the same block: where it is written.
+    lazily: Option<&'static str>,
     /// What the `make` that is lowered next is wanted at.
     make_want: Option<Ty>,
     /// The values of this function that were built in an arena, and the type
@@ -375,7 +394,9 @@ pub struct Lowerer {
 /// module-level `print` used to replace the builtin silently in its own
 /// module, and to turn every `print` in an importing file into a privacy
 /// error about a function that file never asked for.
-const BUILTIN_FNS: &[&str] = &["print", "concat", "clone", "send", "recv", "close", "trap"];
+const BUILTIN_FNS: &[&str] = &[
+    "print", "concat", "clone", "stack", "send", "recv", "close", "trap",
+];
 
 /// The name of the synthesised function whose body is the program: the
 /// statements at the entry file's top level. It starts with `$`, which no
@@ -659,6 +680,18 @@ fn ty_shown(p: &Program, t: Ty) -> String {
     }
 }
 
+/// Whether the declaration of this name is an instance of a collection or a
+/// channel.
+fn is_builtin(name: &str) -> bool {
+    matches!(
+        name.split_once('$'),
+        Some((
+            "Array" | "List" | "FlatList" | "Map" | "OrderedMap" | "Chan",
+            _
+        ))
+    )
+}
+
 /// The representation of a type that is not a declared one.
 fn builtin_ir(t: Ty) -> IrTy {
     match t {
@@ -682,19 +715,37 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
         .enumerate()
         .map(|(i, t)| (t.name.as_str(), i))
         .collect();
-    let of = |i: usize| -> IrTy {
+    let base = |mut i: usize| -> Result<usize, Ty> {
         // A distinct type is represented as its base. A chain of them ends:
         // one that led back to itself was refused before this.
-        let mut i = i;
         while let Some(base) = p.types[i].distinct_base {
             let Ty::User(x) = base else {
-                return builtin_ir(base);
+                return Err(base);
             };
             match ids.get(p.ty_exprs[x as usize].name.as_str()) {
                 Some(j) => i = *j,
                 None => break,
             }
         }
+        Ok(i)
+    };
+    // Whether an array of this type holds the objects themselves. Nobody can
+    // tell in a type whose objects never change, and one without fields is a
+    // single object.
+    let flat = |elem: Ty| {
+        let Ty::User(x) = elem else { return false };
+        let i = ids.get(p.ty_exprs[x as usize].name.as_str());
+        i.and_then(|i| base(*i).ok()).is_some_and(|i| {
+            let t = &p.types[i];
+            let other = t.is_enum || t.is_interface || t.is_const || t.name == ir::ARENA;
+            !other && !t.fields.is_empty() && !is_builtin(&t.name)
+        })
+    };
+    let of = |i: usize| -> IrTy {
+        let i = match base(i) {
+            Ok(i) => i,
+            Err(t) => return builtin_ir(t),
+        };
         let t = &p.types[i];
         let id = i as u32;
         if value_enum.contains_key(&t.name) {
@@ -704,8 +755,10 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
             return IrTy::Iface(id);
         }
         IrTy::Ref(match t.name.split_once('$').map(|(head, _)| head) {
+            Some("Array") if flat(t.fields[0].ty) => Rt::FlatArray(id),
             Some("Array") => Rt::Array(id),
             Some("List") => Rt::List(id),
+            Some("FlatList") => Rt::FlatList(id),
             Some("Map") => Rt::Map(id),
             Some("OrderedMap") => Rt::OrderedMap(id),
             Some("Chan") => Rt::Chan(id),
@@ -736,9 +789,16 @@ fn declared_ir(p: &Program, value_enum: &HashMap<String, u32>) -> HashMap<String
 /// a missed case here is a loud compiler bug and not a silent miscompile.
 ///
 /// `graph`, when given, is filled with the program's types for the loop
-/// check (src/middle/type_loops.rs).
-pub fn lower_program(p: &Program, graph: Option<&mut Graph>) -> Result<ir::Module, Diag> {
+/// check (src/middle/type_loops.rs). `verbose` lists the checks that stay in
+/// loops, in `ir::Module::kept`.
+pub fn lower_program(
+    p: &Program,
+    graph: Option<&mut Graph>,
+    verbose: bool,
+) -> Result<ir::Module, Diag> {
     let mut m = lower_checked(p, graph)?;
+    // While every instruction still has its line.
+    let places = verbose.then(|| crate::middle::kept::Places::of(&m));
     // docs/perf-board.md item 1, second half: hoist an
     // Array/List/bytes' data pointer and length out of a loop
     // that does nothing opaque to it. Pure IR-to-IR, after
@@ -752,14 +812,15 @@ pub fn lower_program(p: &Program, graph: Option<&mut Graph>) -> Result<ir::Modul
     // the loop without its field traffic. First of all, guard
     // each loop with a copy of its test, so that the work those
     // passes put ahead of a loop is skipped with the loop.
+    crate::middle::prove::drop_lock_checks(&mut m);
     crate::middle::invert::guard_loops(&mut m);
     crate::middle::unswitch::unswitch_frozen_checks(&mut m);
     crate::middle::promote::promote_loop_fields(&mut m);
     crate::middle::hoist::hoist_seq_metadata(&mut m);
-    // After it: remove the bounds checks the program's own
-    // comparisons prove, once every access has its final shape.
-    crate::middle::prove::prove(&mut m);
+    // After it: remove the checks the program itself proves cannot
+    // fire, once every access has its final shape.
     crate::middle::ordered::mark(&mut m);
+    crate::middle::prove::prove(&mut m, places.as_ref());
     m.verify();
     Ok(m)
 }
@@ -810,6 +871,10 @@ pub fn lower_checked(p: &Program, mut graph: Option<&mut Graph>) -> Result<ir::M
                 *graph = g;
             }
         }
+        // First, while every instruction still has its line.
+        crate::middle::stack_calls::settle(&mut m)?;
+        crate::middle::stack::check(&mut m)?;
+        crate::middle::flat::check(&mut m)?;
         if let Err(names) = crate::middle::views::settle(&mut m)? {
             boxed.extend(names);
             continue;
@@ -891,10 +956,7 @@ fn value_enums(p: &Program, forced: &BTreeSet<String>) -> HashMap<String, u32> {
     // Monomorphisation planted the type arguments as the declaration's
     // `$t0`/`$t1` fields (src/middle/mono/, `builtin_decl`).
     for t in &p.types {
-        let container = ["Array$", "List$", "Map$", "OrderedMap$", "Chan$"]
-            .iter()
-            .any(|k| t.name.starts_with(k));
-        if container {
+        if is_builtin(&t.name) {
             for f in &t.fields {
                 if let Some(j) = decl_of(f.ty) {
                     forced.insert(p.types[j].name.clone());
@@ -1096,6 +1158,7 @@ impl Lowerer {
             has_destructors: false,
             fn_refs: HashMap::new(),
             synth_funcs: Vec::new(),
+            promoted: std::collections::HashSet::new(),
             lambdas: 0,
             lambda_targets: HashMap::new(),
             cur_lambda: None,
@@ -1110,7 +1173,10 @@ impl Lowerer {
             loc_ids: HashMap::new(),
             type_loops: None,
             arenas: false,
-            make_arena: None,
+            place: ir::Place::Heap,
+            frame: stack::Frame::default(),
+            items: flat::Items::default(),
+            lazily: None,
             make_want: None,
             arena_made: std::collections::HashSet::new(),
             arena_types: Vec::new(),
@@ -1232,12 +1298,7 @@ impl Lowerer {
                 is_enum: t.is_enum,
                 is_value: self.value_enum.contains_key(&t.name),
                 is_interface: t.is_interface,
-                is_chan: t.name.starts_with("Chan$")
-                    || t.name.starts_with("Array$")
-                    || t.name.starts_with("List$")
-                    || t.name.starts_with("Map$")
-                    || t.name.starts_with("OrderedMap$")
-                    || t.name == ir::ARENA,
+                is_chan: is_builtin(&t.name) || t.name == ir::ARENA,
                 is_distinct: t.distinct_base.is_some(),
                 is_frozen: t.is_const,
                 vtable: Vec::new(),
@@ -1263,6 +1324,10 @@ impl Lowerer {
             self.field_surface
                 .push(t.fields.iter().map(|f| f.ty).collect());
             self.field_params.push(t.fields.clone());
+        }
+
+        for t in &p.types {
+            self.check_flat_item(t)?;
         }
 
         // A FIELD may not take the name of a module its own file imports
@@ -1442,6 +1507,7 @@ impl Lowerer {
         // falls out for free, because an inner type's own forwarders are
         // already methods by the time the outer one looks.
         let forwarders = self.embed_forwarders(p)?;
+        self.promoted = forwarders.iter().map(Func::key).collect();
         Self::check_c_name_collisions(p, &forwarders)?;
         for f in &forwarders {
             self.sigs.insert(
@@ -1632,6 +1698,10 @@ impl Lowerer {
         // A `prim "c"` that may block is wrapped and warned about like any
         // other `prim`; a `nonblocking` one is neither.
         let mut prim_targets = prim_targets;
+        // These are the runtime's own work on collections and text, as
+        // `rt_list_push` is (lib/encoding/json.m31, lib/__floatfmt.m31): they
+        // make no system call, and run for every value of a document.
+        prim_targets.retain(|f| !super::keeps::is_own(f));
         for (sym, n) in &natives {
             if n.nonblocking {
                 prim_targets.remove(sym);
@@ -1651,6 +1721,7 @@ impl Lowerer {
             locs: self.locs,
             sources: self.sources,
             locks: Vec::new(),
+            kept: Default::default(),
         })
     }
 
@@ -1687,9 +1758,13 @@ impl Lowerer {
             self.blocks[self.cur].term.is_none(),
             "instruction after terminator"
         );
-        if let Some(arena) = self.make_arena {
-            self.build_in(arena, &mut i);
+        match self.place {
+            // Nobody has a caller's place while lowering (stack_calls.rs).
+            ir::Place::Heap | ir::Place::Room(_) => {}
+            ir::Place::Arena(arena) => self.build_in(arena, &mut i),
+            ir::Place::Stack => self.build_here(&mut i),
         }
+        self.see(&i);
         // Heap watch: every allocation is preceded, in its own block, by
         // the line it is made at (`Inst::Site`).
         let allocates = match &i {

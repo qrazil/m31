@@ -1,0 +1,49 @@
+/* A thread that parks may go on with another carrier. Its stack moves with it,
+ * so the objects in its frames are where they were: twenty threads wait for
+ * each other through channels with room for one number, while each has an
+ * object, a list and a large array in its frame, and hands them down. */
+type Item {
+    int number;
+}
+
+Item make(int number) {
+    return Item(number);
+}
+
+int drain(Chan<int> numbers, Item item, Array<int> wide) {
+    int total = 0;
+    for (int round in 0 .. 50) {
+        total = total + recv(numbers) + item.number + wide[round];
+        item.number = item.number + 1;
+    }
+    return total;
+}
+
+void feed(Chan<int> numbers) {
+    for (int round in 0 .. 50) {
+        send(numbers, round);
+    }
+}
+
+int work(int number) {
+    Chan<int> numbers = Chan<int>(1);
+    Item item = stack(make(number));
+    Array<int> wide = stack([number; 3000]);
+    List<Item> items = stack([item, Item(7)]);
+    spawn feed(numbers);
+    return drain(numbers, item, wide) + items[0].number + items[1].number + wide[2999];
+}
+
+void report(Chan<int> results, int number) {
+    send(results, work(number));
+}
+
+Chan<int> results = Chan<int>(4);
+for (int number in 0 .. 20) {
+    spawn report(results, number);
+}
+int total = 0;
+for (int round in 0 .. 20) {
+    total = total + recv(results);
+}
+print(total);

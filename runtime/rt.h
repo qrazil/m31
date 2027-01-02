@@ -79,8 +79,15 @@
 #define RC_ARENA_MARK (UINT32_C(1) << 31)
 #define RC_ARENA_NOTED (UINT32_C(1) << 30)
 #define RC_ARENA_GROUP (RC_ARENA_NOTED - 1)
-/* Reserved: the object is in a stack frame or a flat list: not counted. */
+/* The object is in a stack frame (`stack(..)`, docs/reference.md §7.7) or in
+ * a FlatList, whose items say RC_SPARE_ITEM as well. Nobody counts its
+ * references: the compiler has checked that none outlives it, and writes its
+ * end out (rt_stack_drop). Its `rc` is RC_STACK_LIVE, so that it never reads
+ * as 1, and 0 once its block has ended in a -DRC_DEBUG build
+ * (rt_stack_dead). The other bits of an item's `rc` lead to its list
+ * (rt_flat_holder). */
 #define RC_F_STACK 0x04u
+#define RC_STACK_LIVE (UINT32_C(1) << 31)
 #define RC_F_UNCOUNTED (RC_F_IMMORTAL | RC_F_ARENA | RC_F_STACK)
 
 /* `spare` of an object on the heap is two fields, and whoever reads one of
@@ -88,6 +95,7 @@
  * so neither mask means anything there: test RC_F_ARENA first. */
 #define RC_SPARE_SOURCE 0x00ffu /* where the block is from: 0 is glibc's malloc (runtime/alloc.h) */
 #define RC_SPARE_GUEST  0x8000u /* an arena holds it, directly or through others of the heap */
+#define RC_SPARE_ITEM   0x4000u /* an item of a FlatList: always with RC_F_STACK (struct Flat) */
 
 /* A carrier calls this each time it finds nothing to run (runtime/alloc.c). */
 void rt_mem_idle(void);
@@ -367,6 +375,13 @@ static inline const TypeInfo *rt_hw_ty(const Obj *o) {
 #define RT_STATIC_HDR(tag, ti) { 0, RC_F_IMMORTAL | RC_F_FROZEN, (tag), 0 }
 #endif
 
+/* The header of an object in a stack frame. */
+#if RT_HEAPWATCH
+#define RT_STACK_HDR(ti) ((Obj){ .rc = RC_STACK_LIVE, .flags = RC_F_STACK, .hw = (uint64_t)(uintptr_t)(ti) })
+#else
+#define RT_STACK_HDR(ti) ((Obj){ .rc = RC_STACK_LIVE, .flags = RC_F_STACK })
+#endif
+
 /* `o` really is a `type`: the check that emitted code and the runtime pass
  * the right record around, in a build that has both of them to compare. */
 #if RT_HEAPWATCH && defined(RC_DEBUG)
@@ -381,9 +396,13 @@ __attribute__((cold)) _Noreturn void rt_ty_trap(const TypeInfo *is, const TypeIn
 
 /* A destructor body runs at a count of 1 and must leave it there; the
  * emitted drop function sets and checks the count through these
- * (src/back/emit_c/types.rs). */
-#define rt_rc_set_count(o, n) ((o)->rc = (n))
-#define rt_rc_count(o) ((o)->rc)
+ * (src/back/emit_c/types.rs). What is in a frame or in a FlatList has no
+ * count, and the compiler refuses a type whose destructor keeps `this`. */
+#define rt_rc_set_count(o, n)                                       \
+    do {                                                            \
+        if (((o)->flags & RC_F_STACK) == 0) (o)->rc = (n);          \
+    } while (0)
+#define rt_rc_count(o) (((o)->flags & RC_F_STACK) != 0 ? 1u : (o)->rc)
 
 /* Strings carry no methods and need no drop. */
 extern const TypeInfo rt_str_type;
@@ -496,6 +515,7 @@ typedef struct RtArena RtArena;
 struct RtChunk {
     RtArena *arena;
     RtChunk *next;
+    RtChunk *prev;
     size_t   size;     /* of the whole chunk */
 };
 
@@ -533,7 +553,7 @@ struct RtArena {
 typedef struct {
     Obj     *arena;
     uint32_t group;
-} RtPlace;
+} RtPlace; /* or `arena` is an object's own place in a frame, its header written */
 #define RT_HEAP ((RtPlace){ NULL, 0 })
 
 extern const TypeInfo rt_arena_type, rt_arena_ord_type;
@@ -573,6 +593,19 @@ static inline Obj *rt_arena_alloc(Obj *arena, size_t size, const TypeInfo *ty, u
     return o;
 }
 
+/* The FlatList that `o`, one of its items, is in. In front of the items is
+ * the address of the list, and the item says how far back that is. */
+static inline Obj *rt_flat_holder(const Obj *o) {
+    size_t back = (size_t)(o->rc & ~RC_STACK_LIVE) * 8;
+    return *(Obj *const *)(const void *)((const char *)o - back);
+}
+
+/* Whether `o` is an item of a FlatList. An arena object uses `spare` for
+ * something else. */
+static inline bool rt_flat_is_item(const Obj *o) {
+    return (o->flags & RC_F_STACK) != 0 && (o->spare & RC_SPARE_ITEM) != 0;
+}
+
 /* A program without an arena says so before it includes this header
  * (src/back/emit_c/mod.rs), and has none of it in its own code. */
 #ifdef RT_NO_ARENA
@@ -582,9 +615,12 @@ static inline Obj *rt_arena_alloc(Obj *arena, size_t size, const TypeInfo *ty, u
 #define rt_arena_unhold(h, c) ((void)(h), (void)(c))
 #else
 /* A heap watch build also counts the references from outside to each object,
- * in the word in front of it (arena.c, RtArenaWord). */
+ * in the word in front of it (arena.c, RtArenaWord). Out of line, because gcc
+ * warns about that word where it inlines this for a static object, which has
+ * none and never gets here. */
 #if RT_HEAPWATCH
-#define RT_ARENA_OUTSIDE(o, n) ((void)(((uint32_t *)(void *)(o))[-2] += (uint32_t)(n)))
+void rt_arena_outside(Obj *o, int n);
+#define RT_ARENA_OUTSIDE(o, n) rt_arena_outside(o, n)
 #else
 #define RT_ARENA_OUTSIDE(o, n) ((void)0)
 #endif
@@ -609,11 +645,19 @@ static inline bool rt_arena_watches(const Obj *h) {
     return ((h->flags & RC_F_ARENA) | (h->spare & RC_SPARE_GUEST)) != 0;
 }
 
+/* For an item of a FlatList, it is the list that is in an arena or not. */
+extern const TypeInfo rt_flat_type;
+
 /* A counted reference to `c` has just gone into a slot of `h`. Inside one
  * arena the count is taken back. Nothing to do for an `h` on the heap that
  * no arena holds. */
 static inline void rt_arena_hold(Obj *h, const TypeInfo *hty, Obj *c, const TypeInfo *cty) {
-    if (!rt_arena_watches(h) || c == NULL) return;
+    if (c == NULL) return;
+    if (__builtin_expect(rt_flat_is_item(h), 0)) {
+        h = rt_flat_holder(h);
+        hty = &rt_flat_type;
+    }
+    if (!rt_arena_watches(h)) return;
     if ((h->flags & c->flags & RC_F_ARENA) != 0) {
         RtArena *a = rt_arena_of(h);
         if (a == rt_arena_of(c)) {
@@ -628,7 +672,9 @@ static inline void rt_arena_hold(Obj *h, const TypeInfo *hty, Obj *c, const Type
 /* A reference to `c` is about to leave a slot of `h`, and whoever gets it
  * will release it: inside one arena it has to be counted for that. */
 static inline void rt_arena_unhold(Obj *h, Obj *c) {
-    if ((h->flags & RC_F_ARENA) == 0 || c == NULL || (c->flags & RC_F_ARENA) == 0) return;
+    if (c == NULL || (c->flags & RC_F_ARENA) == 0) return;
+    if (__builtin_expect(rt_flat_is_item(h), 0)) h = rt_flat_holder(h);
+    if ((h->flags & RC_F_ARENA) == 0) return;
     RtArena *a = rt_arena_of(h);
     if (a == rt_arena_of(c)) {
         a->count++;
@@ -637,9 +683,20 @@ static inline void rt_arena_unhold(Obj *h, Obj *c) {
 }
 #endif
 
+#ifdef RC_DEBUG
+__attribute__((cold)) _Noreturn void rt_stack_gone_trap(void);
+#define RT_STACK_ALIVE(o)                                                          \
+    do {                                                                           \
+        if (((o)->flags & RC_F_STACK) != 0 && (o)->rc == 0) rt_stack_gone_trap();  \
+    } while (0)
+#else
+#define RT_STACK_ALIVE(o) ((void)0)
+#endif
+
 static inline void rc_inc(Obj *o) {
     RT_COUNT_RC(false);
     if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
+        RT_STACK_ALIVE(o);
         RT_ARENA_RETAIN(o);
         return;
     }
@@ -650,6 +707,7 @@ static inline void rc_dec(Obj *o, const TypeInfo *ty) {
     RT_COUNT_RC(true);
     RT_CHECK_TY(o, ty);
     if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
+        RT_STACK_ALIVE(o);
         RT_ARENA_RELEASE(o);
         return;
     }
@@ -663,6 +721,26 @@ static inline void rc_dec(Obj *o, const TypeInfo *ty) {
     if (__builtin_expect(--o->rc == 0, 0)) rc_release_last(o, ty);
 #endif
 }
+
+/* The end of an object in a stack frame: what it holds is released, in the
+ * order rc_dec would have released it. Its own memory goes with the frame.
+ * For a collection, a copied enum and what a function may have built in the
+ * place its caller gave; what another struct holds the compiler releases
+ * itself. */
+void rt_stack_drop(Obj *o, const TypeInfo *ty);
+
+/* An object in a stack frame that is not to change any more. */
+static inline void rt_stack_freeze(Obj *o) {
+    o->flags |= RC_F_FROZEN;
+}
+
+/* The block of an object in a frame has ended. Nothing looks at its `size`
+ * bytes again; a -DRC_DEBUG build makes sure that somebody who does is found. */
+#ifdef RC_DEBUG
+void rt_stack_dead(Obj *o, size_t size);
+#else
+#define rt_stack_dead(o, size) ((void)(o), (void)(size))
+#endif
 
 /* How deep objects free each other directly before the rest goes to the
  * queue. Data decides how long a chain is, and everything here has to fit in
@@ -700,6 +778,7 @@ static inline void rc_dec_to(Obj *o, const TypeInfo *ty, void (*release)(Obj *))
     RT_CHECK_TY(o, ty);
     (void)ty;
     if (__builtin_expect((o->flags & RC_F_UNCOUNTED) != 0, 0)) {
+        RT_STACK_ALIVE(o);
         RT_ARENA_RELEASE(o);
         return;
     }
@@ -1274,6 +1353,58 @@ void rt_array_put2(Obj *o, int64_t i, RtIface v);
  * because `a[i]` traps above that point in the file. */
 __attribute__((cold)) _Noreturn void rt_trap(const char *msg);
 
+/* What a removed check showed. The compiler removes a check only where it has
+ * proved that the check cannot fire (src/middle/prove.rs). In a program built
+ * with M31C_KEEP_CHECKS=assert in the compiler's environment every removed
+ * check is still made, and one that would have fired is a bug of the
+ * compiler, so it ends the program under a message of its own. */
+#ifdef RT_KEEP_CHECKS
+#define RT_PROVEN(ok, what)                                                      \
+    do {                                                                         \
+        if (!(ok)) rt_trap("internal error: a removed check was needed: " what); \
+    } while (0)
+#else
+#define RT_PROVEN(ok, what) ((void)0)
+#endif
+
+/* A store to a field of an object that nothing ever locks. */
+RT_ACCESSOR void rt_check_mutable_known(Obj *o, unsigned known) {
+    (void)o;
+    (void)known;
+    RT_PROVEN(rt_is_mutable(o), "const");
+}
+
+/* The checks of an access, without the ones that are `known` to hold. */
+#define RT_KNOWN_INDEX   1u
+#define RT_KNOWN_BYTE    2u
+#define RT_KNOWN_MUTABLE 4u
+
+RT_ACCESSOR void rt_index_ok(unsigned known, int64_t len, int64_t i) {
+    bool ok = i >= 0 && i < len;
+    if (known & RT_KNOWN_INDEX) {
+        RT_PROVEN(ok, "index");
+    } else if (!ok) {
+        rt_trap("index out of range");
+    }
+}
+
+RT_ACCESSOR void rt_byte_ok(unsigned known, int64_t v) {
+    bool ok = v >= 0 && v <= 255;
+    if (known & RT_KNOWN_BYTE) {
+        RT_PROVEN(ok, "byte value");
+    } else if (!ok) {
+        rt_trap("byte value out of range 0..255");
+    }
+}
+
+RT_ACCESSOR void rt_mutable_ok(unsigned known, Obj *o) {
+    if (known & RT_KNOWN_MUTABLE) {
+        RT_PROVEN(rt_is_mutable(o), "const");
+    } else {
+        rt_check_mutable(o);
+    }
+}
+
 /* `a[i]` read, write, and `.size()` -- docs/perf-board.md item 1, measured in
  * apps/git/FRICTION.md §5: `static inline`, like the checked arithmetic
  * further down and for the same reason. This header is included by the
@@ -1345,6 +1476,34 @@ RT_ACCESSOR void rt_pair_set(int64_t *p, RtIface v) {
 RT_SEQ_ACCESSORS(arr, Arr)
 RT_SEQ_ACCESSORS(lst, Lst)
 
+/* The same accesses when some of their checks are known to hold. */
+#define RT_SEQ_KNOWN(kind, Seq)                                                  \
+    RT_ACCESSOR int64_t rt_##kind##_get_known(Obj *o, int64_t i, unsigned known) { \
+        rt_index_ok(known, ((Seq *)o)->len, i);                                  \
+        int64_t *restrict data = ((Seq *)o)->data;                               \
+        return data[i];                                                          \
+    }                                                                            \
+    RT_ACCESSOR void rt_##kind##_set_known(Obj *o, int64_t i, int64_t v,         \
+                                           unsigned known) {                     \
+        rt_mutable_ok(known, o);                                                 \
+        rt_index_ok(known, ((Seq *)o)->len, i);                                  \
+        int64_t *restrict data = ((Seq *)o)->data;                               \
+        data[i] = v;                                                             \
+    }                                                                            \
+    RT_ACCESSOR RtIface rt_##kind##_get2_known(Obj *o, int64_t i, unsigned known) { \
+        rt_index_ok(known, ((Seq *)o)->len, i);                                  \
+        return rt_pair_get(((Seq *)o)->data + 2 * i);                            \
+    }                                                                            \
+    RT_ACCESSOR void rt_##kind##_set2_known(Obj *o, int64_t i, RtIface v,        \
+                                            unsigned known) {                    \
+        rt_mutable_ok(known, o);                                                 \
+        rt_index_ok(known, ((Seq *)o)->len, i);                                  \
+        rt_pair_set(((Seq *)o)->data + 2 * i, v);                                \
+    }
+
+RT_SEQ_KNOWN(arr, Arr)
+RT_SEQ_KNOWN(lst, Lst)
+
 /* The other half of "hoist the metadata" (src/middle/hoist.rs): a fixed pointer and
  * length, read ONCE outside a loop the pass proved safe, rather than
  * re-derived by rt_index_get/rt_index_set on every element. `ptr` is really
@@ -1380,7 +1539,16 @@ RT_ACCESSOR void rt_index_set_at2(Obj *o, int64_t ptr, int64_t len, int64_t i, R
 }
 
 void    rt_list_push2(Obj *o, RtIface v);
-void    rt_list_push(Obj *o, int64_t v);
+void    rt_list_push_ref(Obj *o, int64_t v); /* any push; rt_list_push is the usual one */
+/* Inline for a list of values that are no references and have room. */
+RT_ACCESSOR void rt_list_push(Obj *o, int64_t v) {
+    Lst *l = (Lst *)o;
+    if (l->elem == NULL && l->len < l->cap && (o->flags & RC_F_LOCKED) == 0) {
+        l->data[l->len++] = v;
+    } else {
+        rt_list_push_ref(o, v);
+    }
+}
 Obj    *rt_seq_clone(Obj *o);         /* shallow copy of an array or list */
 Obj    *rt_seq_slice(Obj *o, int64_t from, int64_t to);  /* the same, of a range */
 Obj    *rt_str_clone(Obj *o);         /* a str copy with its own refcount */
@@ -1394,6 +1562,168 @@ Obj    *rt_str_case(Obj *o, bool upper);
 Obj    *rt_str_repeat(Obj *o, int64_t n);
 Obj    *rt_str_split(Obj *o, Obj *sep);
 Obj    *rt_str_join(Obj *parts, Obj *sep);
+
+/* ---- FlatList ------------------------------------------------------------
+ *
+ * A list that holds its items themselves, side by side (docs/reference.md
+ * §3.9a). An item is a struct of the program with its ordinary header, so a
+ * pointer to one is an object like any other for reading, changing and
+ * calling; but nobody counts references to it (RC_F_STACK), and the compiler
+ * has checked that none is kept (src/middle/flat.rs).
+ *
+ * The buffer begins with the address of the list, and every item says in its
+ * `rc` how far back that is, in units of 8 bytes: this is how a store into an
+ * item finds out whether its list is in an arena, and how the compiler's
+ * marks (rt_flat_use) find the list. The address of the list never changes,
+ * so the items need no change when the buffer moves.
+ *
+ * An Array of structs is the same with a fixed size (§3.9): `fixed`, and what
+ * would be the buffer follows the struct in its own block, so an item is at a
+ * known distance from the array and one allocation makes them all.
+ *
+ * Emitted code passes sizeof the struct along where it is used inline, so
+ * that the distance of two items is a constant there. */
+typedef struct {
+    Obj      hdr;
+    const TypeInfo *elem;
+    int64_t  len;
+    int64_t  cap;
+    char    *items;   /* item 0, or NULL */
+    size_t   size;    /* sizeof the struct */
+    size_t   step;    /* the distance of two items: RT_FLAT_STEP(size) */
+    uint32_t used;    /* references to items that a change of size would break */
+    bool     fixed;   /* an Array: the items follow in the same block */
+    const Str *by;    /* what the last of them says about it: "`p` (line 12)" */
+} Flat;
+
+/* A -DRC_DEBUG build moves the items at every push, so that an address from
+ * before is found; not when it counts what a normal build would do. */
+#if defined(RC_DEBUG) && !defined(RT_COUNT_OPS)
+#define RT_FLAT_MOVES 1
+#else
+#define RT_FLAT_MOVES 0
+#endif
+
+#define RT_FLAT_HEAD sizeof(Obj *)
+#define RT_FLAT_STEP(size) (((size) + 7) & ~(size_t)7)
+
+/* `ord`: of items whose release may run a destructor (TypeInfo.ordered). */
+extern const TypeInfo rt_flat_type, rt_flat_ord_type;
+extern const RtVt rt_flat_vt, rt_flat_ord_vt;
+/* The same for an Array of structs; their `canon` is rt_flat_type. */
+extern const TypeInfo rt_flat_arr_type, rt_flat_arr_ord_type;
+extern const RtVt rt_flat_arr_vt, rt_flat_arr_ord_vt;
+
+Obj *rt_flat_new(const TypeInfo *elem, size_t size);
+Obj *rt_flat_new_in(RtPlace at, const TypeInfo *elem, size_t size);
+Obj *rt_flat_pop(Obj *o);
+void rt_flat_clear(Obj *o);
+void rt_flat_truncate(Obj *o, int64_t n);
+void rt_flat_reserve(Obj *o, int64_t n);
+void rt_flat_sort(Obj *o);
+/* `v[i] = X`: `x`, in the caller's frame, gives up what it holds. */
+void rt_flat_set(Obj *o, int64_t i, Obj *x);
+/* Room for one more item; the slow part of a push. */
+void rt_flat_grow(Obj *o);
+/* The list is in an arena or held by one: what the new item holds counts. */
+void rt_flat_held(Obj *o, Obj *item);
+__attribute__((cold)) _Noreturn void rt_flat_used_trap(const Obj *o);
+
+/* An Array with room for `n` structs and none in it yet: rt_flat_put adds
+ * them, `n` in all, before the program sees it. */
+Obj *rt_flat_array(int64_t n, const TypeInfo *elem, size_t size);
+Obj *rt_flat_array_in(RtPlace at, int64_t n, const TypeInfo *elem, size_t size);
+Obj *rt_flat_slice(Obj *o, int64_t from, int64_t to);
+void rt_flat_reverse(Obj *o);
+
+/* Around a call that may change the size of the list `item` is in, while the
+ * program still uses `item`. `who` names it. What rt_flat_use returns goes
+ * to rt_flat_done. */
+static inline int64_t rt_flat_use(Obj *item, Obj *who) {
+    Flat *l = (Flat *)rt_flat_holder(item);
+    int64_t before = (int64_t)(intptr_t)l->by;
+    l->used++;
+    l->by = (const Str *)who;
+    return before;
+}
+
+static inline void rt_flat_done(Obj *item, int64_t before) {
+    Flat *l = (Flat *)rt_flat_holder(item);
+    l->used--;
+    l->by = (const Str *)(intptr_t)before;
+}
+
+RT_ACCESSOR int64_t rt_flat_len(Obj *o) { return ((Flat *)o)->len; }
+
+RT_ACCESSOR Obj *rt_flat_at_known(Obj *o, int64_t i, unsigned known, size_t size) {
+    Flat *l = (Flat *)o;
+    rt_index_ok(known, l->len, i);
+    return (Obj *)(void *)(l->items + (size_t)i * RT_FLAT_STEP(size));
+}
+
+/* The same of an Array, whose items are at a fixed distance. */
+RT_ACCESSOR Obj *rt_flat_array_at_known(Obj *o, int64_t i, unsigned known, size_t size) {
+    Flat *l = (Flat *)o;
+    rt_index_ok(known, l->len, i);
+    return (Obj *)(void *)((char *)(l + 1) + RT_FLAT_HEAD + (size_t)i * RT_FLAT_STEP(size));
+}
+
+RT_ACCESSOR Obj *rt_flat_at(Obj *o, int64_t i, size_t size) {
+    return rt_flat_at_known(o, i, 0, size);
+}
+
+RT_ACCESSOR Obj *rt_flat_array_at(Obj *o, int64_t i, size_t size) {
+    return rt_flat_array_at_known(o, i, 0, size);
+}
+
+/* The bytes behind the `hdr` of an Array of `n` structs in a frame. */
+#define RT_FLAT_ARRAY_REST(n, size) \
+    (sizeof(Flat) - sizeof(Obj) + RT_FLAT_HEAD + (size_t)(n) * RT_FLAT_STEP(size))
+
+/* Item `i` of an Array that is a module constant, as an initialiser. */
+#if RT_HEAPWATCH
+#define RT_STATIC_ITEM_HDR(i, size, ti)                                                    \
+    { RC_STACK_LIVE | (uint32_t)(((i) * (size) + RT_FLAT_HEAD) / 8), RC_F_STACK | RC_F_FROZEN, 0, \
+      RC_SPARE_ITEM, (uint64_t)(uintptr_t)(ti) }
+#else
+#define RT_STATIC_ITEM_HDR(i, size, ti)                                                    \
+    { RC_STACK_LIVE | (uint32_t)(((i) * (size) + RT_FLAT_HEAD) / 8), RC_F_STACK | RC_F_FROZEN, 0, \
+      RC_SPARE_ITEM }
+#endif
+
+/* The header of the item at `off` bytes from item 0. */
+static inline Obj rt_flat_hdr(size_t off, const TypeInfo *elem) {
+    (void)elem;
+    Obj h = { .rc = RC_STACK_LIVE | (uint32_t)((off + RT_FLAT_HEAD) / 8), .flags = RC_F_STACK,
+              .spare = RC_SPARE_ITEM };
+#if RT_HEAPWATCH
+    h.hw = (uint64_t)(uintptr_t)elem;
+#endif
+    return h;
+}
+
+/* `x` is in the caller's frame and is not used again: what it holds moves
+ * into `o`, which has room. */
+RT_ACCESSOR void rt_flat_put(Obj *o, Obj *x, size_t size) {
+    Flat *l = (Flat *)o;
+    size_t off = (size_t)l->len * RT_FLAT_STEP(size);
+    Obj *at = (Obj *)(void *)(l->items + off);
+    *at = rt_flat_hdr(off, l->elem);
+    __builtin_memcpy(at + 1, x + 1, size - sizeof(Obj));
+    l->len++;
+#ifndef RT_NO_ARENA
+    if (__builtin_expect(rt_arena_watches(o), 0)) rt_flat_held(o, at);
+#endif
+}
+
+/* The same for a list, which may have no room left. */
+RT_ACCESSOR void rt_flat_push(Obj *o, Obj *x, size_t size) {
+    Flat *l = (Flat *)o;
+    rt_check_mutable(o);
+    if (__builtin_expect(l->used != 0, 0)) rt_flat_used_trap(o);
+    if (RT_FLAT_MOVES || __builtin_expect(l->len == l->cap, 0)) rt_flat_grow(o);
+    rt_flat_put(o, x, size);
+}
 
 /* ---- bytes -------------------------------------------------------------
  *
@@ -1417,6 +1747,32 @@ typedef struct {
 
 /* Exported for a module constant's bytes, as rt_arr_val_type is. */
 extern const TypeInfo rt_bytes_type;
+
+RT_ACCESSOR int64_t rt_index_get_at_known(int64_t ptr, int64_t len, int64_t i,
+                                          unsigned known) {
+    rt_index_ok(known, len, i);
+    return ((int64_t *)(intptr_t)ptr)[i];
+}
+
+RT_ACCESSOR void rt_index_set_at_known(Obj *o, int64_t ptr, int64_t len, int64_t i, int64_t v,
+                                       unsigned known) {
+    rt_mutable_ok(known, o);
+    rt_index_ok(known, len, i);
+    ((int64_t *)(intptr_t)ptr)[i] = v;
+}
+
+RT_ACCESSOR RtIface rt_index_get_at2_known(int64_t ptr, int64_t len, int64_t i,
+                                           unsigned known) {
+    rt_index_ok(known, len, i);
+    return rt_pair_get((int64_t *)(intptr_t)ptr + 2 * i);
+}
+
+RT_ACCESSOR void rt_index_set_at2_known(Obj *o, int64_t ptr, int64_t len, int64_t i, RtIface v,
+                                        unsigned known) {
+    rt_mutable_ok(known, o);
+    rt_index_ok(known, len, i);
+    rt_pair_set((int64_t *)(intptr_t)ptr + 2 * i, v);
+}
 
 Obj    *rt_bytes_new(int64_t cap);              /* empty, room for `cap` */
 Obj    *rt_bytes_fill(int64_t n, int64_t v);    /* `[v; n]` */
@@ -1497,18 +1853,54 @@ RT_ACCESSOR int64_t rt_str_byte_at_ptr(int64_t ptr, int64_t len, int64_t i) {
     return ((const unsigned char *)(intptr_t)ptr)[i];
 }
 
-/* rt_str_byte_at_ptr with the bounds check proven away: src/middle/prove.rs
- * emits it only where the program's own comparisons already show
- * 0 <= i < len on every execution. */
-RT_ACCESSOR int64_t rt_str_byte_at_raw(int64_t ptr, int64_t i) {
-    return ((const unsigned char *)(intptr_t)ptr)[i];
-}
-
 RT_ACCESSOR void rt_bytes_set_at(Obj *o, int64_t ptr, int64_t len, int64_t i, int64_t v) {
     rt_check_mutable(o);
     if (i < 0 || i >= len) rt_trap("index out of range");
     if (v < 0 || v > 255) rt_trap("byte value out of range 0..255");
     ((uint8_t *)(intptr_t)ptr)[i] = (uint8_t)v;
+}
+
+/* The accesses above when some of their checks are known to hold. */
+RT_ACCESSOR int64_t rt_bytes_get_known(Obj *o, int64_t i, unsigned known) {
+    Bytes *b = (Bytes *)o;
+    rt_index_ok(known, b->len, i);
+    uint8_t *restrict data = b->data;
+    return data[i];
+}
+
+RT_ACCESSOR void rt_bytes_set_known(Obj *o, int64_t i, int64_t v, unsigned known) {
+    rt_mutable_ok(known, o);
+    Bytes *b = (Bytes *)o;
+    rt_index_ok(known, b->len, i);
+    rt_byte_ok(known, v);
+    uint8_t *restrict data = b->data;
+    data[i] = (uint8_t)v;
+}
+
+RT_ACCESSOR int64_t rt_bytes_get_at_known(int64_t ptr, int64_t len, int64_t i, unsigned known) {
+    rt_index_ok(known, len, i);
+    return ((uint8_t *)(intptr_t)ptr)[i];
+}
+
+RT_ACCESSOR void rt_bytes_set_at_known(Obj *o, int64_t ptr, int64_t len, int64_t i, int64_t v,
+                                       unsigned known) {
+    rt_mutable_ok(known, o);
+    rt_index_ok(known, len, i);
+    rt_byte_ok(known, v);
+    ((uint8_t *)(intptr_t)ptr)[i] = (uint8_t)v;
+}
+
+/* The index is the only check these make, so it is the one that is known. */
+RT_ACCESSOR int64_t rt_str_byte_at_known(Obj *o, int64_t i, unsigned known) {
+    const Str *s = (const Str *)o;
+    rt_index_ok(known, s->len, i);
+    return (unsigned char)s->data[i];
+}
+
+RT_ACCESSOR int64_t rt_str_byte_at_ptr_known(int64_t ptr, int64_t len, int64_t i,
+                                             unsigned known) {
+    rt_index_ok(known, len, i);
+    return ((const unsigned char *)(intptr_t)ptr)[i];
 }
 
 void    rt_bytes_push(Obj *o, int64_t v);
@@ -1586,7 +1978,10 @@ int64_t rt_map_get(Obj *o, int64_t k);
 RtIface rt_map_get2(Obj *o, int64_t k);
 bool    rt_map_has(Obj *o, int64_t k);
 void    rt_map_remove(Obj *o, int64_t k);
-int64_t rt_map_len(Obj *o);
+RT_ACCESSOR int64_t rt_map_len(Obj *o) {
+    return ((const Map *)o)->len;
+}
+
 Obj    *rt_map_keys(Obj *o);
 Obj    *rt_map_values(Obj *o);
 void    rt_map_clear(Obj *o);
@@ -1606,6 +2001,81 @@ void    rt_map_clear(Obj *o);
 extern const TypeInfo rt_insmap_type;
 
 Obj    *rt_insmap_new(int64_t key, const TypeInfo *key_ty, const TypeInfo *val_ty);
+/* lib/encoding/json.m31 (rt.c). */
+void    rt_list_room(Obj *l, int64_t n); /* capacity for `n` elements of one slot */
+void    rt_list_put(Obj *l, int64_t place, Obj *from, int64_t start); /* no references */
+void    rt_list_take(Obj *l, Obj *from, int64_t start);
+void    rt_map_take(Obj *m, Obj *names, int64_t start, Obj *values);
+
+/* What json.stringify walks a document with: the entries of a list or of an
+ * OrderedMap by position, each read where it is. Where an entry was removed
+ * there is a slot without one. */
+RT_ACCESSOR int64_t rt_map_slots(Obj *o) {
+    return ((const Map *)o)->used;
+}
+
+RT_ACCESSOR bool rt_has_slot(Obj *o, int64_t i) {
+    const Map *m = (const Map *)o;
+    if (i < 0 || i >= m->used) rt_trap("index out of range");
+    return m->slots[i].state == SLOT_FULL;
+}
+
+RT_ACCESSOR Obj *rt_key_at(Obj *o, int64_t i) {
+    if (!rt_has_slot(o, i)) rt_trap("index out of range");
+    return (Obj *)(intptr_t)((const Map *)o)->slots[i].k;
+}
+
+/* Of `members` if there is no `i` in `items`, which is then empty. */
+RT_ACCESSOR Obj *rt_entry_at(Obj *items, Obj *members, int64_t i) {
+    const Lst *l = (const Lst *)items;
+    const Map *m = (const Map *)members;
+    if (i >= 0 && i < l->len) return (Obj *)(intptr_t)l->data[i];
+    if (i < 0 || i >= m->used) rt_trap("index out of range");
+    return (Obj *)(intptr_t)m->slots[i].v;
+}
+
+/* Text written into a `bytes` that has the room for it already
+ * (lib/encoding/json.m31, lib/__floatfmt.m31). */
+RT_ACCESSOR void rt_put_word(Obj *o, int64_t at, int64_t word) {
+    rt_check_mutable(o);
+    Bytes *b = (Bytes *)o;
+    if (at < 0 || at > b->len - 8) rt_trap("index out of range");
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    word = (int64_t)__builtin_bswap64((uint64_t)word);
+#endif
+    __builtin_memcpy(b->data + at, &word, 8);
+}
+
+/* A block of 16 bytes may be read past the end of an object if it does not
+ * reach the next page. Not in a build that reports such a read. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define RT_READS_PAST 0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define RT_READS_PAST 0
+#endif
+#endif
+#ifndef RT_READS_PAST
+#define RT_READS_PAST 1
+#endif
+
+/* The 16 bytes from `out[at]` on become the ones of `text` from `from` on.
+ * Where the text ends before that, the rest of them is anything. */
+RT_ACCESSOR void rt_put_text(Obj *o, int64_t at, Obj *text, int64_t from) {
+    rt_check_mutable(o);
+    Bytes *b = (Bytes *)o;
+    const Str *s = (const Str *)text;
+    if (at < 0 || at > b->len - 16 || from < 0 || from > s->len) rt_trap("index out of range");
+    const char *src = s->data + from;
+    if (s->len - from >= 16 || (RT_READS_PAST && ((uintptr_t)src & 4095) <= 4096 - 16)) {
+        __builtin_memcpy(b->data + at, src, 16);
+    } else {
+        __builtin_memcpy(b->data + at, src, (size_t)(s->len - from));
+    }
+}
+
+void    rt_bytes_room(Obj *o, int64_t size); /* at least `size` long; what is new is anything */
+Obj    *rt_bytes_to_text(Obj *o, int64_t to);
 Obj    *rt_insmap_clone(Obj *o);
 void    rt_insmap_set(Obj *o, int64_t k, int64_t v);
 void    rt_insmap_set2(Obj *o, int64_t k, RtIface v);
@@ -1796,6 +2266,12 @@ extern _Thread_local uintptr_t rt_stack_limit;
  * comment might not get read before. */
 __attribute__((noinline)) void rt_stack_check(void);
 
+/* The same with `size` bytes more: what a function asks that is about to
+ * call one with a frame that could reach past the guard zone. The probe of
+ * that one would come too late, when the call to it has already written
+ * below the stack (src/back/emit_c/func.rs, FRAME_ASKS). */
+__attribute__((noinline)) void rt_stack_check_frame(size_t size);
+
 /* Called when the probe fires: the thread ran off the end of its stack.
  * Traps with a clear message. Defined in rt.c. */
 void rt_stack_probe_slow(void);
@@ -1894,6 +2370,59 @@ static inline int64_t rt_irem(int64_t a, int64_t b) {
     return a % b;
 }
 
+/* The same where the compiler has proved that nothing can go wrong: the C
+ * operator. Signed on purpose, src/middle/prove.rs says why; the unsigned
+ * divisions are for two operands that are never negative. */
+static inline bool rt_add_fits(int64_t a, int64_t b) {
+    int64_t r;
+    return !__builtin_add_overflow(a, b, &r);
+}
+
+static inline bool rt_sub_fits(int64_t a, int64_t b) {
+    int64_t r;
+    return !__builtin_sub_overflow(a, b, &r);
+}
+
+static inline bool rt_mul_fits(int64_t a, int64_t b) {
+    int64_t r;
+    return !__builtin_mul_overflow(a, b, &r);
+}
+
+static inline int64_t rt_plain_add(int64_t a, int64_t b) {
+    RT_PROVEN(rt_add_fits(a, b), "overflow in +");
+    return a + b;
+}
+
+static inline int64_t rt_plain_sub(int64_t a, int64_t b) {
+    RT_PROVEN(rt_sub_fits(a, b), "overflow in -");
+    return a - b;
+}
+
+static inline int64_t rt_plain_mul(int64_t a, int64_t b) {
+    RT_PROVEN(rt_mul_fits(a, b), "overflow in *");
+    return a * b;
+}
+
+static inline int64_t rt_plain_div(int64_t a, int64_t b) {
+    RT_PROVEN(b != 0 && (a != INT64_MIN || b != -1), "divisor in /");
+    return a / b;
+}
+
+static inline int64_t rt_plain_rem(int64_t a, int64_t b) {
+    RT_PROVEN(b != 0 && (a != INT64_MIN || b != -1), "divisor in %");
+    return a % b;
+}
+
+static inline int64_t rt_plain_udiv(int64_t a, int64_t b) {
+    RT_PROVEN(a >= 0 && b > 0, "sign in /");
+    return (int64_t)((uint64_t)a / (uint64_t)b);
+}
+
+static inline int64_t rt_plain_urem(int64_t a, int64_t b) {
+    RT_PROVEN(a >= 0 && b > 0, "sign in %");
+    return (int64_t)((uint64_t)a % (uint64_t)b);
+}
+
 /* Bit operations -- reference §6.1. They are operations on the 64-bit
  * pattern, not on the number, so none of them traps on "overflow"; only a
  * shift count outside 0..63 traps, because C leaves that undefined and the
@@ -1915,9 +2444,14 @@ static inline int64_t rt_iand(int64_t a, int64_t b) { return a & b; }
 static inline int64_t rt_ior(int64_t a, int64_t b)  { return a | b; }
 static inline int64_t rt_ixor(int64_t a, int64_t b) { return a ^ b; }
 
+static inline int64_t rt_plain_shl(int64_t a, int64_t n) {
+    RT_PROVEN(n >= 0 && n <= 63, "shift count in <<");
+    return rt_u2i((uint64_t)a << n);
+}
+
 static inline int64_t rt_ishl(int64_t a, int64_t n) {
     if (n < 0 || n > 63) rt_trap("shift count out of range in <<");
-    return rt_u2i((uint64_t)a << n);
+    return rt_plain_shl(a, n);
 }
 
 /* Shifting a negative value right is implementation-defined in C, so the
@@ -1944,14 +2478,19 @@ static inline int64_t rt_ishl(int64_t a, int64_t n) {
  * The only branch left is the bounds check on `n` above, and `n` -- a shift
  * count -- is structural (fixed by the algorithm: "rotate by 6", "shift by
  * 26") in every real use, never itself secret data. */
-static inline int64_t rt_ishr(int64_t a, int64_t n) {
-    if (n < 0 || n > 63) rt_trap("shift count out of range in >>");
+static inline int64_t rt_plain_shr(int64_t a, int64_t n) {
+    RT_PROVEN(n >= 0 && n <= 63, "shift count in >>");
     uint64_t ua;
     __builtin_memcpy(&ua, &a, sizeof ua);
     uint64_t logical   = ua >> n;
     uint64_t sign_mask = (uint64_t)0 - (ua >> 63);
     uint64_t fill      = (sign_mask << (63 - n)) << 1;
     return rt_u2i(logical | fill);
+}
+
+static inline int64_t rt_ishr(int64_t a, int64_t n) {
+    if (n < 0 || n > 63) rt_trap("shift count out of range in >>");
+    return rt_plain_shr(a, n);
 }
 
 /* Wrapping arithmetic, for hashes and PRNGs, which are defined modulo 2^64.

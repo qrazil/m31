@@ -3,7 +3,7 @@
  * Included by rt.c. docs/reference.md §7.6 says what an arena is for the
  * program; the layout and the counting are in rt.h, "arenas".
  *
- * Nothing in an arena moves, and nothing in it is freed on its own. When the
+ * No object in an arena moves, and nothing in it is freed on its own. When the
  * last reference from outside goes, all of it ends at once (arena_end).
  *
  * --- pointing out ---------------------------------------------------------
@@ -55,11 +55,54 @@ static void hw_arena_holds(Obj *h, Obj *c);
 
 static const TypeInfo *chan_elem(const Obj *o);
 
+/* Chunks that ended arenas left, for the next ones: 16 of the largest size
+ * and 2 of each size from 16 KB on, 4.5 MB for the whole program. glibc gives
+ * blocks of these sizes back to the kernel, so an arena made over and over,
+ * one per document or per request, would pay for the same pages each time. A
+ * build that looks for errors or measures memory keeps none. */
+#define ARENA_KEEPS (!RT_ALLOC_GLIBC && !RT_HEAPWATCH)
+#define ARENA_KEPT_FROM (16 * 1024)
+#define ARENA_KEPT_LARGEST 16
+#define ARENA_KEPT_OTHER 2
+#define ARENA_KEPT (ARENA_KEPT_LARGEST + 4 * ARENA_KEPT_OTHER)
+static RtChunk *_Atomic kept_chunks[ARENA_KEPT];
+
+/* The places for chunks of `size`: how many, and the first. */
+static int kept_places(size_t size, int *first) {
+    *first = 0;
+    if (!ARENA_KEEPS || size > ARENA_LARGEST || size < ARENA_KEPT_FROM || (size & (size - 1)) != 0) return 0;
+    if (size == ARENA_LARGEST) return ARENA_KEPT_LARGEST;
+    *first = ARENA_KEPT_LARGEST + __builtin_ctzll(size / ARENA_KEPT_FROM) * ARENA_KEPT_OTHER;
+    return ARENA_KEPT_OTHER;
+}
+
 static RtChunk *chunk_new(size_t size) {
-    RtChunk *c = malloc(size);
+    RtChunk *c = NULL;
+    int first;
+    int n = kept_places(size, &first);
+    for (int i = first; c == NULL && i < first + n; i++) {
+        if (atomic_load_explicit(&kept_chunks[i], memory_order_relaxed) != NULL) {
+            c = atomic_exchange_explicit(&kept_chunks[i], NULL, memory_order_acquire);
+        }
+    }
+    if (c == NULL) c = malloc(size);
     if (c == NULL) rt_trap("out of memory");
     c->size = size;
     return c;
+}
+
+static void chunk_free(RtChunk *c) {
+    int first;
+    int n = kept_places(c->size, &first);
+    for (int i = first; i < first + n; i++) {
+        RtChunk *none = NULL;
+        if (atomic_load_explicit(&kept_chunks[i], memory_order_relaxed) == NULL
+            && atomic_compare_exchange_strong_explicit(&kept_chunks[i], &none, c, memory_order_release,
+                                                       memory_order_relaxed)) {
+            return;
+        }
+    }
+    free(c);
 }
 
 /* A heap watch build puts a word in front of every object and buffer, so
@@ -71,11 +114,21 @@ typedef struct {
     uint32_t words;   /* its size, and the two bits below */
 } RtArenaWord;
 #define ARENA_WORD sizeof(RtArenaWord)
+
+void rt_arena_outside(Obj *o, int n) {
+    ((uint32_t *)(void *)o)[-2] += (uint32_t)n;
+}
 #define ARENA_BUFFER (UINT32_C(1) << 31)
 #define ARENA_SEEN (UINT32_C(1) << 30)
 #else
 #define ARENA_WORD 0
 #endif
+
+/* Have the neighbours of `c` point at it. */
+static void chunk_links(RtChunk *c) {
+    if (c->next != NULL) c->next->prev = c;
+    if (c->prev != NULL) c->prev->next = c;
+}
 
 /* `size` bytes, a multiple of 8, and how far they are from the chunk's
  * start. What does not fit into the next chunk gets one of its own, and the
@@ -95,12 +148,15 @@ static void *arena_bytes(RtArena *a, size_t size, bool buffer, size_t *dist) {
             c = chunk_new(whole);
             c->arena = a;
             c->next = a->chunks->next;
-            a->chunks->next = c;
+            c->prev = a->chunks;
+            chunk_links(c);
             p = (char *)(c + 1);
         } else {
             c = chunk_new(next);
             c->arena = a;
             c->next = a->chunks;
+            c->prev = NULL;
+            chunk_links(c);
 #if RT_HEAPWATCH
             /* Where the objects of the chunk before this one end. */
             if (a->end - a->at >= (ptrdiff_t)ARENA_WORD) *(RtArenaWord *)(void *)a->at = (RtArenaWord){ 0, 0 };
@@ -142,21 +198,44 @@ Obj *rt_arena_alloc_slow(RtArena *a, size_t size, const TypeInfo *ty, uint32_t g
 /* An object of `size` bytes where `at` says, with a count of one. */
 static Obj *alloc_in(RtPlace at, size_t size, const TypeInfo *ty) {
     if (at.arena == NULL) return rt_alloc(size, ty);
+    /* Its place in a frame, which has the right size (src/back/emit_c). */
+    if ((at.arena->flags & RC_F_STACK) != 0) return at.arena;
     size_t whole;
     if (__builtin_add_overflow(size, 7, &whole)) rt_trap("out of memory");
-    return rt_arena_alloc_slow(rt_arena_of(at.arena), whole & ~(size_t)7, ty, at.group);
+    return rt_arena_alloc(at.arena, whole, ty, at.group);
 }
 
 /* --- the buffer of a collection ------------------------------------------
  *
  * A list, a map or a bytes in an arena has its buffer there too. A larger
  * buffer replaces it and the old one stays until the arena ends: the memory
- * report counts those bytes (RtArena.outgrown). */
+ * report counts those bytes (RtArena.outgrown). Only a buffer that is larger
+ * than any shared chunk, and so alone in its own, grows with it. */
+static size_t buf_round(size_t size) {
+    if (size > SIZE_MAX / 2) rt_trap("out of memory");
+    return (size + 7) & ~(size_t)7;
+}
+
+/* A buffer `p` of `old` bytes that is alone in its chunk, with room for `size`
+ * now. The chunk may move, and no object is in it. It was and stays larger
+ * than any that chunk_free keeps. */
+static void *arena_buf_resize(RtArena *a, void *p, size_t old, size_t size) {
+    if (size <= old) return p;
+    HW_ONLY(hw_arena_grows(a);)
+    RtChunk *c = realloc((char *)p - ARENA_WORD - CHUNK_HEAD, CHUNK_HEAD + ARENA_WORD + size);
+    if (c == NULL) rt_trap("out of memory");
+    chunk_links(c);
+    c->size += size - old;
+    a->bytes += size - old;
+    p = (char *)(c + 1) + ARENA_WORD;
+    HW_ONLY(((RtArenaWord *)p)[-1].words = (uint32_t)(size / 8) | ARENA_BUFFER;)
+    return p;
+}
+
 static void *buf_new(Obj *o, size_t size) {
     void *p;
     if ((o->flags & RC_F_ARENA) != 0) {
-        if (size > SIZE_MAX / 2) rt_trap("out of memory");
-        p = arena_bytes(rt_arena_of(o), (size + 7) & ~(size_t)7, true, NULL);
+        p = arena_bytes(rt_arena_of(o), buf_round(size), true, NULL);
     } else {
         p = rt_buf_alloc(size);
         if (p == NULL) rt_trap("out of memory");
@@ -181,6 +260,10 @@ static void buf_detach(Obj *o, size_t size) {
 static void *buf_grow(Obj *o, void *old, size_t used, size_t size) {
     void *p;
     if (__builtin_expect((o->flags & RC_F_ARENA) != 0, 0)) {
+        size_t had = buf_round(used);
+        if (had > ARENA_LARGEST - CHUNK_HEAD - ARENA_WORD) {
+            return arena_buf_resize(rt_arena_of(o), old, had, buf_round(size));
+        }
         p = buf_new(o, size);
         if (used > 0) memcpy(p, old, used);
         buf_free(o, old, used);
@@ -203,7 +286,7 @@ Obj *rt_arena_new(uint32_t group, const TypeInfo *ty) {
     RtChunk *c = chunk_new(ARENA_FIRST);
     RtArena *a = (RtArena *)(void *)(c + 1);
     c->arena = a;
-    c->next = NULL;
+    c->next = c->prev = NULL;
     *a = (RtArena){ .at = (char *)(a + 1), .end = (char *)c + ARENA_FIRST, .chunks = c,
                     .ty = ty, .bytes = ARENA_FIRST,
                     .rank = __atomic_add_fetch(&last_rank, 1, __ATOMIC_RELAXED) };
@@ -347,6 +430,8 @@ static bool in_group(const Obj *c, const TypeInfo *ty, uint32_t g) {
     const TypeInfo *also = NULL;
     if (ty->canon == &rt_lst_ref_type || ty->canon == &rt_arr_ref_type) {
         ty = ((const Arr *)c)->elem;
+    } else if (ty->canon == &rt_flat_type) {
+        ty = ((const Flat *)c)->elem;
     } else if (ty->canon == &rt_map_type || ty->canon == &rt_insmap_type) {
         ty = ((const Map *)c)->key_ty;
         also = ((const Map *)c)->val_ty;
@@ -508,7 +593,7 @@ static void arena_end(RtArena *a) {
 #ifdef RC_DEBUG
         memset(c, 0xDB, c->size);
 #endif
-        free(c);
+        chunk_free(c);
     }
 }
 

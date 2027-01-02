@@ -1,0 +1,26 @@
+// Releasing something may run code that changes the list, too.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+type Trace {
+    FlatList<Point> points;
+}
+
+void Trace.drop() {
+    points.push(Point(0, 0));
+}
+
+type Owner {
+    Option<Trace> trace;
+}
+
+void look(FlatList<Point> points, Owner owner) {
+    Point here = points[0];
+    owner.trace = Option<Trace>.None;
+    print(here.xpos);
+}
+
+FlatList<Point> points = [Point(1, 2)];
+look(points, Owner(Option<Trace>.Some(Trace(points))));

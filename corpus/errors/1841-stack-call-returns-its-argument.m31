@@ -1,0 +1,19 @@
+// On one of its ways this one gives its argument back.
+type Point {
+    int x;
+    int y;
+}
+
+Point larger(Point one, Point two) {
+    if (one.x > two.x) {
+        return one;
+    }
+    return Point(two.x, two.y);
+}
+
+void work(Point one) {
+    Point got = stack(larger(one, one));
+    print(got.x);
+}
+
+work(Point(1, 2));

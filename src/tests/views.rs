@@ -256,8 +256,8 @@ fn a_store_checks_only_what_can_be_locked() {
     // Nothing in this program locks anything.
     let out = fine("bump(P(1));\n");
     assert!(!out.contains("rt_check_mutable"), "{out}");
-    // A `const` block on an `H` locks the `P` in it.
-    let out = fine("void g(H h) { const h { print(h.p.x); } }\n");
+    // A `const` block on an `H` locks the `P` in it while `bump` runs.
+    let out = fine("void g(H h, P p) { h.ps.push(p); const h { bump(p); } }\n");
     assert!(func(&out, "bump").contains("rt_check_mutable"), "{out}");
     // Except where the object is this function's own.
     let out = fine(
@@ -380,4 +380,19 @@ fn a_view_into_an_arena_is_locked_and_a_const_local_of_one_is_copied() {
          void g(Arena a, P p) { K k = a.make(K(p)); bump(k.p); }\n",
     );
     assert!(func(&out, "bump").contains("rt_check_mutable"), "{out}");
+}
+
+/// A call through such an interface holds neither the lambda nor the list it
+/// was read from (src/middle/lower/hold.rs, `quiet`).
+#[test]
+fn a_lambda_behind_a_const_method_changes_nothing_it_captured() {
+    for body in ["l.clear()", "l.push(P(1))", "bump(l[0])"] {
+        refused(
+            &format!(
+                "interface Calm {{ const void go(); }}\n\
+                 void f(List<P> l) {{ Calm c = () => {body}; c.go(); }}\n"
+            ),
+            "const",
+        );
+    }
 }

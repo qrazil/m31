@@ -484,8 +484,68 @@ fn verbose_lists_the_locks_in_loops() {
     assert_eq!(
         run(&["--verbose"]),
         "a.m31:6: `add` is called in a loop, and for each call it locks `from`: \
-         another argument could be a second name for a part of that\n"
+         another argument could be a second name for a part of that; pass only \
+         the part it needs, or put a `const` block around the loop\n"
     );
+}
+
+/// Each kind of check, where it is, why it is there and what to do. One that
+/// is proven, or not in a loop, is not listed.
+#[test]
+fn verbose_lists_the_checks_in_loops() {
+    let dir = scratch("verbose_checks");
+    let src = dir.join("a.m31");
+    let program = "type B { int n; }\n\
+        void go(List<int> xs, bytes out, int from, int by) {\n\
+            for (int i in 0 .. xs.size()) {\n\
+                int x = xs[i];\n\
+                int y = xs[from];\n\
+                int z = xs[x & 7];\n\
+                out[i & 3] = x;\n\
+                int q = y / by;\n\
+                int s = z << by;\n\
+                int p = x * y;\n\
+            }\n\
+            int last = xs[from];\n\
+        }\n\
+        void touch(List<B> all, B b) {\n\
+            const all {\n\
+                for (int i in 0 .. 3) {\n\
+                    b.n = i;\n\
+                    print(i);\n\
+                }\n\
+            }\n\
+        }\n\
+        List<int> one = [1];\n\
+        int given = one.size();\n\
+        go([given, 2], [0; 4], given - 2, given);\n\
+        go([given, 2], [0; 4], given - given * 99, given * 70);\n\
+        B b = B(1);\n\
+        touch([b], b);\n";
+    std::fs::write(&src, program).unwrap();
+    let out = dir.join("a.c");
+    let (src, out) = (src.to_str().unwrap(), out.to_str().unwrap());
+    let said = err(&m31c(&["-emit-c", src, "--out", out, "--verbose"]));
+    let short: Vec<String> = said
+        .lines()
+        .map(|l| l.split(" in a loop").next().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        short,
+        [
+            "a.m31:5: the index is checked",
+            "a.m31:6: the index is checked",
+            "a.m31:7: the index is checked",
+            "a.m31:7: the value is checked to be a byte",
+            "a.m31:8: the divisor of `/` is checked",
+            "a.m31:9: the count of `<<` is checked",
+            "a.m31:10: `*` is checked for overflow",
+            "a.m31:17: the object is tested for a `const` lock",
+        ],
+        "{said}"
+    );
+    assert!(said.contains("it could be negative; test that it is `>= 0`"));
+    assert!(said.contains("compare it with `.size()` of the same collection"));
 }
 
 const FIX_MAIN: &str = "import shapes.area;\n\
@@ -577,6 +637,73 @@ fn fix_writes_const_where_nothing_changes() {
     let o = m31c(&["-fmt", "--fix", "--check", "--recursive", root]);
     assert_eq!(code(&o), 0, "{}", err(&o));
     let o = refused();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+}
+
+/// A method that `Outer` has through the `Inner` in it is written once, in
+/// the other file, and that is where the `const` goes. It used to go to the
+/// same line and column of the file with `Outer` in it, here into `Error`.
+#[test]
+fn fix_writes_const_once_for_a_promoted_method() {
+    let dir = scratch("fix-promoted");
+    let inner = "pub type Inner {\n    \
+            pub int n;\n\
+        }\n\
+        \n\
+        pub type Error {\n    \
+            pub str text;\n\
+        }\n\
+        \n\
+        pub int Inner.size(List<int> sizes, List<int> more) {\n    \
+            return n + sizes.size() + more.size();\n\
+        }\n\
+        \n\
+        pub void Inner.add(int by) {\n    \
+            n = n + by;\n\
+        }\n";
+    let main = "import inner;\n\
+        \n\
+        type Outer {\n    \
+            inner.Inner;\n\
+        }\n\
+        \n\
+        void show(Result<int, inner.Error> got) {\n    \
+            match (got) {\n        \
+                case Ok(int n): {\n            \
+                    print(n);\n        \
+                }\n        \
+                case Err(inner.Error error): {\n            \
+                    print(error.text);\n        \
+                }\n    \
+            }\n\
+        }\n\
+        \n\
+        Outer outer = Outer(inner.Inner(1));\n\
+        outer.add(1);\n\
+        show(Result<int, inner.Error>.Ok(outer.size([1], [2])));\n";
+    std::fs::write(dir.join("inner.m31"), inner).unwrap();
+    std::fs::write(dir.join("main.m31"), main).unwrap();
+    let root = dir.to_str().unwrap();
+    assert_eq!(code(&m31c(&["-fmt", "--recursive", root])), 0);
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    let (inner, main) = (read("inner.m31"), read("main.m31"));
+
+    let o = m31c(&["-fmt", "--fix", "--check", "--recursive", root]);
+    let told = err(&o);
+    assert!(
+        told.contains("`Inner.size` never changes the object"),
+        "{told}"
+    );
+    let o = m31c(&["-fmt", "--fix", "--recursive", root]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let fixed = inner.replace(
+        "int Inner.size(List<int> sizes, List<int> more)",
+        "const int Inner.size(const List<int> sizes, const List<int> more)",
+    );
+    assert_eq!(read("inner.m31"), fixed);
+    let got = "Result<int, inner.Error> got";
+    assert_eq!(read("main.m31"), main.replace(got, &format!("const {got}")));
+    let o = m31c(&["-fmt", "--fix", "--check", "--recursive", root]);
     assert_eq!(code(&o), 0, "{}", err(&o));
 }
 

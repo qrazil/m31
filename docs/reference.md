@@ -81,7 +81,7 @@ a compile error.
 `simd8x16` is a keyword as well, in preview (§3.11).
 
 Keywords are reserved: none may be used as an identifier. `Array`, `Chan`,
-`List`, `Map` and `OrderedMap` are not keywords — they are predeclared type
+`List`, `FlatList`, `Map` and `OrderedMap` are not keywords — they are predeclared type
 names, and are reserved only in the sense that nothing may shadow a type name
 (§4.1).
 
@@ -353,8 +353,9 @@ name the chains. A directory and a
 dependency with the same name under one root are an error. `m31c -fmt [--check]
 -r <dir>` formats or checks every `.m31` file under a directory, skipping
 `.m31-deps`, `.git` and `target`. With `--fix` it also writes `const` before
-each parameter the function never changes (§4.2). It does not mark methods: a
-receiver that is never changed is left as it is.
+each parameter the function never changes (§4.2), and before a method that
+never changes the object it is called for. It does not mark the methods of an
+interface.
 
 Module names are therefore unique across a program: two files called
 `util.m31` in different directories are a collision rather than two modules,
@@ -898,6 +899,8 @@ is refused, because two spellings of one thing is one too many.
 | `[]` | an empty `List<T>` or `Array<T>` or, in `Array` position, length 0 |
 | `[a, b, c]` | a `List<T>` or an `Array<T>` of length 3 |
 | `[v; n]` | `n` slots, every one of them `v` |
+| `[P(..); n]` in an `Array` of structs | `n` structs, each built by an evaluation of its own |
+| `[]`, `[a, b, c]` in `FlatList` position | a `FlatList<T>` of new items (§3.9a) |
 | `{}` | an empty `Map<K, V>` |
 | `{k: v, ...}` | a `Map<K, V>` with those entries |
 | `{}`, `{k: v, ...}` in `OrderedMap` position | an `OrderedMap<K, V>`, its entries in the order written |
@@ -912,7 +915,37 @@ OrderedMap<str, int> o = {"b": 2, "a": 1};
 
 `[v; n]` evaluates `v` **once** and puts the same value in every slot. For a
 reference type that means `n` slots pointing at one object, which is what
-sharing already means everywhere else in the language.
+sharing already means everywhere else in the language. An `Array` of structs is
+the exception, next.
+
+**An `Array` holds its items themselves**, side by side in one piece of memory,
+and its length never changes. Numbers are like that anyway. A struct is there
+with its fields, as in a `FlatList` (§3.9a):
+
+```c
+type Point { int x; int y; }
+
+Array<Point> grid = [Point(0, 0); 100];     // 100 points
+grid[3].x = 7;                              // changes one of them
+grid[4] = Point(1, 1);                      // new content for that place
+Array<Point> two = [clone(grid[3]), Point(2, 2)];
+```
+
+So `[Point(0, 0); 100]` evaluates what stands before the `;` once for each item,
+after the length, and not once for all. The rules for the items are those of a
+`FlatList`: an array takes only new objects, and one that exists already,
+`[p; 100]` or `grid[0] = p`, is an error that names `clone`; a reference to an
+item is for using, not for keeping. Since the length is fixed there is no
+change of size to look out for, neither when the program is compiled nor when
+it runs. `clone` and `slice` copy the items, each as `clone` copies one, and
+`sort` and `reverse` move them.
+
+An item whose size is not the same for all of them has a slot with a reference,
+as in a `List`: a text, a `bytes`, a collection, an enum. The same holds for a
+`const type`, where nobody can tell, and for a type without fields. An
+interface is an error that names `List`. `Array` is the fixed block of memory
+that C has; `FlatList` is one that grows; `List` is the default, for objects
+that are shared.
 
 A literal has no type of its own — it takes one from where it is written.
 That is the only place in the language where type information flows inwards,
@@ -982,7 +1015,7 @@ name differs from `substr` because a list holds no text; the shape of the
 call is what has to match, and does. It answers with the kind it was called
 on — an `Array`'s slice is an `Array`, and a `distinct List<int>`'s is that
 distinct type, as `clone` does — and it shares the elements, retaining each,
-also as `clone` does. The command line without the program's own name is
+also as `clone` does; the structs of an `Array` are copied. The command line without the program's own name is
 `argv.slice(1, argv.size())`; before it, taking any sub-range needed a loop.
 
 `contains` compares the way `==` does — `str` by value, `int` and `bool`
@@ -1100,6 +1133,91 @@ wanted, nor the other way round. Use it when the order matters, or when the
 map is read from front to back more than it is searched: its entries lie next
 to each other in memory. Up to 8 entries it has no hash table and compares
 the key with each one. `Map` is the default for everything else.
+
+### 3.9a `FlatList`
+
+A `List<Point>` holds references: each point is an object of its own, somewhere
+on the heap. A **`FlatList<Point>` holds the points themselves**, side by side
+in one piece of memory. Building a million of them is not a million
+allocations, and reading them in order reads memory in order.
+
+```c
+type Point { int x; int y; }
+
+FlatList<Point> v = [Point(1, 2)];
+v.reserve(100);             // room for 100, so that no push has to grow it
+v.push(Point(3, 4));        // built in the list
+v[0].x = 5;                 // changes the item in place
+v[1] = Point(6, 7);         // new content for the same place
+Point last = v.pop();       // takes the item out: an ordinary object
+for (Point p in v) { print(p.x); }
+```
+
+The methods are `push`, `pop`, `size`, `clear`, `truncate(n)`, which keeps the
+first `n` items, `reserve(n)`, which makes room for `n` and never shrinks, and
+`sort`, by the items' own `cmp` and stable as on a `List`. `clone(v)` copies
+the list with its items, each of them as `clone` copies one.
+
+**`List` is the default.** It is the one for items that are shared, that are
+kept while the list changes, or that stand behind an interface. An item of a
+`FlatList` has to be a struct with fields. An interface or an enum, whose
+objects differ in size, a collection, a `const type` and a plain number are
+errors that name `List`; a `List<float>` is flat already.
+
+**A new item is a new object.** `push`, `v[i] = ..` and a literal take a
+construction, a `clone(..)`, or a call of a function that builds what it returns
+(the rule of `stack(f(x))`, §7.7). Given an object that exists already they are
+an error that names `clone`, since the list would hold a copy of it: nothing is
+copied silently. `[v; n]` is an error for the same reason. The arguments of the
+construction are evaluated first, and may use and change the list.
+
+**A reference to an item is for using, not for keeping.** `Point p = v[i]`, a
+loop variable and `v[i]` itself refer into the list. Such a reference may be
+read, changed through, and given to functions and methods. It cannot be
+
+  - returned, stored in an object or a collection, put in an `Option`,
+    captured by a lambda, or sent to another thread;
+  - given to a function that may do one of these. All that could be called
+    behind an interface counts;
+  - bound by `const`, which promises that the value does not change;
+  - assigned to a variable that is there already, and a variable that is
+    declared with one cannot be assigned later. Remember the index instead:
+    `if (v[i].x > v[best].x) { best = i; }`.
+
+`clone(v[i])` makes an object that can do all of that. What an item holds, a
+text or an object in one of its fields, is counted as everywhere and may be
+kept: `str s = v[i].name`.
+
+The reference keeps the list alive, so it stays good when `h.points` is set to
+another list. It means the place: after `v.sort()` or `v[i] = ..` it shows what
+is there now.
+
+**The size of the list does not change while such a reference is in use**, from
+where it is made to the last place that uses it. In one function that is an
+error:
+
+```c
+Point p = v[0];
+v.push(Point(1, 1));        // error: changes the size of the list `p` is in
+print(p.x);
+```
+
+Without the last line it is fine. Where the change is made by a function, a
+callback or a destructor, or through a second name of the list, it cannot be
+seen when the program is compiled. Then the program stops at the change:
+
+    trap: the list changes size while `p` (line 3) refers to it
+
+An item that is given to a function counts as in use until the function
+returns. Only around a call that may change the size of a list of the same type
+does the program do anything for this; a loop without such a call has no cost.
+
+An item has the header of an object, so a `Point` of two `int`s takes 24 bytes.
+In an arena (§7.6) the list and its items are there; a buffer that the list has
+outgrown stays until the arena ends, up to 256 KB of it, so `reserve` is worth
+more there. In
+`stack(..)` the list itself is in the frame, and its items and what is built
+for them are on the heap.
 
 ### 3.10 `bytes`
 
@@ -1590,6 +1708,14 @@ argument is frozen already or a view of the caller's own.
 
 **`const` before a method** (§4.3) makes its receiver a view, by the same
 rules: the method assigns no field and changes nothing a field leads to.
+
+A method, or a function, that changes nothing its caller can see is also
+cheaper to call: if the receiver is `const` and every parameter is `const` or
+of a type that never changes, the call counts no reference to an operand read
+out of a field or an element, as in `shapes[i].area()`. Any other method may
+take its own object out of the list it was called through, so the call keeps
+the object alive until it ends. For a call through an interface the interface
+has to say `const`.
 
 A function returning non-`void` must return on every path; falling off the
 end is a compile error. A `while (true)` with no `break` out of it is a path
@@ -2171,6 +2297,17 @@ unary `-`, on every target. Division and remainder by zero trap too, as does
 `wrapping_sub` and `wrapping_mul` (§6.5a), whose names put every wrap in
 plain sight at the place it happens.
 
+The compiler leaves a check out where the program itself shows that it cannot
+fire: an index that a comparison keeps below the length, a sum of two small
+numbers. It looks at the whole program for that, so what every caller passes
+counts. What a program does is the same with and without the check. `m31c
+-emit-c FILE --verbose` lists the checks that are left in loops, each with its
+line, the reason and what would make it unnecessary:
+
+```text
+main.m31:12: the index is checked in a loop: it could be negative; test that it is `>= 0`
+```
+
 Overflow trapping is why an overflowing program cannot have a Go twin in the
 corpus: Go wraps, so the twin would be confidently wrong. Those cases live in
 `corpus/traps/` instead.
@@ -2475,6 +2612,7 @@ and `from_` make them a visible pair, the one Rust uses.
 | `print(x)` | `int`, `float`, `bool`, `str`, or anything with `to_str`; one argument, newline-terminated. Not `bytes` (§3.10). Text with no newline is `io.put(s)`, and buffered output an `io.Writer` (`lib/io.m31`) |
 | `concat(a, b)` | joins two `str` |
 | `clone(x)` | a **shallow** copy; not of a type with a destructor (§4.4) |
+| `stack(x)` | builds the new object `x` on the stack, until the block ends (§7.7) |
 | `int(x)`, `bool(x)`, `str(x)`, `bytes(x)` | convert a distinct value to its base |
 | `send(ch, v)`, `recv(ch)`, `close(ch)` | channels (§8) |
 | `trap(msg)` | stop the program with a `str` message (§7.4); a statement, never a value |
@@ -2727,6 +2865,8 @@ Trapping conditions:
   - a `substr` offset inside a character (§6.5)
   - `str.from_chars` given a value that is not a Unicode scalar value (§6.5)
   - `pop` on an empty list or an empty `bytes`
+  - changing the size of a `FlatList` while a reference to one of its items is
+    in use (§3.9a), and a negative length given to its `reserve` or `truncate`
   - storing a value outside 0..255 into a `bytes` (§3.10)
   - `recv` on a channel that is closed and drained
   - a length or capacity too large to allocate
@@ -2866,7 +3006,8 @@ length takes no stack.
 
 **`clone(n)`** of an object in an arena copies what is linked to it by types
 that lead back to each other, as one structure, into a new arena, and shares
-the rest. `a.make(clone(n))` copies into `a`. It traps when something with a
+the rest; only the text that lives in another arena is copied too, because it
+would keep that arena. `a.make(clone(n))` copies into `a`. It traps when something with a
 destructor is among the copied. Of an object that is in no loop, and of a
 collection, `clone` is the shallow copy of §6.6. A `const` takes a frozen
 copy of an object in an arena, in an arena of its own; an `Arena` itself can
@@ -2883,11 +3024,109 @@ These rules are strict on purpose, as a first version: what traps today may be
 allowed later, and never the other way round. The likely first step is the one
 for types that lead back to each other, which traps without a real circle too.
 
-An arena starts with 1 KB and grows by chunks that double up to 256 KB. A
+An arena starts with 1 KB and grows by chunks that double up to 256 KB. The
+program keeps up to 4.5 MB of the chunks when arenas end, for the next ones;
+the rest goes back to the system. A
 collection that outgrows its buffer leaves the old one behind until the arena
 ends, so a structure that lives long and is edited all the time belongs on the
-heap. `m31c -heapwatch` (docs/heap-watch.md) shows how much of the arenas is
+heap. From 256 KB on, the buffer of a list or a `bytes` has a chunk of its own
+and grows with it instead; a map always needs a second table to grow into. `m31c -heapwatch` (docs/heap-watch.md) shows how much of the arenas is
 still in use.
+
+### 7.7 `stack`
+
+An object is on the heap unless the program says otherwise, and `stack(..)`
+says so: it builds the object in the frame of the function, where it stays
+until the enclosing block ends.
+
+```c
+type Point { int x; int y; }
+type Line { Point a; Point b; }
+
+Point p = stack(Point(1, 2));
+Line l = stack(Line(Point(0, 0), Point(3, 4)));    // three objects
+Array<int> buf = stack([0; 64]);                   // with all its elements
+Point q = stack(clone(p));                         // a copy of `p`
+Point m = stack(middle(l));                        // what `middle` returns
+```
+
+That is **every object written in its brackets**, at any depth, by the rule of
+`a.make(..)` (§7.6): constructions, variants, literals of collections,
+lambdas and `clone`. Two things stay what and where they are: a variable, and
+what a function returns inside the brackets, as in `stack(Line(middle(l), p))`,
+unless it is wrapped itself. The defaults of a type's fields are part of its
+construction; those of a function's parameters are not.
+
+An `Array` is in the frame with all its elements, structs too, so its length has to be
+known at compile time: a literal's, or a constant expression. A `List`, a map
+and a `bytes` have their fixed part there, and what grows on the heap. Text is
+never built on the stack.
+
+**`stack(f(x))`**, a call alone in the brackets, builds the object that the
+function returns in the frame of the caller. The function is written as always;
+the compiler makes a second version of it, only when one is used. This holds
+for methods, operators and calls through an interface. What the returned object
+refers to stays where the function made it. When an `Option`, a `Result` or
+another enum is returned that is no object of its own but a plain value, the
+object it carries is built in the frame.
+
+The function has to return something new, on every way: a construction, or what
+another such function returns. It is an error if it may return an object that
+exists already, if it keeps the object as well, if it may build a second one
+after the first (`best = Point(i, i)` in a loop), or if it makes it in an arena.
+So is a way that builds an object with a destructor and then returns `None`.
+The error names the line in the function. For an interface method that is
+asked of every implementation. The length of an array and the size of a text or
+of the object behind an interface are not known, so these cannot be built for a
+caller, and neither can what a built-in such as `split` returns.
+
+An object built by `stack` is used like any other. It may refer to anything:
+objects on the heap, in an arena, and on the stack.
+
+**The end.** When the block ends, in whatever way, its objects on the stack
+end among its other locals, the last one first: the destructor runs, then
+what the object holds is released in the order of its fields (§4.4). An object
+that another one took in the same brackets ends right after that one. An
+object that was replaced in a field also lives until the block ends, and only
+then does its destructor run.
+
+**Nothing may refer to it after that**, and this is checked when the program
+is compiled. Such an object cannot be
+
+  - returned, alone or in something else;
+  - stored in an object that was not made by this function, or that is used
+    after the block;
+  - assigned to a local of an outer block;
+  - stored in an object of an arena;
+  - sent to another thread;
+  - given to a function that may keep it, or of which that is not known. All
+    that could be called behind an interface counts;
+  - bound by `const` under a second name. `const Point p = stack(Point(1, 2));`
+    itself is fine when nothing in it can be changed from elsewhere.
+
+The error names the line that made the object and the line that would keep
+it. `clone(..)` gives a copy that may leave, `clone(l.a)` one of an inner
+object. For many objects with one end there is the arena.
+
+The check is about what could happen: a list that held the object once counts
+as holding it, even if it was taken out again.
+
+Also refused:
+
+  - a length that is not known at compile time, `stack([0; n])`, and text;
+  - something that is not new: `stack(p)`. Write `stack(clone(p))`;
+  - a channel in the brackets, and an `Arena`: both are made before, and named
+    in them. Any object in an arena keeps all of it, so the arena could end
+    with a block only if no reference to any of its objects, or to a piece of
+    a text in it, could leave the block;
+  - `stack` where it may run never or more than once in its block: the right
+    side of `&&` and `||`, the argument of `or`, the condition of a `while`
+    and a default value; and in a module constant, which never ends;
+  - in a program with arenas, a copy of an object whose type can lead back to
+    itself: `clone` copies more than the object then.
+
+A thread has 1 MiB of stack unless `LANG_STACK_SIZE` says otherwise, and an object that does not fit stops the
+program with "stack overflow" like a recursion that is too deep.
 
 ---
 
@@ -3225,6 +3464,27 @@ builds the whole `json.Value` tree. `json.parse_doc(text)` checks the text and
 indexes it, and builds a string, a list or a map only when it is asked for
 one, which is cheaper for a reader that wants part of a document.
 
+The members of an object are an `OrderedMap<str, json.Value>` (§3.9): they
+keep the order of the document, or the order in which a program set them, and
+`json.stringify` writes them in it. A repeated key keeps its first place and
+its last value.
+
+What `json.parse` gives back is one arena (§7.6): every value, list and map of
+the document, with strings that are pieces of the text. It is freed at once,
+with the last reference to anything in it, so a program that keeps one string
+of a document keeps the document and its text. `clone(value)`, or `clone(text)`
+of the string, is a copy of its own. A program builds a value in an arena
+too, and a function that builds one takes the arena as a parameter:
+
+```c
+Arena arena = Arena();
+json.Value user = arena.make(json.Value.Object({"name": json.Value.Str("Ada")}));
+user.members().set("age", arena.make(json.Value.Int(36)));
+```
+
+Only what was made in the same arena can be added to a value. To change a
+document that `parse` gave, copy it first: `arena.make(clone(document))`.
+
 ```c
 match (json.parse_doc("{\"user\": {\"name\": \"ann\", \"tags\": [1, 2]}}")) {
     case Ok(json.Doc doc): {
@@ -3257,6 +3517,29 @@ Neither type can be constructed or changed by a program.
 | `c.text()`, `c.integer()`, `c.number()`, `c.boolean()` | as the `Value` getters: `None` for any other kind, and `number` widens an `Int` |
 | `c.is_null()` | whether this is `null` |
 | `c.to_value()` | the `json.Value` that `parse` would have built here |
+
+A cursor is a small object, and one is made for every step into the document.
+Built in the frame with `stack` (§7.7) they cost no allocation at all, nor does
+a number, a bool or a `get`. Only `text()` and `keys()` make something: a string
+that is a piece of the text, and a list of such.
+
+```c
+int sum(json.Cursor node) {
+    int total = node.integer().or(0);
+    for (int index in 0 .. node.size()) {
+        match (stack(node.at(index))) {
+            case Some(json.Cursor child): {
+                total = total + sum(child);        // `child` is in this frame
+            }
+            case None: {
+            }
+        }
+    }
+    return total;
+}
+
+print(sum(stack(doc.root())));
+```
 
 To walk every member of an object, take `keys()` once and then `at(index)`;
 calling `get` for each key is quadratic in the size of the object.

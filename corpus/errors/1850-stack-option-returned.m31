@@ -1,0 +1,16 @@
+// An `Option` leads to the object it carries.
+type Point {
+    int x;
+    int y;
+}
+
+Option<Point> make() {
+    return Option<Point>.Some(Point(1, 2));
+}
+
+Option<Point> work() {
+    Option<Point> got = stack(make());
+    return got;
+}
+
+print(work().is_some());

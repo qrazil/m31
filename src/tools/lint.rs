@@ -97,6 +97,7 @@ const SHORT_WORDS: &[&str] = &["at", "by", "eq", "of", "ok", "up"];
 const CONTAINERS: &[&str] = &[
     "Array",
     "List",
+    "FlatList",
     "Map",
     "OrderedMap",
     "Set",

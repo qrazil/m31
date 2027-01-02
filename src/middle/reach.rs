@@ -119,8 +119,8 @@ impl Types {
                     .collect()
             })
             .collect();
-        for i in 0..n {
-            t.deep[i].add(i);
+        for (i, set) in t.deep.iter_mut().enumerate() {
+            set.add(i);
         }
         loop {
             let mut grew = false;
@@ -180,6 +180,8 @@ impl Types {
             IrTy::Ref(
                 Rt::Array(i)
                 | Rt::List(i)
+                | Rt::FlatList(i)
+                | Rt::FlatArray(i)
                 | Rt::Map(i)
                 | Rt::OrderedMap(i)
                 | Rt::Arena(i)
@@ -260,6 +262,8 @@ impl Types {
             IrTy::Ref(
                 Rt::Array(i)
                 | Rt::List(i)
+                | Rt::FlatList(i)
+                | Rt::FlatArray(i)
                 | Rt::Map(i)
                 | Rt::OrderedMap(i)
                 | Rt::Arena(i)

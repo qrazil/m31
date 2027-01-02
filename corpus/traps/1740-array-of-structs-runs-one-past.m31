@@ -1,0 +1,14 @@
+// An array of structs holds them side by side, and its bounds check goes
+// like any other: here the loop takes one step too many.
+type Point { int x; int y; }
+int total(Array<Point> points) {
+    int sum = 0;
+    int i = 0;
+    while (i <= points.size()) {
+        sum = sum + points[i].x;
+        i = i + 1;
+    }
+    return sum;
+}
+Array<Point> points = [Point(1, 2), Point(3, 4)];
+print(total(points));

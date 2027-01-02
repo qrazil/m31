@@ -1,0 +1,37 @@
+// A method that is not `const` may take its own object out of the list it was
+// called through. The object lives until the call is over.
+interface Task {
+    int run(List<Task> queue);
+}
+
+type Once {
+    List<int> data;
+    str name;
+}
+
+int Once.run(List<Task> queue) {
+    queue.clear();
+    queue.push(Once([0], "new " + str(queue.size())));
+    int n = 0;
+    for (int d in data) {
+        n = n + d;
+    }
+    return n + name.size();
+}
+
+int Once.leave(List<Once> all) {
+    all.pop();
+    all.push(Once([9], "other"));
+    return data[0] + name.size();
+}
+
+List<Task> queue = [Once([1, 2, 3], "one" + str(1))];
+print(queue[0].run(queue));
+print(queue[0].run(queue));
+List<Once> plain = [Once([5], "five")];
+List<Task> tasks = [plain[0]];
+plain.pop();
+print(tasks[0].run(tasks));
+List<Once> alone = [Once([4, 4], "me" + str(2))];
+print(alone[0].leave(alone));
+print(alone[0].name);

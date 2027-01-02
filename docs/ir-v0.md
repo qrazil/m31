@@ -138,6 +138,28 @@ language; a call per add would be indefensible.
 Verified 2026-09-18: identical values and identical trap behaviour under gcc
 and clang at `-O0` and `-O2`, exit status 134, no warnings.
 
+**Checks that cannot fire** are removed by `src/middle/prove.rs`, from what
+`src/middle/facts.rs` knows of each number: its range, which comparisons
+hold where it is used, and how long an `Array`, a `str` and, between two
+changes, a `List` or `bytes` is. The instruction then says so: `iadd.plain`
+(`isub` `imul` `idiv` `irem` `ishl` `ishr` likewise, and `udiv` `urem` for two
+operands that are never negative) is the plain C operator on `int64_t`, and
+`rt_index_get_known_i` is `rt_index_get` with an index known to be in range
+(`v`: a value known to be a byte; `m`: an object known not to be locked).
+What a function is given is known too, because the program is complete:
+`src/middle/world.rs` collects what every call, return and store passes on,
+`src/middle/classes.rs` says which names can be one object, and
+`src/middle/locks.rs` which objects can be locked while a function runs.
+Nothing is ever assumed: a check stays wherever the proof is missing. A
+function of the runtime counts as one that changes every length and every
+field, and as one that may put anything into what it is given, until it is
+named in `SAFE_CALLS` (`src/middle/hoist.rs`) or in `KEEPS_FIRST`
+(`src/middle/classes.rs`). With
+`M31C_KEEP_CHECKS=assert` in the environment of `m31c`, the program makes the
+removed checks too, and one that fires ends it with `internal error: a
+removed check was needed`. That is a bug of the compiler, and the build to
+run the corpus with after a change to either file.
+
 **Consequence for the oracle:** Go wraps here, so an overflowing program
 cannot have a Go twin — the twin would print `-9223372036854775808` and be
 confidently wrong about us. Overflow cases live in `corpus/traps/` with an
@@ -179,6 +201,41 @@ that uses `Arena`, each store of a reference into an object that existed before
 comes with `rt_arena_hold(object, value)`, and each reference taken out of one
 with `rt_arena_unhold(object, value)` (src/middle/lower/arena.rs,
 runtime/arena.c).
+
+The same constructions may say `on stack`, and the runtime functions have a
+third name, `rt_list_new_on`: the object is in the frame of the function, in a
+place that the emitter declares for each such instruction. Its references are
+not counted; `rc_inc` and `rc_dec` do nothing when they meet one. Its end is
+written out, on each way out of the block: a call of its destructor,
+`stack_dying v`, the release of what it holds (`rt_stack_drop(v)` where only
+the runtime knows), and after all locals of the block `stack_dead v..`. Between
+the two nothing but releases may use it, after the second nothing at all. That
+is checked before the loop passes (src/middle/stack.rs), for every value that
+may be the object or lead to it.
+
+`stack(f(x))` is `r = rt_stack_room()`, a place in the frame with nothing in it
+yet, and a call of `f$room(x, r)`. src/middle/stack_calls.rs makes that function
+from `f`: the constructions that it returns say `at r`, and the runtime
+functions have a fourth name, `rt_list_new_room`. A method called through an
+interface gets one more dispatch slot. The end is written with `r`; where the
+function may have had nothing to build, as for an `Option`, it is
+`rt_stack_drop(r)`, which looks whether anything is there.
+
+`i = rt_flat_at(list, n)` is the address of item `n` inside a `FlatList`. No
+`rc_inc` or `rc_dec` names such a value; where the list could go away the list
+itself is retained (src/middle/lower/flat.rs). A new item is built `on stack`,
+or in a room, and `rt_flat_push(list, v)` or `rt_flat_set(list, n, v)` moves
+what it holds into the list, so it has no end of its own. Before the loop passes
+src/middle/flat.rs checks that no such value is kept, and puts
+`m = rt_flat_use(i, "who")` and `rt_flat_done(i, m)` around each instruction
+that may change the size of a list of that type while `i` is in use.
+
+An `Array` of structs (`Rt::FlatArray`) is the same with a fixed size:
+`a = rt_flat_array(n)` has room for `n` items, and `rt_flat_put(a, v)` moves one
+after the other into it, `n` in all. Nothing changes its size, so there are no
+marks. The items follow the array's own fields in one block of memory, or in the
+frame (`rt_flat_array_on`), and `rt_flat_at` adds a constant to the address of
+the array instead of reading where the items are.
 
 ## 4. Two forms of the IR
 
@@ -246,6 +303,12 @@ The test for "can run code" is syntactic and conservative: any call,
 construction or `?` can; a field, element or local read, a literal and a
 built-in operator cannot. The rule and its reasoning live in
 `src/middle/lower/hold.rs`.
+
+A call is no such code when the callee changes nothing its caller can see: the
+receiver, if there is one, is `const`, and each parameter is `const` or of a
+type that never changes (`quiet`). Its operands are then held only if a later
+operand asks for it. For a call through an interface the interface's own
+signature decides, and every implementation has to keep to it.
 
 A hold is also skipped when the place cannot be written while the operation
 runs (docs/const-decision.md): the object it is read from is frozen, and a

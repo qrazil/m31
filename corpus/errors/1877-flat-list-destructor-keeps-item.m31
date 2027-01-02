@@ -1,0 +1,17 @@
+// The list runs the destructor of its items, which may not keep them.
+type Board {
+    List<Handle> seen;
+}
+
+type Handle {
+    int number;
+    Board board;
+}
+
+void Handle.drop() {
+    board.seen.push(this);
+}
+
+Board board = Board([]);
+FlatList<Handle> handles = [Handle(1, board)];
+handles.clear();

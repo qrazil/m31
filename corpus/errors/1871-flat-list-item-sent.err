@@ -1,0 +1,4 @@
+corpus/errors/1871-flat-list-item-sent.m31:10:15: `here` is borrowed here and cannot cross a thread boundary; a reference two threads can reach would race on a non-atomic refcount. Use clone(here) to send a copy.
+   |
+10 | send(channel, here);
+   |               ^

@@ -1,0 +1,23 @@
+// The destructor of `first` would look at `second` after its end.
+type Node {
+    str name;
+    Option<Node> next = Option<Node>.None;
+}
+
+void Node.drop() {
+    match (next) {
+        case Some(Node node): {
+            print(name + node.name);
+        }
+        case None: {
+        }
+    }
+}
+
+void work() {
+    Node first = stack(Node("a"));
+    Node second = stack(Node("b"));
+    first.next = Option<Node>.Some(second);
+}
+
+work();

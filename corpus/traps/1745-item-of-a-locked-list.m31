@@ -1,0 +1,16 @@
+// The `const` block locks the items with the list, so the store through the
+// other name has to look.
+type Point { int x; int y; }
+void shift(Point point) {
+    point.x = point.x + 1;
+}
+void twice(List<FlatList<Point>> held, FlatList<Point> points) {
+    shift(points[0]);
+    const held {
+        shift(points[0]);
+    }
+}
+FlatList<Point> points = [Point(1, 2)];
+twice([], points);
+print(points[0].x);
+twice([points], points);

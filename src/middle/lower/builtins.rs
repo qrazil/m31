@@ -4,7 +4,7 @@
 use super::{Lowerer, Val};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{ArithOp, BitCount, Cmp, Inst, IrTy, Rt, Term, Value};
+use crate::middle::ir::{ArithOp, BitCount, Cmp, Inst, IrTy, Place, Rt, Term, Value};
 
 impl Lowerer {
     /// `s.size()`. The only method a `str` has for now; the string library
@@ -515,6 +515,70 @@ impl Lowerer {
         })
     }
 
+    /// The runtime's function that sorts elements of this type, if they have
+    /// an order.
+    pub(super) fn check_sort(&self, elem: Ty, span: Span) -> Result<&'static str, Diag> {
+        // Ordering `int`, `float` and `str` needs nothing from the
+        // program. A user type orders itself with `cmp`, the method
+        // the comparison operators already use, and the runtime
+        // reaches it without any function reference in the IR: it is
+        // holding the element, the element's header names its
+        // TypeInfo, and the compiler put `cmp` there
+        // (docs/closures-decision.md, runtime/rt.c `rt_sort_obj`).
+        Ok(match self.underlying(elem) {
+            Ty::Int => "rt_sort_int",
+            Ty::Float => "rt_sort_float",
+            Ty::Str => "rt_sort_str",
+            base => {
+                let shown = self.tyname(elem);
+                let Some(tid) = self.tdef_of(base) else {
+                    return Err(Diag::new(
+                        span,
+                        format!(
+                            "`sort` orders `int`, `float` and `str`, and any type \
+                             that declares `int T.cmp(T other)`; `{shown}` is none \
+                             of those"
+                        ),
+                    ));
+                };
+                // An interface would break the one assumption
+                // `rt_sort_obj` makes: that both elements handed to
+                // a `cmp` are of the type that declared it. Two
+                // elements of a `List<Shape>` can be a Circle and a
+                // Square, and `Circle.cmp` would be given a Square.
+                if self.typedefs[tid as usize].is_interface {
+                    return Err(Diag::new(
+                        span,
+                        format!(
+                            "`sort` orders each element by its own type's `cmp`, \
+                             and `{shown}` is an interface: two elements can be \
+                             different types, and one's `cmp` would be handed the \
+                             other. Sort a list of the concrete type instead."
+                        ),
+                    ));
+                }
+                if self.reserved_method(tid, "cmp").is_none() {
+                    return Err(Diag::new(
+                        span,
+                        format!(
+                            "`sort` orders `int`, `float` and `str`, and any type \
+                             that declares `int {shown}.cmp({shown} other)` -- the \
+                             same method `<` uses; {}",
+                            self.reserved_missing(tid, &["cmp"])
+                        ),
+                    ));
+                }
+                // Found by name, so it obeys privacy like every
+                // other by-name lookup: `print(v)` needs a visible
+                // `to_str`, `a < b` a visible `cmp`, and so does
+                // this, which is the same call written by the
+                // runtime instead of by the program.
+                self.check_method_access(tid, "cmp", span)?;
+                "rt_sort_obj"
+            }
+        })
+    }
+
     /// `xs.size()`, `xs.push(v)`, `xs.pop()`.
     pub(super) fn lower_seq_method(
         &mut self,
@@ -644,65 +708,7 @@ impl Lowerer {
                 if !args.pos.is_empty() {
                     return Err(Diag::new(span, "`sort` takes no arguments"));
                 }
-                // Ordering `int`, `float` and `str` needs nothing from the
-                // program. A user type orders itself with `cmp`, the method
-                // the comparison operators already use, and the runtime
-                // reaches it without any function reference in the IR: it is
-                // holding the element, the element's header names its
-                // TypeInfo, and the compiler put `cmp` there
-                // (docs/closures-decision.md, runtime/rt.c `rt_sort_obj`).
-                let f = match self.underlying(elem) {
-                    Ty::Int => "rt_sort_int",
-                    Ty::Float => "rt_sort_float",
-                    Ty::Str => "rt_sort_str",
-                    base => {
-                        let shown = self.tyname(elem);
-                        let Some(tid) = self.tdef_of(base) else {
-                            return Err(Diag::new(
-                                span,
-                                format!(
-                                    "`sort` orders `int`, `float` and `str`, and any type \
-                                     that declares `int T.cmp(T other)`; `{shown}` is none \
-                                     of those"
-                                ),
-                            ));
-                        };
-                        // An interface would break the one assumption
-                        // `rt_sort_obj` makes: that both elements handed to
-                        // a `cmp` are of the type that declared it. Two
-                        // elements of a `List<Shape>` can be a Circle and a
-                        // Square, and `Circle.cmp` would be given a Square.
-                        if self.typedefs[tid as usize].is_interface {
-                            return Err(Diag::new(
-                                span,
-                                format!(
-                                    "`sort` orders each element by its own type's `cmp`, \
-                                     and `{shown}` is an interface: two elements can be \
-                                     different types, and one's `cmp` would be handed the \
-                                     other. Sort a list of the concrete type instead."
-                                ),
-                            ));
-                        }
-                        if self.reserved_method(tid, "cmp").is_none() {
-                            return Err(Diag::new(
-                                span,
-                                format!(
-                                    "`sort` orders `int`, `float` and `str`, and any type \
-                                     that declares `int {shown}.cmp({shown} other)` -- the \
-                                     same method `<` uses; {}",
-                                    self.reserved_missing(tid, &["cmp"])
-                                ),
-                            ));
-                        }
-                        // Found by name, so it obeys privacy like every
-                        // other by-name lookup: `print(v)` needs a visible
-                        // `to_str`, `a < b` a visible `cmp`, and so does
-                        // this, which is the same call written by the
-                        // runtime instead of by the program.
-                        self.check_method_access(tid, "cmp", span)?;
-                        "rt_sort_obj"
-                    }
-                };
+                let f = self.check_sort(elem, span)?;
                 self.push(Inst::Call {
                     dst: None,
                     func: f.to_string(),
@@ -1090,7 +1096,10 @@ impl Lowerer {
                 // or freed a stale one twice on a later pass. Exactly the
                 // hazard `&&` and `||` already have `flush_temps_since` for.
                 let mark = self.stmt_temps.len();
-                let mut d = self.lower_expr_as(&args.pos[0], inner)?;
+                let lazy = self.lazily.replace("the value `or` falls back to");
+                let d = self.lower_expr_as(&args.pos[0], inner);
+                self.lazily = lazy;
+                let mut d = d?;
                 if !self.accept(&mut d, inner) {
                     return Err(Diag::new(args.pos[0].span(), self.mismatch(inner, d.ty)));
                 }
@@ -1296,7 +1305,7 @@ impl Lowerer {
             tid,
             tag,
             args: payload.into_iter().collect(),
-            arena: None,
+            place: Place::Heap,
         });
         if let (Some(v), true) = (payload, self.arena_made.contains(&d)) {
             self.arena_hold(d, v);

@@ -52,8 +52,8 @@
 //! out-of-line call (rt.h explains the clang TLS-caching bug that inlining it
 //! reintroduces).
 
-use crate::middle::ir::{Func, Inst, IrTy, Module, TypeDef};
-use std::collections::{BTreeSet, HashSet};
+use crate::middle::ir::{stack_call, Func, Inst, IrTy, Module, Place, Rt, TypeDef, Value};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// The most bytes of declared C locals a probe leaf may have. Small against
 /// `RT_STACK_GUARD` (runtime/greenthread.h) on purpose: an unoptimised build
@@ -159,11 +159,108 @@ fn is_probe_leaf(f: &Func, m: &Module, program: &HashSet<&str>) -> bool {
     calls_ok && frame_estimate(f, &m.types) <= LEAF_FRAME_MAX
 }
 
-/// The bytes of C locals the emitter declares for `f`: one per IR value.
+/// The bytes of C locals the emitter declares for `f`: one per IR value, and
+/// the objects that `stack(..)` builds in it.
 pub fn frame_estimate(f: &Func, types: &[TypeDef]) -> u64 {
     f.types
         .iter()
-        .fold(0u64, |acc, t| acc.saturating_add(c_size(*t, types, 0)))
+        .map(|t| c_size(*t, types, 0))
+        .chain(frame_objects(f, types).values().map(|o| o.size))
+        .fold(0u64, u64::saturating_add)
+}
+
+/// An object that lives in the frame of a function.
+pub struct FrameObject {
+    /// At most, in any build.
+    pub size: u64,
+    /// The words an array's elements take; 0 for everything else.
+    pub words: u64,
+    /// The length of an array of structs; 0 for everything else.
+    pub structs: u64,
+}
+
+/// What `stack(..)` builds in `f`. A type without fields and a variant
+/// without a payload are one static object each, and have no place here.
+pub fn frame_objects(f: &Func, types: &[TypeDef]) -> BTreeMap<Value, FrameObject> {
+    let mut known: BTreeMap<Value, i64> = BTreeMap::new();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Inst::IConst { dst, val } = i {
+            known.insert(*dst, *val);
+        }
+    }
+    let mut out = BTreeMap::new();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        let mut structs = 0;
+        let (dst, words) = match i {
+            Inst::Alloc {
+                dst,
+                tid,
+                place: Place::Stack,
+            } if !types[*tid as usize].is_immortal_singleton() => (*dst, 0),
+            Inst::EnumPack {
+                dst,
+                place: Place::Stack,
+                ..
+            }
+            | Inst::EnumClone {
+                dst,
+                place: Place::Stack,
+                ..
+            } => (*dst, 0),
+            Inst::Call {
+                dst: Some(d),
+                func,
+                args,
+            } if stack_call(func).is_some() => {
+                let words = match f.ty_of(*d) {
+                    IrTy::Ref(Rt::Array(t)) => {
+                        let n = known[&args[0]] as u64;
+                        let pair = matches!(types[t as usize].fields[0].1, IrTy::Iface(_));
+                        n * if pair { 2 } else { 1 }
+                    }
+                    IrTy::Ref(Rt::FlatArray(t)) => {
+                        let item = types[t as usize].fields[0].1.type_id();
+                        let item = struct_size(&types[item.expect("a struct") as usize], types);
+                        structs = known[&args[0]] as u64;
+                        structs.saturating_mul((item + 8).div_ceil(8))
+                    }
+                    _ => 0,
+                };
+                (*d, words)
+            }
+            Inst::Call {
+                dst: Some(d), func, ..
+            } if func == "rt_stack_room" => (*d, 0),
+            _ => continue,
+        };
+        // The header is 16 bytes with heap watch, a collection's own part at
+        // most 80 (runtime/rt.h, Flat; a Map has 56).
+        let own = match f.ty_of(dst) {
+            IrTy::Ref(Rt::User(t)) => struct_size(&types[t as usize], types),
+            IrTy::Ref(Rt::FlatList(_) | Rt::FlatArray(_)) => 80,
+            _ => 56,
+        };
+        let size = (words.saturating_mul(8)).saturating_add(own + 16);
+        out.insert(
+            dst,
+            FrameObject {
+                size,
+                words,
+                structs,
+            },
+        );
+    }
+    out
+}
+
+/// An upper bound on the C size of an object of type `t`, without its header.
+fn struct_size(t: &TypeDef, types: &[TypeDef]) -> u64 {
+    let payload = t.variants.iter().flat_map(|v| v.payload.iter().copied());
+    let parts = t.fields.iter().map(|(_, t)| *t).chain(payload);
+    // Each in a word of its own at least, and an enum's tag.
+    parts.fold(8, |sum: u64, t| {
+        sum.saturating_add(c_size(t, types, 0).next_multiple_of(8))
+    })
 }
 
 /// An upper bound on the C size of a value of type `t`. A value enum is a

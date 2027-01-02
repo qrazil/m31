@@ -1,0 +1,33 @@
+/* `stack(..)` builds every object written in its brackets in the frame: a
+ * struct, the structs in it, an array with its elements, a collection's fixed
+ * part, and a copy. They are used like any other. */
+type Point {
+    int x;
+    int y;
+}
+
+type Line {
+    Point first;
+    Point second;
+}
+
+int square(Point point) {
+    return point.x * point.x + point.y * point.y;
+}
+
+int build() {
+    Point point = stack(Point(3, 4));
+    Line line = stack(Line(Point(1, 2), Point(5, 6)));
+    Array<int> numbers = stack([0; 64]);
+    numbers[3] = 9;
+    List<int> list = stack([1, 2, 3]);
+    list.push(4);
+    Map<str, int> table = stack({"a": 1});
+    table.set("b", 2);
+    Point copied = stack(clone(point));
+    copied.x = 10;
+    line.first.x = 7;
+    return square(point) + line.first.x + line.second.y + numbers[3] + list.size() + table.size() + copied.x;
+}
+
+print(build());

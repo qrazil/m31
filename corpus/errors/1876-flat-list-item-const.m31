@@ -1,0 +1,12 @@
+// A const keeps what it names as it is, and an item can change.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+int look(FlatList<Point> points) {
+    const Point here = points[0];
+    return here.xpos;
+}
+
+print(look([Point(1, 2)]));

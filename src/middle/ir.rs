@@ -46,6 +46,13 @@ pub enum Rt {
     Bytes,
     Array(u32),
     List(u32),
+    /// A list that holds its items themselves, side by side. A `Ref` to an
+    /// item is the address of its place in the list: see
+    /// src/middle/flat.rs.
+    FlatList(u32),
+    /// An array of structs, which holds them the same way. Every other array
+    /// is an `Array`.
+    FlatArray(u32),
     Map(u32),
     /// A map that keeps the order its keys were set in. The IR calls its
     /// operations by the names a Map's have, `rt_map_set`; the emitter picks
@@ -66,6 +73,8 @@ impl IrTy {
             IrTy::Ref(r) => match r {
                 Rt::Array(i)
                 | Rt::List(i)
+                | Rt::FlatList(i)
+                | Rt::FlatArray(i)
                 | Rt::Map(i)
                 | Rt::OrderedMap(i)
                 | Rt::Chan(i)
@@ -230,6 +239,42 @@ pub enum ArithOp {
     WrapMul,
     /// The high 64 bits of the unsigned 128-bit product.
     UMulHigh,
+    /// An operation above that src/middle/prove.rs showed cannot trap.
+    Plain(PlainOp),
+}
+
+/// An operation without its check. `UDiv` and `URem` are `/` and `%` of two
+/// numbers that are never negative, which C divides faster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlainOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    UDiv,
+    URem,
+    Shl,
+    Shr,
+}
+
+impl PlainOp {
+    /// `op` without its check, if it has one; `positive` says that neither
+    /// operand is ever negative.
+    pub fn of(op: ArithOp, positive: bool) -> Option<PlainOp> {
+        Some(match op {
+            ArithOp::Add => PlainOp::Add,
+            ArithOp::Sub => PlainOp::Sub,
+            ArithOp::Mul => PlainOp::Mul,
+            ArithOp::Div if positive => PlainOp::UDiv,
+            ArithOp::Div => PlainOp::Div,
+            ArithOp::Rem if positive => PlainOp::URem,
+            ArithOp::Rem => PlainOp::Rem,
+            ArithOp::Shl => PlainOp::Shl,
+            ArithOp::Shr => PlainOp::Shr,
+            _ => return None,
+        })
+    }
 }
 
 impl ArithOp {
@@ -251,6 +296,7 @@ impl ArithOp {
             ArithOp::WrapAdd | ArithOp::WrapSub | ArithOp::WrapMul | ArithOp::UMulHigh => {
                 unreachable!("wrapping operations have no float form")
             }
+            ArithOp::Plain(_) => unreachable!("only an int operation has a check to lose"),
         }
     }
 
@@ -270,6 +316,17 @@ impl ArithOp {
             ArithOp::WrapSub => "rt_wrapping_sub",
             ArithOp::WrapMul => "rt_wrapping_mul",
             ArithOp::UMulHigh => "rt_unsigned_mul_high",
+            ArithOp::Plain(p) => match p {
+                PlainOp::Add => "rt_plain_add",
+                PlainOp::Sub => "rt_plain_sub",
+                PlainOp::Mul => "rt_plain_mul",
+                PlainOp::Div => "rt_plain_div",
+                PlainOp::Rem => "rt_plain_rem",
+                PlainOp::UDiv => "rt_plain_udiv",
+                PlainOp::URem => "rt_plain_urem",
+                PlainOp::Shl => "rt_plain_shl",
+                PlainOp::Shr => "rt_plain_shr",
+            },
         }
     }
 }
@@ -399,6 +456,28 @@ impl TypeDef {
     /// a field, a payload or a slot (docs/value-enums.md §7).
     pub fn holds_ref(&self) -> bool {
         self.is_value && self.variants.iter().any(|v| v.holds_ref())
+    }
+
+    /// The one type of object, besides text and arrays, that a value enum
+    /// carries: `Cursor` for an `Option<Cursor>`. That is what `stack(f())`
+    /// builds in the frame when `f` returns such an enum.
+    pub fn carried(&self) -> Option<IrTy> {
+        let parts = self.variants.iter().flat_map(|v| v.payload.iter().copied());
+        let mut objects = parts.filter(|t| {
+            matches!(
+                t,
+                IrTy::Ref(
+                    Rt::User(_)
+                        | Rt::List(_)
+                        | Rt::FlatList(_)
+                        | Rt::Map(_)
+                        | Rt::OrderedMap(_)
+                        | Rt::Bytes
+                )
+            )
+        });
+        let first = objects.next().filter(|_| self.is_value)?;
+        objects.all(|t| t == first).then_some(first)
     }
 
     /// Whether this type holds references, and therefore needs a drop
@@ -558,6 +637,40 @@ impl TypeDef {
 /// a handful of small integers starting at 0) can ever reach it.
 pub const OS_ERRNO_TAG_BASE: i64 = 1i64 << 32;
 
+/// Where a construction puts its object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Heap,
+    /// In the arena of this handle.
+    Arena(Value),
+    /// In the frame of the function, until an `Inst::StackEnd` names it.
+    Stack,
+    /// In the frame of the caller, which gave the function this place for its
+    /// result (src/middle/stack_calls.rs).
+    Room(Value),
+}
+
+impl Place {
+    pub fn arena(&self) -> Option<Value> {
+        match self {
+            Place::Arena(a) => Some(*a),
+            Place::Heap | Place::Stack | Place::Room(_) => None,
+        }
+    }
+
+    /// The value that says where: an arena's handle, or the caller's place.
+    pub fn handle(mut self) -> Option<Value> {
+        self.handle_mut().copied()
+    }
+
+    pub fn handle_mut(&mut self) -> Option<&mut Value> {
+        match self {
+            Place::Arena(v) | Place::Room(v) => Some(v),
+            Place::Heap | Place::Stack => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Inst {
     /// `v = <n>`
@@ -624,13 +737,8 @@ pub enum Inst {
         ret: Option<IrTy>,
     },
     /// `v = alloc <type>`; refcount 1, fields uninitialised. The lowering
-    /// always follows this with a store to every field. In `arena`, a
-    /// handle, or on the heap.
-    Alloc {
-        dst: Value,
-        tid: u32,
-        arena: Option<Value>,
-    },
+    /// always follows this with a store to every field.
+    Alloc { dst: Value, tid: u32, place: Place },
     /// `v = enum <type>.<tag>(args)` -- allocate, write the tag, write the
     /// payload. One instruction rather than three because a half-built enum
     /// has a tag that does not describe its slots, and nothing should be able
@@ -640,7 +748,7 @@ pub enum Inst {
         tid: u32,
         tag: u32,
         args: Vec<Value>,
-        arena: Option<Value>,
+        place: Place,
     },
     /// `ok, v = parse f(src)` -- a runtime call that reports success
     /// separately from the value it produces, writing the value through an
@@ -678,7 +786,12 @@ pub enum Inst {
     /// references depends on the tag, so the retains have to switch on it.
     /// Only ever emitted for a BOXED enum -- cloning a value enum is the
     /// assignment that binds the result.
-    EnumClone { dst: Value, src: Value, tid: u32 },
+    EnumClone {
+        dst: Value,
+        src: Value,
+        tid: u32,
+        place: Place,
+    },
     /// `take obj.<idx>` -- clear one payload slot, without releasing what it
     /// held. The +1 the enum was holding now belongs to whoever read the slot
     /// (with `EnumPayload`) just before: ownership has moved OUT of the enum.
@@ -717,6 +830,13 @@ pub enum Inst {
     RcInc { val: Value },
     /// `rc_dec v`
     RcDec { val: Value },
+    /// `stack_dying v..`, then `stack_dead v..` -- the objects one
+    /// `stack(..)` built come to their end. Between the two stands what
+    /// releases what they hold: their destructors run, and nothing else may
+    /// look at them. After the second their place in the frame holds nothing.
+    /// src/middle/stack.rs checks that no reference outlives them; the
+    /// emitter writes code for it in a debug build only.
+    StackEnd { vals: Vec<Value>, dead: bool },
     /// `site <loc>` -- the source line the allocations after it in the same
     /// block are made at, for heap watch (docs/heap-watch-design.md, "The
     /// ledger"). `loc` indexes `Module::locs`. It emits no instruction of
@@ -763,6 +883,13 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_bytes_drop_front",
         "rt_bytes_extend",
         "rt_bytes_extend_str",
+        "rt_bytes_room",
+        "rt_put_word",
+        "rt_put_text",
+        "rt_map_slots",
+        "rt_has_slot",
+        "rt_key_at",
+        "rt_entry_at",
         "rt_bytes_eq",
         "rt_bytes_find",
         "rt_bytes_starts_with",
@@ -770,7 +897,6 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_str_eq",
         "rt_str_byte_at",
         "rt_str_byte_at_ptr",
-        "rt_str_byte_at_raw",
         "rt_str_word_at",
         "rt_str_data_addr",
         "rt_str_find",
@@ -779,10 +905,24 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_str_ends_with",
         "rt_str_parse_int",
         "rt_list_push",
+        "rt_list_put",
+        "rt_list_room",
         "rt_list_pop",
         "rt_list_insert",
         "rt_list_remove_at",
         "rt_list_clear",
+        "rt_flat_at",
+        "rt_flat_clear",
+        "rt_flat_done",
+        "rt_flat_len",
+        "rt_flat_put",
+        "rt_flat_push",
+        "rt_flat_reserve",
+        "rt_flat_reverse",
+        "rt_flat_set",
+        "rt_flat_sort",
+        "rt_flat_truncate",
+        "rt_flat_use",
         "rt_array_put",
         "rt_map_get",
         "rt_map_has",
@@ -821,6 +961,9 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_hw_forever",
         "rt_hw_send",
         "rt_hw_receive",
+        "rt_stack_drop",
+        "rt_stack_room",
+        "rt_stack_freeze",
         "rt_hw_epoch_enter",
         "rt_hw_epoch_leave",
         // Checks, conversions and system calls: an int in, an int out, or
@@ -873,6 +1016,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_term_arm",
         "rt_term_disarm",
     ];
+    let func = known_call(func).map_or(func, |(base, _)| base);
     func.starts_with("rt_") && !NEVER.contains(&func)
 }
 
@@ -897,6 +1041,8 @@ pub enum StaticSlot {
 pub enum StaticObj {
     /// An `Arr` of `elem`s.
     Array { elem: IrTy, slots: Vec<StaticSlot> },
+    /// An array of structs: copies of these, each a `Struct` before it.
+    FlatArray { elem: IrTy, items: Vec<u32> },
     /// A `Lst`, whose slots live in a buffer of their own -- a static array
     /// here, never reallocated, because nothing may push to it.
     List { elem: IrTy, slots: Vec<StaticSlot> },
@@ -1045,6 +1191,8 @@ pub struct Module {
     pub sources: Vec<Source>,
     /// The locks src/middle/views.rs put around calls, for `-v`.
     pub locks: Vec<super::views::Lock>,
+    /// The checks src/middle/prove.rs had to leave in loops, if asked for.
+    pub kept: super::kept::Kept,
 }
 
 /// Where a function, its parameters and its instructions are written.
@@ -1056,6 +1204,37 @@ pub struct Source {
     pub terms: Vec<Span>,
     /// Parallel to `Func::params`, the receiver first.
     pub params: Vec<ParamSource>,
+    /// The objects `stack(..)` builds here, and every assignment to a local
+    /// of a reference type, for src/middle/stack.rs.
+    pub stack: Vec<StackSite>,
+    pub assigned: Vec<Assigned>,
+    /// The values that refer to an item of a flat collection, and what the program
+    /// calls them ("`p`"), for src/middle/flat.rs. A later entry for the
+    /// same value counts.
+    pub items: Vec<(Value, String, Span)>,
+}
+
+/// One object built in the frame.
+#[derive(Debug, Clone)]
+pub struct StackSite {
+    pub val: Value,
+    /// Its type, as the program writes it.
+    pub shown: String,
+    pub span: Span,
+    /// How deep the block is that it ends with.
+    pub depth: usize,
+    /// It is moved into this at once, "a FlatList", and so does not end
+    /// here: `push(f(x))`.
+    pub moved: Option<&'static str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Assigned {
+    pub val: Value,
+    pub name: String,
+    pub span: Span,
+    /// How deep the block is that declares the local.
+    pub depth: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -1063,6 +1242,8 @@ pub struct ParamSource {
     /// As a diagnostic names it: "`xs` is a `const` parameter".
     pub name: String,
     pub span: Span,
+    /// The object a method is called for: `const` belongs before the method.
+    pub is_receiver: bool,
     /// The parameter does not say `const` and could: it is written in a
     /// function that is not generic, its type can change and owns no
     /// resource, and the body never assigns it. Whether the body changes
@@ -1297,7 +1478,8 @@ impl Module {
                 let IrTy::Ref(rt) = f.ty_of(*seq) else {
                     return Vec::new();
                 };
-                match (func.as_str(), rt) {
+                let func = known_call(func).map_or(func.as_str(), |(base, _)| base);
+                match (func, rt) {
                     (
                         "rt_index_set" | "rt_index_set_at" | "rt_list_push" | "rt_list_insert"
                         | "rt_array_put" | "rt_chan_send",
@@ -1307,6 +1489,13 @@ impl Module {
                         "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_chan_recv",
                         Rt::Array(t) | Rt::List(t) | Rt::Chan(t),
                     ) => dst.iter().map(|d| (*d, field(t, 0))).collect(),
+                    (
+                        "rt_flat_push" | "rt_flat_put" | "rt_flat_set",
+                        Rt::FlatList(t) | Rt::FlatArray(t),
+                    ) => vec![(*last, field(t, 0))],
+                    ("rt_flat_at" | "rt_flat_pop", Rt::FlatList(t) | Rt::FlatArray(t)) => {
+                        dst.iter().map(|d| (*d, field(t, 0))).collect()
+                    }
                     ("rt_map_set", Rt::Map(t) | Rt::OrderedMap(t)) => {
                         vec![(args[1], field(t, 0)), (args[2], field(t, 1))]
                     }
@@ -1357,6 +1546,8 @@ pub fn arena_call(func: &str) -> Option<&str> {
             | "rt_bytes_fill"
             | "rt_bytes_new"
             | "rt_clone"
+            | "rt_flat_array"
+            | "rt_flat_new"
             | "rt_list_new"
             | "rt_list_repeat"
             | "rt_map_new"
@@ -1368,13 +1559,68 @@ pub fn arena_call(func: &str) -> Option<&str> {
     .then_some(base)
 }
 
-/// The runtime function and the arguments of a call, without the arena it
-/// may build in.
+/// The runtime functions that build in the frame of the function:
+/// `rt_list_new_on` is `rt_list_new`, with the same arguments. The name
+/// without the `_on`, if `func` is one of them.
+pub fn stack_call(func: &str) -> Option<&str> {
+    let base = func.strip_suffix("_on")?;
+    matches!(
+        base,
+        "rt_array_blank"
+            | "rt_array_new"
+            | "rt_bytes_fill"
+            | "rt_bytes_new"
+            | "rt_clone"
+            | "rt_flat_array"
+            | "rt_flat_new"
+            | "rt_list_new"
+            | "rt_list_repeat"
+            | "rt_map_new"
+    )
+    .then_some(base)
+}
+
+/// The runtime functions that build in a place the caller gave, which comes
+/// in front of the other arguments: `rt_list_new_room`.
+pub fn room_call(func: &str) -> Option<&str> {
+    let base = func.strip_suffix("_room")?;
+    let here = format!("{base}_on");
+    stack_call(&here).is_some().then_some(base)
+}
+
+/// What the version of a function is called that builds its result in the
+/// frame of its caller (src/middle/stack_calls.rs).
+pub const IN_ROOM: &str = "$room";
+
+/// The runtime function of a call, wherever it builds.
+pub fn plain_call(func: &str) -> &str {
+    (arena_call(func).or(stack_call(func)))
+        .or(room_call(func))
+        .unwrap_or(func)
+}
+
+/// The runtime function and the arguments of a call, without the arena or
+/// the caller's place it may build in.
 pub fn without_arena<'a>(func: &'a str, args: &'a [Value]) -> (&'a str, &'a [Value]) {
-    match arena_call(func) {
+    match arena_call(func).or(room_call(func)) {
         Some(base) => (base, &args[1..]),
-        None => (func, args),
+        None => (plain_call(func), args),
     }
+}
+
+/// A call of an accessor that src/middle/prove.rs showed some checks of to be
+/// unnecessary: `rt_bytes_set_at_known_iv` is `rt_bytes_set_at` with an index
+/// known to be in range (`i`) and a value known to be a byte (`v`); `m` is an
+/// object known not to be locked. The accessor and the letters.
+pub fn known_call(func: &str) -> Option<(&str, &str)> {
+    func.split_once("_known_")
+        .filter(|(base, _)| base.starts_with("rt_"))
+}
+
+/// Whether the emitted program makes the checks the compiler removed all the
+/// same, each as an assertion about the compiler (runtime/rt.h, RT_PROVEN).
+pub fn keep_checks() -> bool {
+    std::env::var_os("M31C_KEEP_CHECKS").is_some_and(|v| v == "assert")
 }
 
 // ---- textual form, for -emit-ir and for debugging -----------------------
@@ -1480,10 +1726,12 @@ fn args(vs: &[Value]) -> String {
         .join(", ")
 }
 
-fn in_arena(arena: &Option<Value>) -> String {
-    match arena {
-        Some(a) => format!(" in {a}"),
-        None => String::new(),
+fn in_place(place: &Place) -> String {
+    match place {
+        Place::Heap => String::new(),
+        Place::Arena(a) => format!(" in {a}"),
+        Place::Stack => " on stack".to_string(),
+        Place::Room(r) => format!(" at {r}"),
     }
 }
 
@@ -1510,6 +1758,17 @@ fn show_inst(i: &Inst) -> String {
                 ArithOp::WrapSub => "wsub",
                 ArithOp::WrapMul => "wmul",
                 ArithOp::UMulHigh => "umulh",
+                ArithOp::Plain(p) => match p {
+                    PlainOp::Add => "iadd.plain",
+                    PlainOp::Sub => "isub.plain",
+                    PlainOp::Mul => "imul.plain",
+                    PlainOp::Div => "idiv.plain",
+                    PlainOp::Rem => "irem.plain",
+                    PlainOp::UDiv => "udiv.plain",
+                    PlainOp::URem => "urem.plain",
+                    PlainOp::Shl => "ishl.plain",
+                    PlainOp::Shr => "ishr.plain",
+                },
             };
             format!("{dst} = {name} {lhs}, {rhs}")
         }
@@ -1521,10 +1780,10 @@ fn show_inst(i: &Inst) -> String {
             tid,
             tag,
             args,
-            arena,
+            place,
         } => {
             let a: Vec<String> = args.iter().map(|v| v.to_string()).collect();
-            let at = in_arena(arena);
+            let at = in_place(place);
             format!("{dst} = enum T{tid}.{tag}({}){at}", a.join(", "))
         }
         Inst::ParseInto { ok, dst, func, src } => {
@@ -1539,7 +1798,12 @@ fn show_inst(i: &Inst) -> String {
             idx,
         } => format!("{dst} = payload T{tid} {obj}.{tag}.{idx}"),
         Inst::EnumTake { obj, tid, tag, idx } => format!("take T{tid} {obj}.{tag}.{idx}"),
-        Inst::EnumClone { dst, src, tid } => format!("{dst} = enum_clone T{tid} {src}"),
+        Inst::EnumClone {
+            dst,
+            src,
+            tid,
+            place,
+        } => format!("{dst} = enum_clone T{tid} {src}{}", in_place(place)),
         Inst::Not { dst, src } => format!("{dst} = not {src}"),
         Inst::BitCount { dst, op, src } => format!("{dst} = {} {src}", op.name()),
         Inst::Simd { dst, op, args: a } => format!("{dst} = simd.{} {}", op.name(), args(a)),
@@ -1547,8 +1811,8 @@ fn show_inst(i: &Inst) -> String {
             Some(d) => format!("{d} = call {func}({})", args(a)),
             None => format!("call {func}({})", args(a)),
         },
-        Inst::Alloc { dst, tid, arena } => {
-            format!("{dst} = alloc type{tid}{}", in_arena(arena))
+        Inst::Alloc { dst, tid, place } => {
+            format!("{dst} = alloc type{tid}{}", in_place(place))
         }
         Inst::LoadField { dst, obj, tid, idx } => {
             format!("{dst} = load {obj}.type{tid}[{idx}]")
@@ -1570,6 +1834,8 @@ fn show_inst(i: &Inst) -> String {
         Inst::Spawn { func, args: a } => format!("spawn {func}({})", args(a)),
         Inst::RcInc { val } => format!("rc_inc {val}"),
         Inst::RcDec { val } => format!("rc_dec {val}"),
+        Inst::StackEnd { vals, dead: false } => format!("stack_dying {}", args(vals)),
+        Inst::StackEnd { vals, dead: true } => format!("stack_dead {}", args(vals)),
         Inst::Site { loc } => format!("site {loc}"),
     }
 }

@@ -1,0 +1,11 @@
+// So does a list the caller gave.
+type Point {
+    int x;
+    int y;
+}
+
+void fill(List<Point> points) {
+    points.push(stack(Point(1, 2)));
+}
+
+fill([]);

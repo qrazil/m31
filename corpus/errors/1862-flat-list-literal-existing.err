@@ -1,0 +1,4 @@
+corpus/errors/1862-flat-list-literal-existing.m31:8:40: a FlatList holds its items itself, and this is an object that exists already; write `clone(here)` to put a copy in the list
+  |
+8 | FlatList<Point> points = [Point(3, 4), here];
+  |                                        ^

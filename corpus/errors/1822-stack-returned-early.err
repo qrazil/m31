@@ -1,0 +1,4 @@
+corpus/errors/1822-stack-returned-early.m31:10:9: cannot return the `Point` built on the stack at line 8: it ends with its block; return `clone(..)` of it, or build it without `stack`
+   |
+10 |         return point;
+   |         ^

@@ -1,0 +1,16 @@
+// `?` takes the object out of an `Option`.
+type Point {
+    int x;
+    int y;
+}
+
+Option<Point> make() {
+    return Option<Point>.Some(Point(1, 2));
+}
+
+Option<int> work() {
+    Point got = stack(make()?);
+    return Option<int>.Some(got.x);
+}
+
+print(work().is_some());

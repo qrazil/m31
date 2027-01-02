@@ -26,6 +26,7 @@ fannkuch           1.48  # median x 1.10; median 1.345 of 6 runs (worst 1.415, b
 fib                4.62  # median x 1.10; median 4.194 of 6 runs (worst 4.437, best 3.996, max spread 9.0%), GAP
 hashmap            1.31  # floor: worst x 1.02; median 1.109 of 6 runs (worst 1.282, best 1.092, max spread 9.4%), GAP
 nbody              1.77  # median x 1.10; median 1.609 of 6 runs (worst 1.620, best 1.603, max spread 1.6%), GAP
+points             1.53  # by hand: ratio 1.39 in one run of 5 rounds (2027-01-01); milestone F1 asked for 1.20, missed: items of 24 bytes against 16, GAP
 records            0.50  # by hand: ratio 0.310 in one run of 11 rounds (2027-01-01, docs/allocator.md); re-baseline with the rest
 resopt_opt_int     0.80  # median x 1.10; median 0.724 of 6 runs (worst 0.755, best 0.620, max spread 7.9%), PARITY
 resopt_opt_str     1.16  # median x 1.10; median 1.053 of 6 runs (worst 1.130, best 0.987, max spread 11.5%), PARITY

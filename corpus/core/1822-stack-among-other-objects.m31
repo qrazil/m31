@@ -1,0 +1,135 @@
+/* Objects in the frame and everything else refer to each other: arenas, heap
+ * collections of the same block, lambdas, `const` views and blocks. */
+type Point {
+    int x;
+    int y;
+}
+
+type Node {
+    str name;
+    List<Node> kids = [];
+    Option<Node> above = Option<Node>.None;
+}
+
+type Log {
+    str name;
+}
+
+void Log.drop() {
+    print("end " + name);
+}
+
+type Holder {
+    Log log;
+    Point spot;
+}
+
+const type Rate {
+    int rate;
+    Point spot;
+}
+
+interface Get {
+    int get();
+}
+
+int call(Get getter) {
+    return getter.get();
+}
+
+int sum(const List<Point> points) {
+    int total = 0;
+    for (Point point in points) {
+        total = total + point.x;
+    }
+    return total;
+}
+
+void arenas() {
+    Arena rate = Arena();
+    Node root = rate.make(Node("root"));
+    Node leaf = stack(Node("leaf"));
+    leaf.above = Option<Node>.Some(root);
+    leaf.kids.push(root);
+    print(leaf.kids[0].name);
+    List<Node> all = stack([root, root]);
+    all.push(root);
+    print(all.size());
+}
+
+void before() {
+    List<Point> items = [];
+    Point point = stack(Point(1, 2));
+    items.push(point);
+    items.push(Point(5, 5));
+    print(sum(items));
+    const items {
+        print(items.size());
+    }
+    print(call(() => point.x + point.y));
+    Get getter = stack(() => point.y);
+    print(getter.get());
+}
+
+int frozen(int number) {
+    Point point = stack(Point(number, 2));
+    const point {
+        if (number > 1) {
+            return point.x;
+        }
+    }
+    const Point fixed = stack(Point(number, 4));
+    Rate paid = stack(Rate(3, Point(4, 4)));
+    const List<int> numbers = stack([1, 2, 3]);
+    return fixed.y + paid.spot.x + numbers[1];
+}
+
+void replace() {
+    Holder holder = stack(Holder(Log("one"), Point(1, 1)));
+    holder.log = Log("two");
+    print("replaced");
+    holder.log = Log("three");
+}
+
+int many(int number) {
+    int total = 0;
+    int round = 0;
+    while (round < number) {
+        Array<Point> grid = stack([Point(0, 0); 8]);
+        List<Point> points = stack([Point(round, 1), Point(2, round)]);
+        total = total + points[0].x + points[1].y + grid[7].x;
+        round = round + 1;
+    }
+    return total;
+}
+
+int deep(int number) {
+    Array<int> numbers = stack([number; 512]);
+    if (number == 0) {
+        return numbers[511];
+    }
+    return deep(number - 1) + numbers[number];
+}
+
+arenas();
+before();
+print(frozen(1));
+print(frozen(5));
+replace();
+print(many(1000));
+print(deep(20));
+Map<str, Point> table = stack({"a": Point(1, 2), "b": Point(3, 4)});
+table.remove("a");
+match (table.get("b")) {
+    case Some(Point found): {
+        print(found.y);
+    }
+    case None: {
+    }
+}
+List<Get> getters = stack([() => 1, () => 2]);
+print(getters[1].get());
+bytes big = stack([0; 3000]);
+print(big.size());
+Array<int> wide = stack([7; 2000]);
+print(wide[1999]);

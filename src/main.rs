@@ -51,7 +51,7 @@ const VERBOSE: Opt = Opt {
     short: Some('v'),
     kind: Kind::Flag,
     placeholder: "",
-    help: "list on standard error each lock the compiler put around a call in a loop",
+    help: "list on standard error each check and each lock that is left in a loop",
 };
 
 static SOURCE_OPERAND: [Operand; 1] = [Operand {
@@ -315,7 +315,7 @@ fn loops_main(path: &str, links: bool) -> ExitCode {
     let report = modules::load(path).and_then(|loaded| {
         let files = site_files(path, &loaded.paths);
         let mut graph = type_loops::Graph::default();
-        lower_stage(loaded.program, Some(&mut graph))
+        lower_stage(loaded.program, Some(&mut graph), false)
             .map_err(|d| locate(d, &loaded.paths, path))?;
         Ok(graph.report(&|at| shown_place(&files, at), links))
     });
@@ -399,7 +399,7 @@ fn format_file(path: &str, check: bool, missing: &[Missing]) -> bool {
     if check && !missing.is_empty() {
         for m in missing {
             let (line, col) = (m.span.line, m.span.col);
-            eprintln!("{path}:{line}:{col}: {}", missing_const(&m.name));
+            eprintln!("{path}:{line}:{col}: {}", missing_const(m));
         }
         return false;
     }
@@ -429,7 +429,14 @@ fn format_file(path: &str, check: bool, missing: &[Missing]) -> bool {
     true
 }
 
-fn missing_const(name: &str) -> String {
+fn missing_const(m: &Missing) -> String {
+    let name = &m.name;
+    if m.is_receiver {
+        return format!(
+            "`{name}` never changes the object it is called for, so write `const` before \
+             its result type; m31c -fmt --fix does"
+        );
+    }
     format!(
         "the function never changes `{name}`, so write `const` before it; \
          m31c -fmt --fix does"
@@ -562,12 +569,13 @@ fn finish_in(
     // Hidden, for tests, until the loop error is on for everybody (L1e).
     let refuse = std::env::var_os("M31C_LOOPS").is_some_and(|v| v == "error");
     let mut graph = type_loops::Graph::default();
-    let mut module = lower_stage(prog, refuse.then_some(&mut graph))?;
+    let mut module = lower_stage(prog, refuse.then_some(&mut graph), verbose)?;
     if let Some(d) = loop_error(&graph, files) {
         return Err(d);
     }
     if verbose {
         eprint!("{}", locks_in_loops(&module.locks, files));
+        eprint!("{}", checks_in_loops(&module.kept, files));
     }
     module.name_site_files(files);
     Ok(match mode {
@@ -580,6 +588,7 @@ fn finish_in(
 fn lower_stage(
     prog: ast::Program,
     graph: Option<&mut type_loops::Graph>,
+    verbose: bool,
 ) -> Result<middle::ir::Module, diag::Diag> {
     let prog = one_of_each(prog)?;
     // Hidden, for tests, until the fixer has been over every program: a
@@ -589,10 +598,10 @@ fn lower_stage(
         let found = middle::views::missing(&lower::lower_checked(&prog, None)?);
         let mut own = (found.iter()).filter(|m| stdlib::embedded(&m.module).is_none());
         if let Some(m) = own.next() {
-            return Err(diag::Diag::new(m.span, missing_const(&m.name)).in_module(&m.module));
+            return Err(diag::Diag::new(m.span, missing_const(m)).in_module(&m.module));
         }
     }
-    lower::lower_program(&prog, graph)
+    lower::lower_program(&prog, graph, verbose)
 }
 
 /// The IR as src/middle/views.rs leaves it, before any pass over loops.
@@ -608,6 +617,22 @@ fn one_of_each(prog: ast::Program) -> Result<ast::Program, diag::Diag> {
     mono::Mono::run(prog)
 }
 
+/// One line for each check the compiler had to leave in a loop, in the order
+/// of the source. Not those of the library, which a program cannot change.
+fn checks_in_loops(
+    kept: &middle::kept::Kept,
+    files: &std::collections::HashMap<String, String>,
+) -> String {
+    let own = kept
+        .iter()
+        .filter(|(module, ..)| stdlib::embedded(module).is_none());
+    own.map(|(module, line, text)| {
+        let file = files.get(module).unwrap_or(module);
+        format!("{file}:{line}: {text}\n")
+    })
+    .collect()
+}
+
 /// One line for each lock that src/middle/views.rs put around a call in a
 /// loop: it walks all the argument leads to, every time.
 fn locks_in_loops(
@@ -617,7 +642,8 @@ fn locks_in_loops(
     let lines = locks.iter().filter(|l| l.in_loop).map(|l| {
         format!(
             "{}: `{}` is called in a loop, and for each call it locks {}: another argument \
-             could be a second name for a part of that\n",
+             could be a second name for a part of that; pass only the part it needs, or put \
+             a `const` block around the loop\n",
             shown_place(files, &(l.module.clone(), l.span)),
             l.callee,
             l.what

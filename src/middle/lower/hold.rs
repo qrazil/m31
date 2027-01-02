@@ -41,6 +41,9 @@
 //!     since every freeze is deep. Anything read through `this` is still
 //!     held, except in a `const` method and in any method of a `const
 //!     type`: see `frozen_place`;
+//!   - an operand of a call that changes nothing its caller can see: to a
+//!     `const` method, or a function, whose parameters are all `const` or of
+//!     types that never change (`quiet`);
 //!   - a place read that nothing after it can disturb: `may_run_code` is false
 //!     for every later operand and the operation itself runs no user code.
 //!     Between the read and its last use only the runtime executes, and the
@@ -54,6 +57,13 @@ use super::{Lowerer, Val, DESTRUCTOR};
 use crate::front::ast::*;
 use crate::middle::ir::Inst;
 
+/// A call of one of the two `prim`s of lib/encoding/json.m31 that read an
+/// entry where it is. Nothing is counted for what they give: json.stringify
+/// runs no code of the program and changes no container while it walks one.
+pub(super) fn is_lent(e: &Expr) -> bool {
+    matches!(e, Expr::Call(name, ..) if matches!(bare(name), "__entry_at" | "__key_at"))
+}
+
 impl Lowerer {
     /// Hold `v`, the value `e` evaluated to, if it is borrowed from a place
     /// and `later` says something evaluated after it may run user code. See
@@ -61,10 +71,20 @@ impl Lowerer {
     pub(super) fn hold(&mut self, e: &Expr, v: Val, later: bool) -> Val {
         // `is_managed`, not `is_ref`: a value enum is a copy, so there is no
         // place for it to be borrowed FROM and nothing to hold.
-        if !later || v.owned || v.v.is_none() || !self.is_managed(v.ty) || self.stable(e) {
+        if !later
+            || v.owned
+            || v.v.is_none()
+            || !self.is_managed(v.ty)
+            || self.stable(e)
+            || self.on_stack(v.val())
+        {
             return v;
         }
         let val = v.val();
+        if self.is_item(val) {
+            self.hold_list(e, val);
+            return v;
+        }
         self.push(Inst::RcInc { val });
         self.stmt_temps.push(val);
         Val::new(val, v.ty, true)
@@ -102,7 +122,7 @@ impl Lowerer {
 
     /// Whether the value `e` evaluates to is kept alive by something that
     /// outlives the operation it is an operand of, whatever else runs.
-    fn stable(&self, e: &Expr) -> bool {
+    pub(super) fn stable(&self, e: &Expr) -> bool {
         match e {
             Expr::Str(..) | Expr::This(_) => true,
             // A local or parameter is held by a frame; a constant is
@@ -118,7 +138,7 @@ impl Lowerer {
                         && self.recv_is_frozen())
             }
             Expr::Field(..) | Expr::Index(..) => self.immortal_place(e) || self.frozen_place(e),
-            _ => false,
+            _ => is_lent(e),
         }
     }
 
@@ -229,7 +249,8 @@ impl Lowerer {
             // A field of a user struct, declared on the type or promoted
             // from an embedded one.
             Some(f) => {
-                if self.seq_elem(ty).is_some() || self.map_kv(ty).is_some() {
+                let flat = self.flat_elem(ty).is_some();
+                if flat || self.seq_elem(ty).is_some() || self.map_kv(ty).is_some() {
                     return false;
                 }
                 let Some(tid) = self.tdef_of(ty) else {
@@ -241,7 +262,7 @@ impl Lowerer {
             // An element of a List or an Array, which the runtime refuses to
             // change while it is frozen. A `bytes` element is an int, and
             // nothing else can be indexed.
-            None => self.seq_elem(ty).is_some(),
+            None => self.seq_elem(ty).or(self.flat_elem(ty)).is_some(),
         }
     }
 
@@ -257,7 +278,7 @@ impl Lowerer {
     /// parameter. The roots `frozen_place` follows chains out of; see there.
     pub(super) fn frozen_name(&self, name: &str) -> Option<Ty> {
         let (ty, val, is_const) = self.binding(name)?;
-        let frozen = self.freezes.iter().any(|(v, _)| *v == val)
+        let frozen = self.freezes.iter().any(|z| z.obj == val)
             || (is_const && (self.snapshots.contains(&val) || self.const_params.contains(&val)));
         frozen.then_some(ty)
     }
@@ -309,7 +330,7 @@ impl Lowerer {
                     return true;
                 }
                 match self.static_ty(o, scoped) {
-                    Some(t) => self.method_runs_code(t, m),
+                    Some(t) => self.method_disturbs(t, m),
                     // A module-qualified call, `lib.f()`, lands here too.
                     None => true,
                 }
@@ -365,6 +386,42 @@ impl Lowerer {
         self.releases(t, m)
     }
 
+    /// The same, but false for a declared method or a dispatch that `quiet`
+    /// answers for.
+    pub(super) fn method_disturbs(&self, t: Ty, m: &str) -> bool {
+        let quiet = self.tdef_of(t).is_some_and(|tid| {
+            let td = &self.typedefs[tid as usize];
+            if td.is_interface {
+                let decl = self.iface_methods[tid as usize]
+                    .iter()
+                    .find(|x| x.name == m);
+                return decl.is_some_and(|d| d.is_const && self.quiet(&d.params));
+            }
+            let sig = self.sigs.get(&format!("{}.{m}", td.name));
+            sig.is_some_and(|s| s.is_const && self.quiet(&s.params))
+        });
+        !quiet && self.method_runs_code(t, m)
+    }
+
+    /// Whether a function with these parameters, and a receiver that is
+    /// `const` if it has one, changes nothing its caller can see: each
+    /// parameter is a `const` view or of a type that never changes. There is
+    /// nothing else to change it through, since a program has no global
+    /// variables, and what the function makes itself or receives from a
+    /// channel has no other name. So no place the caller read an operand from
+    /// gives up its reference during the call, and the operand needs none of
+    /// its own.
+    ///
+    /// That holds for every body an interface call can reach, because each has
+    /// to say `const` where the interface does (`missing_method`). Any other
+    /// call may drop the last reference to its own receiver: an object can
+    /// take itself out of its list.
+    pub(super) fn quiet(&self, params: &[Param]) -> bool {
+        params
+            .iter()
+            .all(|p| p.is_const || !self.const_snapshots(p.ty) || self.is_const_type(p.ty))
+    }
+
     /// Whether built-in method `m` on `t` can run a destructor. Only the
     /// methods that drop references a collection holds can -- `clear` on a
     /// List, and `clear`, `remove` and `set` (which overwrites) on a Map --
@@ -383,6 +440,9 @@ impl Lowerer {
         }
         if self.is_list(t) {
             return m == "clear";
+        }
+        if self.flat_elem(t).is_some() {
+            return matches!(m, "clear" | "truncate");
         }
         self.map_kv(t).is_some() && matches!(m, "clear" | "remove" | "set")
     }
@@ -431,7 +491,7 @@ impl Lowerer {
                 if self.underlying(t) == Ty::Bytes {
                     return Some(Ty::Int);
                 }
-                self.seq_elem(t)
+                self.seq_elem(t).or(self.flat_elem(t))
             }
             Expr::Un(_, x, _) => self.static_ty(x, scoped),
             Expr::MethodCall(o, m, args, _) if m == "size" && args.pos.is_empty() => {

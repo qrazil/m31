@@ -150,6 +150,7 @@ impl Parser {
             "Chan",
             "Array",
             "List",
+            "FlatList",
             "Map",
             "OrderedMap",
             "Arena",

@@ -1,0 +1,15 @@
+// Nor in a field of another object.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+type Board {
+    Point best;
+}
+
+FlatList<Point> points = [Point(1, 2)];
+Board board = Board(Point(0, 0));
+for (Point here in points) {
+    board.best = here;
+}

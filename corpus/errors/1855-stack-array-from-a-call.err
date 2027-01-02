@@ -1,0 +1,4 @@
+corpus/errors/1855-stack-array-from-a-call.m31:7:28: the length of an array that a function gives back is not known at compile time, so it cannot be built on the stack
+  |
+7 |     Array<int> got = stack(zeros());
+  |                            ^

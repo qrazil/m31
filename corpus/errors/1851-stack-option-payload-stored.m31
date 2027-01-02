@@ -1,0 +1,21 @@
+// The object taken out of the `Option` is the one in the frame.
+type Point {
+    int x;
+    int y;
+}
+
+Option<Point> make() {
+    return Option<Point>.Some(Point(1, 2));
+}
+
+void work(List<Point> points) {
+    match (stack(make())) {
+        case Some(Point got): {
+            points.push(got);
+        }
+        case None: {
+        }
+    }
+}
+
+work([]);

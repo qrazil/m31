@@ -1,0 +1,4 @@
+corpus/errors/1891-flat-array-clone-with-destructor.m31:11:26: `Array<File>` cannot be cloned: its items own a resource (they have a destructor), and a copy would release it a second time
+   |
+11 | Array<File> first = files.slice(0, 1);
+   |                          ^

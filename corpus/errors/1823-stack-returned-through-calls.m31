@@ -1,0 +1,20 @@
+// A recursive function may give its argument back.
+type Point {
+    int x;
+    int y;
+}
+
+Point pick(Point start, int count) {
+    if (count == 0) {
+        return start;
+    }
+    return pick(start, count - 1);
+}
+
+Point work() {
+    Point point = stack(Point(1, 2));
+    Point picked = pick(point, 3);
+    return picked;
+}
+
+print(work().x);

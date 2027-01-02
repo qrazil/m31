@@ -1,0 +1,50 @@
+/* A `const` block that is left by `return`, `break`, `continue` or `?` thaws
+ * what it froze before the last reference to it is released, not after. */
+type Log {
+    str name;
+    List<int> seen = [];
+}
+
+void Log.drop() {
+    print("end " + name);
+}
+
+int leave() {
+    List<int> nums = [1, 2];
+    const nums {
+        return nums.size();
+    }
+}
+
+Option<int> first(Option<int> given) {
+    List<List<int>> rows = [[1], [2]];
+    const rows {
+        int got = given?;
+        return Option<int>.Some(got + rows.size());
+    }
+}
+
+int rounds() {
+    int sum = 0;
+    for (int i in 0 .. 5) {
+        List<int> row = [i, i + 1];
+        const row {
+            Log log = Log("round");
+            if (i == 1) {
+                continue;
+            }
+            if (i == 3) {
+                break;
+            }
+            sum = sum + row[1];
+        }
+        row.push(1);
+        sum = sum + row.size();
+    }
+    return sum;
+}
+
+print(leave());
+print(first(Option<int>.Some(4)).or(0));
+print(first(Option<int>.None).or(-1));
+print(rounds());

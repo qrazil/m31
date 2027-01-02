@@ -1,0 +1,4 @@
+corpus/errors/1866-flat-list-item-returned.m31:10:5: `here` (line 8) is an item inside a FlatList and is returned here; the list may move or drop it, so keep a copy: `clone(..)`
+   |
+10 |     return here;
+   |     ^

@@ -1,0 +1,9 @@
+// `[p; n]` would put one object in every place.
+type Point {
+    int x;
+    int y;
+}
+
+Point origin = Point(0, 0);
+Array<Point> grid = [origin; 100];
+print(grid.size());

@@ -1,0 +1,4 @@
+corpus/errors/1848-stack-option-with-an-existing-object.m31:12:31: `find` cannot build its result on the stack of the caller: it may return an object that exists already (line 8); leave out `stack`, or build a copy with `stack(clone(..))`
+   |
+12 |     Option<Point> got = stack(find(points));
+   |                               ^

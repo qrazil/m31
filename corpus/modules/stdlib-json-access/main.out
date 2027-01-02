@@ -19,11 +19,12 @@ tag Some(b)
 items of a string: 0
 members of user: 2
 members of an int: 0
-copy: {"langs":["m31",{"deep":[1,2]}],"name":"Bo"}
+copy: {"name":"Bo","langs":["m31",{"deep":[1,2]}]}
 a member of an array is null
-copy changed: {"langs":["m31",{"deep":[1,2,3]}],"name":"Cy"}
-original: {"langs":["m31",{"deep":[1,2]}],"name":"Bo"}
+copy changed: {"name":"Cy","langs":["m31",{"deep":[1,2,3]}]}
+original: {"name":"Bo","langs":["m31",{"deep":[1,2]}]}
 scalar copy: 2.5 null
+clone: {"name":"Bo","langs":["m31",{"deep":[1,2]}]}
 sent: {"list":["x",{"y":"z"}]}
 kept: {"list":["x",{"y":"z"}]}
 deep copy: true

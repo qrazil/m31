@@ -1,0 +1,14 @@
+// The objects behind an interface differ in size.
+interface Shape {
+    int area();
+}
+
+type Square {
+    int side;
+}
+
+int Square.area() {
+    return side * side;
+}
+
+FlatList<Shape> shapes = [];

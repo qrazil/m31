@@ -181,7 +181,10 @@ impl Lowerer {
 
             self.switch_to(rhs_bb);
             let mark = self.stmt_temps.len();
-            let b = self.lower_expr(r)?;
+            let lazy = self.lazily.replace("the right side of `&&` or `||`");
+            let b = self.lower_expr(r);
+            self.lazily = lazy;
+            let b = b?;
             if b.ty != Ty::Bool {
                 return Err(Diag::new(
                     r.span(),

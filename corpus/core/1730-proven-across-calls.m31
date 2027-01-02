@@ -1,0 +1,71 @@
+// What a function may do is decided by all its callers together: every
+// index, sum and store below is proven with what the rest of the program
+// passes, returns and stores (src/middle/world.rs). The trap cases 1730 to
+// 1736 are the same functions in a program where one caller is different.
+const int SIZE = 8;
+
+int weight(int row, int column) {
+    return (row + column) * (row + column + 1) / 2 + row;
+}
+
+void fill(Array<int> out) {
+    int i = 0;
+    while (i < SIZE) {
+        out[i] = weight(i, SIZE - i);
+        i = i + 1;
+    }
+}
+
+int first_even(Array<int> xs) {
+    for (int i in 0 .. SIZE) {
+        if (xs[i] % 2 == 0) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+void follow(Array<int> next, Array<int> seen) {
+    int at = 0;
+    for (int step in 0 .. SIZE) {
+        at = next[at];
+        seen[at] = step;
+    }
+}
+
+Array<int> xs = [0; SIZE];
+fill(xs);
+print(xs[first_even(xs)]);
+print(xs[SIZE - 1]);
+Array<int> next = [0; SIZE];
+for (int i in 0 .. SIZE) {
+    next[i] = (i + 3) & 7;
+}
+Array<int> seen = [0; SIZE];
+follow(next, seen);
+print(seen[0]);
+print(seen[3]);
+
+// An array as long as a number says, and a field read twice.
+type Box { List<int> items; }
+
+int pick(Box box, int at) {
+    if (at >= 0 && at < box.items.size()) {
+        return box.items[at];
+    }
+    return 0 - 1;
+}
+
+int fill_up(int count) {
+    Array<int> made = [0; count];
+    int i = 0;
+    while (i < count) {
+        made[i] = i;
+        i = i + 1;
+    }
+    return made.size();
+}
+
+print(pick(Box([1, 2, 3]), 2));
+print(pick(Box([1, 2, 3]), 3));
+print(fill_up(xs.size()));

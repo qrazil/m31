@@ -11,7 +11,7 @@ S is the scratch directory: corpus/ holds the documents, refs/bin/ the
 reference drivers (bench/json/refs/build.sh S/refs), base/ the m31 tree at
 the pre-change commit and base/jsondrv its differential driver
 (tests/json/diff.py). --m31-root picks the m31 tree whose
-target/release/m31c and runtime/ build bench/json/bench.m31 (default
+target/release/m31c and runtime/ build its own bench/json/bench.m31 (default
 S/base). Every driver speaks the protocol in refs/common.h.
 
 --variant picks how bench.m31 is built: simd (the default build) or scalar
@@ -106,7 +106,7 @@ def build_m31(root, work, variant):
     rt = os.path.join(root, "runtime")
     c_file = os.path.join(work, "bench.c")
     out = os.path.join(work, "bench_m31")
-    r = subprocess.run([m31c, "-emit-c", os.path.join(HERE, "bench.m31"), "--out", c_file],
+    r = subprocess.run([m31c, "-emit-c", os.path.join(root, "bench", "json", "bench.m31"), "--out", c_file],
                        capture_output=True, text=True)
     if r.returncode:
         sys.exit("m31c failed:\n" + r.stdout + r.stderr)

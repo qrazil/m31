@@ -2,21 +2,22 @@
 //! snapshot/restore their branches share.
 
 use super::Val;
-use super::{stmt_span, Binding, LoopCtx, Lowerer, PayloadBind};
+use super::{stmt_span, Binding, Frozen, LoopCtx, Lowerer, PayloadBind};
 use crate::front::ast::*;
 use crate::front::diag::{Diag, Span};
-use crate::middle::ir::{ArithOp, BlockId, Cmp, Inst, IrTy, Term, Value};
+use crate::middle::ir::{ArithOp, BlockId, Cmp, Inst, IrTy, Place, Term, Value};
 use std::collections::HashMap;
 
 impl Lowerer {
     pub(super) fn lower_block(&mut self, stmts: &[Stmt]) -> Result<(), Diag> {
-        for s in stmts {
+        for (k, s) in stmts.iter().enumerate() {
             if self.terminated() {
                 // Unreachable code after return. Silently dropping it would
                 // hide a real mistake.
                 return Err(Diag::new(stmt_span(s), "unreachable statement"));
             }
             self.lower_stmt(s)?;
+            self.refuse_reassigned_item(s, &stmts[k + 1..])?;
         }
         Ok(())
     }
@@ -44,7 +45,12 @@ impl Lowerer {
                     return Err(Diag::new(init.span(), self.mismatch(*ty, val.ty)));
                 }
                 self.check_shadow(name, *span)?;
-                let snapshot = *is_const && self.const_snapshots(*ty);
+                if val.v.is_some_and(|v| self.is_item(v)) {
+                    self.bind_item(name, *ty, init, val.val(), *is_const, *span)?;
+                    self.flush_temps();
+                    return Ok(());
+                }
+                let mut snapshot = *is_const && self.const_snapshots(*ty);
                 if snapshot {
                     self.refuse_const_resource(*ty, *span)?;
                     // A value enum holding a reference has no object for
@@ -52,6 +58,18 @@ impl Lowerer {
                     if self.is_counted_value(*ty) {
                         return Err(self.box_it(*ty, *span, "be bound by `const`"));
                     }
+                }
+                if snapshot
+                    && matches!(init, Expr::Call(n, ..) if n == "stack")
+                    && self.on_stack(val.val())
+                {
+                    // New, and nothing else can change it: frozen in place.
+                    self.freeze_here(val.val(), init.span())?;
+                    self.snapshots.push(val.val());
+                    snapshot = false;
+                }
+                if *is_const && self.underlying(*ty) == Ty::Int {
+                    self.note_const(val.val());
                 }
                 // The local must hold a +1. A borrowed source needs one added;
                 // an owned temp is handed straight over, so drop it from the
@@ -85,6 +103,7 @@ impl Lowerer {
                     .last_mut()
                     .unwrap()
                     .insert(name.clone(), (*ty, bound, *is_const));
+                self.note_assigned(name, bound, *span);
                 self.flush_temps();
                 Ok(())
             }
@@ -196,6 +215,17 @@ impl Lowerer {
                 if !self.accept(&mut val, ty) {
                     return Err(Diag::new(value.span(), self.mismatch(ty, val.ty)));
                 }
+                if let Some(v) = val.v.filter(|v| self.is_item(*v)) {
+                    return Err(Diag::new(
+                        value.span(),
+                        format!(
+                            "this is an item inside {}, and `{name}` is a variable that \
+                             is given more than one object; remember the index of the item, or \
+                             assign a copy with `clone(..)`",
+                            self.holder_of(v)
+                        ),
+                    ));
+                }
                 if self.is_ref(ty) {
                     if val.owned {
                         self.stmt_temps.retain(|t| *t != val.val());
@@ -219,6 +249,7 @@ impl Lowerer {
                     }
                 }
                 self.rebind(name, val.val());
+                self.note_assigned(name, val.val(), *span);
                 self.flush_temps();
                 Ok(())
             }
@@ -227,7 +258,6 @@ impl Lowerer {
                 match (value, self.ret_ty) {
                     (None, Ty::Void) => {
                         self.release_all();
-                        self.restore_freezes_to(0);
                         self.terminate(Term::Ret { val: None });
                     }
                     (None, t) => {
@@ -280,7 +310,6 @@ impl Lowerer {
                         }
                         self.flush_temps();
                         self.release_all();
-                        self.restore_freezes_to(0);
                         self.terminate(Term::Ret {
                             val: Some(val.val()),
                         });
@@ -371,6 +400,9 @@ impl Lowerer {
                     self.flush_temps();
                     return Ok(());
                 }
+                if let Some(item) = self.flat_elem(o.ty) {
+                    return self.set_item(&o, item, index, value);
+                }
                 let Some(elem) = self.seq_elem(o.ty) else {
                     return Err(Diag::new(
                         *span,
@@ -435,7 +467,7 @@ impl Lowerer {
                 let mut vals = Vec::new();
                 for (a, p) in slots.iter().zip(params.iter()) {
                     let mark = self.stmt_temps.len();
-                    let v = self.lower_slot(a, p, &module, None)?;
+                    let v = self.lower_slot(a, p, &module, Place::Heap)?;
                     self.refuse_simd_outside_locals(v.ty, a.span(), "a spawn argument")?;
                     self.refuse_borrowed_spawn_arg(a, p)?;
                     if !self.assignable(v.ty, p.ty) {
@@ -551,11 +583,9 @@ impl Lowerer {
                 let Some(l) = self.loops.last() else {
                     return Err(Diag::new(*span, "`break` outside a loop"));
                 };
-                let (exit, carried, depth, freeze_depth) =
-                    (l.exit, l.carried.clone(), l.depth, l.freeze_depth);
+                let (exit, carried, depth) = (l.exit, l.carried.clone(), l.depth);
                 self.loops.last_mut().expect("checked above").broke = true;
                 self.release_to_depth(depth);
-                self.restore_freezes_to(freeze_depth);
                 let args: Vec<Value> = carried
                     .iter()
                     .map(|n| self.lookup(n).map(|x| x.1).unwrap())
@@ -570,10 +600,8 @@ impl Lowerer {
                 let Some(l) = self.loops.last() else {
                     return Err(Diag::new(*span, "`continue` outside a loop"));
                 };
-                let (header, carried, depth, freeze_depth) =
-                    (l.header, l.carried.clone(), l.depth, l.freeze_depth);
+                let (header, carried, depth) = (l.header, l.carried.clone(), l.depth);
                 self.release_to_depth(depth);
-                self.restore_freezes_to(freeze_depth);
                 let args: Vec<Value> = carried
                     .iter()
                     .map(|n| self.lookup(n).map(|x| x.1).unwrap())
@@ -777,7 +805,6 @@ impl Lowerer {
             exit: exit_bb,
             carried: carried.iter().map(|(x, _, _)| x.clone()).collect(),
             depth: self.owned.len() - 1,
-            freeze_depth: self.freezes.len(),
             broke: false,
         });
         let lowered = self.lower_block(body);
@@ -854,15 +881,18 @@ impl Lowerer {
         // A `bytes` iterates like a List<int>: the same loop, with the
         // runtime calls that read a byte rather than a slot.
         let is_bytes = self.underlying(coll.ty) == Ty::Bytes;
+        let flat = self.flat_elem(coll.ty);
         let (len_fn, get_fn) = if is_bytes {
             ("rt_bytes_len", "rt_bytes_get")
+        } else if flat.is_some() {
+            ("rt_flat_len", "rt_flat_at")
         } else {
             ("rt_len_of", "rt_index_get")
         };
         let elem = if is_bytes {
             Some(Ty::Int)
         } else {
-            self.seq_elem(coll.ty)
+            self.seq_elem(coll.ty).or(flat)
         };
         let Some(elem) = elem else {
             self.scopes.pop();
@@ -979,10 +1009,13 @@ impl Lowerer {
             func: get_fn.to_string(),
             args: vec![coll.val(), idx],
         });
+        if flat.is_some() {
+            self.loop_item(e, coll.val(), name, span);
+        }
         let e = self.coerce(Val::new(e, elem, false), ty).val();
         // The element is borrowed from the collection, so the loop variable
         // retains it for the duration of the body, exactly like a binding.
-        if self.is_ref(elem) {
+        if self.is_ref(elem) && flat.is_none() {
             self.rc_inc(e);
             self.owned.last_mut().unwrap().push(name.to_string());
         }
@@ -997,7 +1030,6 @@ impl Lowerer {
             exit: exit_bb,
             carried: carried.iter().map(|(x, _, _)| x.clone()).collect(),
             depth: self.owned.len() - 1,
-            freeze_depth: self.freezes.len(),
             broke: false,
         });
         let lowered = self.lower_block(body);
@@ -1094,7 +1126,10 @@ impl Lowerer {
             self.rebind(name, *p);
         }
 
-        let c = self.lower_expr(cond)?;
+        let lazy = self.lazily.replace("the condition of a `while`");
+        let c = self.lower_expr(cond);
+        self.lazily = lazy;
+        let c = c?;
         if c.ty != Ty::Bool {
             return Err(Diag::new(
                 cond.span(),
@@ -1120,7 +1155,6 @@ impl Lowerer {
             // The body scope we just pushed is the boundary: break and
             // continue release everything inside it, and nothing outside.
             depth: self.owned.len() - 1,
-            freeze_depth: self.freezes.len(),
             broke: false,
         });
         let lowered = self.lower_block(body);
@@ -1171,7 +1205,7 @@ impl Lowerer {
     /// Freezes the object each name currently refers to for the region, and
     /// restores whatever it was before on every path out -- normal
     /// fall-through here, and `return`/`break`/`continue`/`?` wherever those
-    /// are lowered (`restore_freezes_to`). A `trap` needs nothing: nothing
+    /// are lowered (`release_to_depth`). A `trap` needs nothing: nothing
     /// runs after it.
     ///
     /// The compile-time half reuses `refuse_const_write` and `Stmt::Assign`'s
@@ -1242,7 +1276,11 @@ impl Lowerer {
                     func: "rt_freeze_enter".to_string(),
                     args: vec![*val],
                 });
-                self.freezes.push((*val, took));
+                self.freezes.push(Frozen {
+                    obj: *val,
+                    took,
+                    scope: self.owned.len(),
+                });
             }
         }
 
@@ -1257,13 +1295,13 @@ impl Lowerer {
         self.owned.pop();
 
         // The normal-exit restore: every other way out already restored
-        // everything from `freeze_start` on, through `restore_freezes_to`,
+        // everything from `freeze_start` on, through `release_to_depth`,
         // before it jumped -- doing it again here would double-clear an
         // unrelated freeze that started at the same depth after the jump,
         // which cannot happen, since nothing lowers after an unreachable
         // block. Skipped when the block itself did not fall through.
         if body_live {
-            self.restore_freezes_to(freeze_start);
+            self.thaw(freeze_start);
         }
         self.freezes.truncate(freeze_start);
 
@@ -1312,9 +1350,10 @@ impl Lowerer {
             ));
         };
 
+        let lent = self.is_param(sc.val()) || super::hold::is_lent(scrutinee);
         if sc.owned {
             self.stmt_temps.retain(|t| *t != sc.val());
-        } else if !self.is_param(sc.val()) {
+        } else if !lent {
             self.rc_inc(sc.val());
         }
         self.scopes
@@ -1323,7 +1362,7 @@ impl Lowerer {
             .insert(hold.clone(), (sc.ty, sc.val(), true));
         // A parameter is held by the caller for the whole call, and an enum
         // never changes, so nothing an arm does can end it or its payload.
-        if !self.is_param(sc.val()) {
+        if !lent {
             self.owned.last_mut().unwrap().push(hold.clone());
         }
 

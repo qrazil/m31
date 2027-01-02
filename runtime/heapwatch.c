@@ -185,14 +185,14 @@ static const RtHwLoc         *hw_locs;
 static uint32_t               hw_nlocs;
 /* The slots of the runtime's own types, made at run time: one per (line,
  * kind), the kind being the column a runtime type's record names in its
- * `loc` (rt.c: str 1, Array 2 and 3, List 4 and 5, bytes 6, Map 7, OrderedMap 8). 0 until
- * made; HW_NO_SLOT once the slots ran out. */
-#define HW_KINDS 9
+ * `loc` (rt.c: str 1, Array 2 and 3, List 4 and 5, bytes 6, Map 7, OrderedMap 8,
+ * FlatList 9). 0 until made; HW_NO_SLOT once the slots ran out. */
+#define HW_KINDS 10
 #define HW_NO_SLOT UINT32_MAX
 static uint32_t *hw_loc_slots;
 static const char *const hw_kind_names[HW_KINDS] = {
     "?", "str", "Array", "Array", "List", "List", "bytes", "Map",
-    "OrderedMap",
+    "OrderedMap", "FlatList",
 };
 
 /* What is on: the ledger (hw_on), and epoch close with it (hw_epochs_on) --
@@ -835,7 +835,7 @@ void rt_hw_at(uint32_t loc) {
  * slot's forever count, and its release takes it from there; trace's edges
  * to it stop counting as old. Exempt from age, and from nothing else. */
 void rt_hw_forever(Obj *o) {
-    if (o == NULL || (o->flags & RC_F_IMMORTAL) != 0 || !hw_on) return;
+    if (o == NULL || (o->flags & (RC_F_IMMORTAL | RC_F_STACK)) != 0 || !hw_on) return;
     if ((o->hw & RC_HW_SAMPLED) != 0) {
         pthread_mutex_lock(&hw_sample_lock);
         HwSample *e = hw_sample_find(o);
@@ -1636,7 +1636,7 @@ static void hw_edge_add(Obj *h, Obj *v, uint32_t where) {
 static bool hw_is_traced(const Obj *v) {
     /* An arena's objects are not freed one by one, and `m31c -heapwatch`
      * reports them together (hw_arena_add). */
-    if (v == NULL || (v->flags & RC_F_ARENA) != 0) return false;
+    if (v == NULL || (v->flags & (RC_F_ARENA | RC_F_STACK)) != 0) return false;
     uint32_t s = hw_site(v);
     return s != 0 && __atomic_load_n(&hw_traced[s], __ATOMIC_RELAXED) != 0;
 }
@@ -1658,6 +1658,8 @@ static void hw_trace_owner(Obj *o, void *task, bool birth) {
 
 /* `v` is now held by `h` at `where`, replacing what a field held. */
 static void hw_trace_store(Obj *h, Obj *v, uint32_t where) {
+    /* An object in a stack frame ends without the hook that forgets it. */
+    if ((h->flags & RC_F_STACK) != 0) return;
     /* Nothing to add, and no old edge this slot could have. */
     if (!hw_is_traced(v) && !(HW_IS_FIELD(where) && hw_may_have_edges(h))) return;
     pthread_mutex_lock(&hw_trace_lock);
@@ -2397,7 +2399,7 @@ static void hw_spread_push(HwSpread *w, Obj *o) {
 static void hw_spread_visit(void *ctx, Obj *c, const TypeInfo *ty) {
     (void)ty; /* `hw` says so too */
     HwSpread *w = ctx;
-    if (c != NULL && (c->flags & RC_F_IMMORTAL) == 0 && hw_epoch_bits(c) < w->target) hw_spread_push(w, c);
+    if (c != NULL && (c->flags & (RC_F_IMMORTAL | RC_F_STACK)) == 0 && hw_epoch_bits(c) < w->target) hw_spread_push(w, c);
 }
 
 static void hw_spread_children(HwSpread *w, Obj *o) {
@@ -2441,7 +2443,7 @@ static void hw_adopt(Obj *v, unsigned target) {
  * (a larger EPOCH field), `v` and what it reaches are adopted into `h`'s. */
 static void hw_epoch_store(Obj *h, Obj *v) {
     unsigned eh = hw_epoch_bits(h);
-    if ((v->flags & RC_F_IMMORTAL) != 0 || eh <= hw_epoch_bits(v)) return;
+    if ((v->flags & (RC_F_IMMORTAL | RC_F_STACK)) != 0 || eh <= hw_epoch_bits(v)) return;
     hw_adopt(v, eh);
 }
 
@@ -2535,6 +2537,10 @@ static int64_t hw_buffer_bytes(const Obj *o, const TypeInfo *ty) {
     if (ty == &rt_lst_val_type || ty == &rt_lst_ref_type) {
         const Lst *l = (const Lst *)o;
         return l->cap * elem_slots(l->elem) * (int64_t)sizeof(int64_t);
+    }
+    if (ty->canon == &rt_flat_type) {
+        const Flat *l = (const Flat *)o;
+        return l->cap == 0 || l->fixed ? 0 : l->cap * (int64_t)l->step + (int64_t)RT_FLAT_HEAD;
     }
     if (ty == &rt_bytes_type) return ((const Bytes *)o)->cap;
     if (ty == &rt_map_type || ty == &rt_insmap_type) {

@@ -1,0 +1,15 @@
+// The new item is built in the frame and its content is moved into the
+// list; the field counts as written all the same.
+type Slot { int at; }
+void add(FlatList<Slot> slots, int at) {
+    slots.push(Slot(at));
+}
+int last(FlatList<Slot> slots, Array<int> held) {
+    return held[slots.pop().at];
+}
+FlatList<Slot> slots = [];
+Array<int> held = [10, 20, 30];
+add(slots, 2);
+print(last(slots, held));
+add(slots, 3);
+print(last(slots, held));

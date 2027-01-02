@@ -1,0 +1,4 @@
+corpus/errors/1874-flat-list-item-reassigned.m31:8:1: `best` refers to an item inside a FlatList here and is given another object later; remember the index of the item, or bind a copy with `clone(..)`
+  |
+8 | Point best = points[0];
+  | ^

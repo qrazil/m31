@@ -1,0 +1,32 @@
+// One implementation that keeps it is enough.
+type Point {
+    int x;
+    int y;
+}
+
+interface Sink {
+    void take(Point point);
+}
+
+type Good {
+    int sum = 0;
+}
+
+void Good.take(Point point) {
+    sum = sum + point.x;
+}
+
+type Bad {
+    List<Point> all = [];
+}
+
+void Bad.take(Point point) {
+    all.push(point);
+}
+
+void work(Sink shape) {
+    shape.take(stack(Point(1, 2)));
+}
+
+work(Good());
+work(Bad());

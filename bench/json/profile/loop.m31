@@ -1,7 +1,8 @@
 /* The loop json-profile samples: parse FILE once, then stringify the document
- * (or parse the text again, which also frees the old tree) ITERS times.
+ * (or parse the text again, which also frees the old tree; or open it with
+ * `json.parse_doc` and read every value through a cursor) ITERS times.
  *
- *     loop FILE stringify|parse ITERS */
+ *     loop FILE stringify|parse|doc ITERS */
 import os;
 import io;
 import timer;
@@ -40,6 +41,46 @@ str written(json.Value document) {
     }
 }
 
+/* Every value under `node` is read, and a cursor made for it in the frame. The
+ * answer only keeps the reading from being left out. */
+int read_all(json.Cursor node) {
+    int total = node.integer().or(0) ^ node.number().or(0.0).to_bits();
+    match (node.text()) {
+        case Some(str text): {
+            total = total ^ text.size();
+        }
+        case None: {
+        }
+    }
+    // Empty for every value but an object, and a list all the same.
+    if (node.size() > 0) {
+        for (str key in node.keys()) {
+            total = total ^ key.size();
+        }
+    }
+    for (int index in 0 .. node.size()) {
+        match (stack(node.at(index))) {
+            case Some(json.Cursor child): {
+                total = total ^ read_all(child);
+            }
+            case None: {
+            }
+        }
+    }
+    return total;
+}
+
+int opened(str text) {
+    match (json.parse_doc(text)) {
+        case Ok(json.Doc document): {
+            return read_all(stack(document.root()));
+        }
+        case Err(json.Error error): {
+            trap("parse_doc failed: " + error.to_str());
+        }
+    }
+}
+
 List<str> arguments = os.arguments();
 match (io.read_bytes(arguments[1])) {
     case Ok(bytes data): {
@@ -54,6 +95,8 @@ match (io.read_bytes(arguments[1])) {
                     int start = timer.monotonic_ns();
                     if (mode == "stringify") {
                         sink = sink + written(document).size();
+                    } else if (mode == "doc") {
+                        sink = sink ^ opened(text);
                     } else {
                         document = parsed(text);
                     }

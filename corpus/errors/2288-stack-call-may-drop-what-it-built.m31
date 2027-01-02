@@ -1,0 +1,23 @@
+// The object would end with the block of the caller, and its destructor tells.
+type Log {
+    str name;
+}
+
+void Log.drop() {
+    print("end " + name);
+}
+
+Option<Log> open_log(str name) {
+    Log made = Log(name);
+    if (made.name == "") {
+        return Option<Log>.None;
+    }
+    return Option<Log>.Some(made);
+}
+
+void work() {
+    Option<Log> got = stack(open_log(""));
+    print(got.is_some());
+}
+
+work();

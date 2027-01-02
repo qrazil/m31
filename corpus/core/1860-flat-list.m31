@@ -1,0 +1,84 @@
+/* FlatList holds its items side by side: a new one is built in place, an
+ * item is changed in place, and pop takes one out as an object of its own. */
+type Point {
+    int xpos;
+    int ypos;
+}
+
+Point Point.twice() {
+    return Point(xpos * 2, ypos * 2);
+}
+
+int Point.cmp(Point other) {
+    return xpos - other.xpos;
+}
+
+type Flag {
+    bool is_set;
+}
+
+int total(FlatList<Point> points) {
+    int sum = 0;
+    for (Point here in points) {
+        sum = sum + here.xpos * here.ypos;
+    }
+    return sum;
+}
+
+Point diagonal(int size) {
+    return Point(size, size);
+}
+
+void shift(Point here) {
+    here.xpos = here.xpos + 100;
+}
+
+FlatList<Point> points = [];
+points.reserve(4);
+for (int step in 0 .. 10) {
+    points.push(Point(step, step * 2));
+}
+print("size " + points.size().to_str() + " total " + total(points).to_str());
+points[3].xpos = 50;
+points[4] = Point(7, 8);
+points[5] = diagonal(6);
+points.push(diagonal(9));
+points.push(points[1].twice());
+Point here = points[1];
+here.ypos = 77;
+shift(points[2]);
+print(points[1].ypos.to_str() + " " + points[2].xpos.to_str() + " " + points[3].xpos.to_str() + " " + points[4].ypos.to_str() + " " + points[5].xpos.to_str());
+print(points[10].xpos.to_str() + " " + points[11].ypos.to_str() + " total " + total(points).to_str());
+Point last = points.pop();
+points.push(Point(0, 0));
+print("popped " + last.xpos.to_str() + " " + last.ypos.to_str());
+Point kept = clone(points[1]);
+points[1].ypos = 0;
+print("kept " + kept.ypos.to_str());
+// A place stays what it is when the list is sorted; its content does not.
+points.push(Point(0 - 5, 1));
+Point first = points[0];
+points.sort();
+print("first " + first.xpos.to_str());
+print("sorted " + points[0].xpos.to_str() + " " + points[1].xpos.to_str() + " " + points[2].xpos.to_str());
+for (int step in 1 .. points.size()) {
+    if (points[step] < points[step - 1]) {
+        print("not sorted");
+    }
+}
+FlatList<Point> copy = clone(points);
+copy[0].xpos = 1;
+print("copy " + copy[0].xpos.to_str() + " " + points[0].xpos.to_str() + " " + copy.size().to_str());
+points.truncate(3);
+points.truncate(30);
+print("after truncate " + points.size().to_str());
+points.clear();
+print("after clear " + points.size().to_str() + " " + total(points).to_str());
+points.push(clone(kept));
+print("again " + points[0].ypos.to_str());
+FlatList<Flag> flags = [Flag(true), Flag(false), Flag(true)];
+flags[1].is_set = true;
+flags.push(Flag(false));
+for (Flag flag in flags) {
+    print(flag.is_set);
+}

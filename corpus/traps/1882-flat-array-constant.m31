@@ -1,0 +1,13 @@
+// The items of a constant array are constant too.
+type Point {
+    int x;
+    int y;
+}
+
+const Array<Point> CORNERS = [Point(1, 2); 3];
+
+void change(Point point) {
+    point.x = 3;
+}
+
+change(CORNERS[1]);

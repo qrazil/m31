@@ -98,6 +98,13 @@ is 16 bytes. m31 frees each node when its count reaches zero, C in one
 is the question it asks: what a tree that is built, used and thrown away
 together costs in each language as one would write it.*
 
+**points** measures a `FlatList` (docs/reference.md §3.9a): a million points
+side by side, built once, then each one changed and read in 200 rounds.
+*Fairness: same algorithm, and the C sums are checked for overflow as m31's
+are. Representation: an item has the 8-byte header of an object, so a point
+is 24 bytes, where the C struct is 16. With a third word in the C struct the
+two are about 5 % apart.*
+
 **records** measures the allocator without recursion: a million flat
 three-field objects pushed on a list, read once and dropped, 20 times. The C
 twin mallocs each struct, keeps the pointers in an array that grows as the
@@ -114,10 +121,10 @@ nine places. Both sides use the same loop order and expression shapes, with
 same bits.
 *Fairness: same algorithm, with two differences that belong to m31's cost.
 (1) m31's `math.sqrt` is a software routine in `lib/math.m31` and C's
-`sqrt` is one instruction (S1 makes it a built-in). (2) Representation: m31
-holds the bodies as an `Array<Body>` of references and each field access is
-a pointer chase and a mutability check on store, where C has an array of
-structs.*
+`sqrt` is one instruction (S1 makes it a built-in). (2) Representation: the
+bodies are side by side in an `Array<Body>` (docs/reference.md §3.9) as in C's
+array of structs, each behind the 8-byte header of an object, and a store into
+one checks whether it may be changed.*
 
 **spectral** measures floats over arrays. The Benchmarks Game spectral-norm
 with N = 3000 and ten power-method rounds. `A(i, j)` is recomputed in the
@@ -193,10 +200,10 @@ header points at a function table. A lambda is a malloc'd object holding
 its capture. objdump shows C keeps both loops as indirect calls, so gcc
 does not devirtualize them.
 *Fairness: same dispatch structure. m31 also does the following, all of it
-measured cost: it retains and releases each element read from the list
-(`rc_inc`/`rc_dec` around every call), bounds-checks `shapes[i]` and
-`ops[i & 3]`, runs a stack probe in every method and lambda, and
-overflow-checks `*`, `+` and `/` in their bodies.*
+measured cost: it bounds-checks `shapes[i]` and `ops[i & 3]`, runs a stack probe in every method and lambda, and
+overflow-checks `*`, `+` and `/` in their bodies. Until 0.16.0 it also
+retained and released the receiver of every call; the methods are `const`
+now, which makes that unnecessary.*
 
 **resopt_opt_int** measures `Option<int>` as a return value. `half(n)` is
 `Some(n / 2)` for even n and `None` otherwise. The loop matches on it 200

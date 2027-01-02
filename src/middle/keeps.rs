@@ -23,13 +23,16 @@
 //! other half of what `const` promises (src/middle/views.rs). `Keeps::views`
 //! asks both questions about the references that matter there only: text, a
 //! number and a `const type` never change, so anybody may keep one.
+//! `Keeps::stack` asks how long an object lives, about the types `stack(..)`
+//! builds only (src/middle/stack.rs).
 
 use std::collections::HashMap;
 
 use super::ir::{
-    arena_call, without_arena, Func, Inst, IrTy, Module, NativeParam, Term, TypeDef, Value,
+    arena_call, plain_call, room_call, without_arena, Func, Inst, IrTy, Module, NativeParam, Place,
+    Term, TypeDef, Value, IN_ROOM,
 };
-use super::reach::Types;
+use super::reach::{Set, Types};
 
 /// What may happen to one object, as seen from the function that holds it.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -47,7 +50,7 @@ const CALLED: u16 = 256;
 const DROPPED: u16 = 512;
 const ALL: u16 = 1023;
 
-#[allow(dead_code)] // the loop check needs only some; S1 and F1 the rest
+#[allow(dead_code)] // `FlatList` needs the rest
 impl Fate {
     /// The object itself may be referred to after the function returned, by
     /// something other than the function's result: stored in an object the
@@ -237,6 +240,9 @@ enum Runtime {
     Fills,
     /// Puts the arguments from this position on into the first.
     Puts(usize),
+    /// Moves what the last argument holds into the first, a flat collection. The
+    /// argument itself stays where it is and is never used again.
+    Moves,
     /// Not known.
     Keeps,
 }
@@ -250,19 +256,18 @@ fn runtime(func: &str) -> Runtime {
         // A channel is never `Made::Here`: what is sent is kept.
         "rt_list_push" | "rt_map_set" | "rt_chan_send" => Runtime::Puts(1),
         "rt_list_insert" | "rt_array_put" | "rt_index_set" => Runtime::Puts(2),
-        "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get" | "rt_chan_recv" => {
-            Runtime::Takes
-        }
-        "rt_seq_clone" | "rt_map_clone" | "rt_clone" | "rt_map_keys" | "rt_map_values" => {
-            Runtime::Copies
-        }
+        "rt_flat_push" | "rt_flat_put" | "rt_flat_set" => Runtime::Moves,
+        "rt_index_get" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get" | "rt_chan_recv"
+        | "rt_flat_at" | "rt_flat_pop" | "rt_entry_at" | "rt_key_at" => Runtime::Takes,
+        "rt_seq_clone" | "rt_map_clone" | "rt_clone" | "rt_map_keys" | "rt_map_values"
+        | "rt_flat_slice" => Runtime::Copies,
         "rt_array_new" | "rt_list_repeat" => Runtime::Fills,
         // A piece of a str holds the str it was cut from (rt.h, StrPiece).
         "rt_str_substr" | "rt_str_split" | "rt_str_trim" => Runtime::Fills,
         // Copies deeply, or freezes in place and gives back the same object.
         // `rt_view` gives the same object back, and stands only where nothing
         // changes, keeps or returns it (src/middle/views.rs, `view_locals`).
-        "rt_snapshot" | "rt_view" => Runtime::Reads,
+        "rt_snapshot" | "rt_view" | super::prove::MUTABLE_KNOWN => Runtime::Reads,
         // The list of objects `rt_freeze_enter` gives back ends with the
         // block, on every way out of it.
         "rt_freeze_enter" | "rt_freeze_leave" | "rt_check_mutable" | "rt_is_mutable"
@@ -272,10 +277,21 @@ fn runtime(func: &str) -> Runtime {
         | "rt_map_clear" | "rt_seq_slice" | "rt_seq_reverse" | "rt_seq_contains"
         | "rt_seq_index_of" | "rt_sort_int" | "rt_sort_float" | "rt_sort_str" | "rt_sort_obj"
         | "rt_chan_new" | "rt_chan_close" | "rt_concat" | "rt_arena_new" | "rt_arena_hold"
-        | "rt_arena_unhold" => Runtime::Reads,
+        | "rt_arena_unhold" | "rt_stack_drop" | "rt_stack_freeze" | "rt_stack_room"
+        | "rt_flat_array" | "rt_flat_reverse" | "rt_flat_new" | "rt_flat_len" | "rt_flat_clear"
+        | "rt_flat_truncate" | "rt_flat_reserve" | "rt_flat_sort" | "rt_flat_use"
+        | "rt_flat_done" => Runtime::Reads,
         // Text and bytes, one by one: a raw address (`rt_str_data_addr`)
         // says nothing about the object it came from, and is not here.
-        "rt_str_byte_at"
+        "rt_list_put"
+        | "rt_list_room"
+        | "rt_map_slots"
+        | "rt_has_slot"
+        | "rt_put_word"
+        | "rt_put_text"
+        | "rt_bytes_room"
+        | "rt_bytes_to_text"
+        | "rt_str_byte_at"
         | "rt_str_case"
         | "rt_str_clone"
         | "rt_str_ends_with"
@@ -317,9 +333,47 @@ fn runtime(func: &str) -> Runtime {
     }
 }
 
+/// A `prim` that is work of the runtime on collections and text, and not a
+/// call that leaves it.
+pub fn is_own(func: &str) -> bool {
+    matches!(
+        func,
+        "rt_list_put"
+            | "rt_list_room"
+            | "rt_list_take"
+            | "rt_map_take"
+            | "rt_map_slots"
+            | "rt_has_slot"
+            | "rt_entry_at"
+            | "rt_key_at"
+            | "rt_put_word"
+            | "rt_put_text"
+            | "rt_bytes_room"
+            | "rt_bytes_to_text"
+    )
+}
+
 /// Whether nothing is known of a function that is not the program's.
 pub fn unknown(func: &str) -> bool {
     matches!(runtime(func), Runtime::Keeps)
+}
+
+/// Whether a runtime function gives back only what its first argument holds,
+/// or a new collection of that: never the argument itself.
+pub fn gives_parts(func: &str) -> bool {
+    matches!(runtime(func), Runtime::Takes | Runtime::Copies)
+}
+
+/// Whether a runtime function only looks at its argument `k` during the call:
+/// it makes no reference to that object that stays anywhere.
+pub fn only_looks(func: &str, k: usize) -> bool {
+    match runtime(func) {
+        Runtime::Reads => !matches!(func, "rt_snapshot" | "rt_check_unique" | "rt_hw_send"),
+        Runtime::Takes | Runtime::Copies => true,
+        Runtime::Puts(n) => k < n,
+        Runtime::Moves => k == 0,
+        Runtime::Fills | Runtime::Keeps => false,
+    }
 }
 
 /// Whether a runtime function changes its first argument.
@@ -341,6 +395,15 @@ pub fn changes_first(func: &str) -> bool {
             | "rt_sort_float"
             | "rt_sort_str"
             | "rt_sort_obj"
+            | "rt_flat_push"
+            | "rt_flat_put"
+            | "rt_flat_reverse"
+            | "rt_flat_pop"
+            | "rt_flat_set"
+            | "rt_flat_clear"
+            | "rt_flat_truncate"
+            | "rt_flat_reserve"
+            | "rt_flat_sort"
             | "rt_bytes_clear"
             | "rt_bytes_drop_front"
             | "rt_bytes_extend"
@@ -349,6 +412,12 @@ pub fn changes_first(func: &str) -> bool {
             | "rt_bytes_push"
             | "rt_bytes_set"
             | "rt_bytes_truncate"
+            | "rt_bytes_room"
+            | "rt_bytes_to_text"
+            | "rt_list_put"
+            | "rt_list_room"
+            | "rt_put_word"
+            | "rt_put_text"
     )
 }
 
@@ -374,7 +443,7 @@ pub fn prim_writes(func: &str) -> Option<&'static [usize]> {
 
 /// Runtime functions that may call a type's own `cmp`, `hash` or `eq`. The
 /// two searches and the map's clone do not today; counting them costs little.
-fn calls_reserved(func: &str) -> bool {
+pub(super) fn calls_reserved(func: &str) -> bool {
     matches!(
         func,
         "rt_map_set"
@@ -385,6 +454,7 @@ fn calls_reserved(func: &str) -> bool {
             | "rt_seq_contains"
             | "rt_seq_index_of"
             | "rt_sort_obj"
+            | "rt_flat_sort"
     )
 }
 
@@ -465,6 +535,14 @@ impl Graph {
     }
 }
 
+/// Which question a walk answers.
+#[derive(Clone, Copy)]
+enum Ask<'a> {
+    Life,
+    Views(&'a Types),
+    Stack(&'a Types, &'a Set),
+}
+
 pub struct Keeps {
     funcs: HashMap<String, usize>,
     /// First node of each function; node = base + value number.
@@ -480,7 +558,7 @@ pub struct Keeps {
 impl Keeps {
     /// For the life of an object: every reference counts.
     pub fn of(m: &Module) -> Keeps {
-        Keeps::run(m, None, &[])
+        Keeps::run(m, Ask::Life, &[])
     }
 
     /// For `const`: only references through which something can change. A
@@ -488,14 +566,28 @@ impl Keeps {
     /// what an interface method that does not say `const` may do in a
     /// program that is not written yet.
     pub fn views(m: &Module, types: &Types, unknown: &[(usize, usize)]) -> Keeps {
-        Keeps::run(m, Some(types), unknown)
+        Keeps::run(m, Ask::Views(types), unknown)
     }
 
-    fn run(m: &Module, types: Option<&Types>, unknown: &[(usize, usize)]) -> Keeps {
-        let holds = |t: IrTy| match types {
-            Some(types) => types.can_change(t),
-            None => holds_object(t),
+    /// For the life of an object of one of the types in `built`: only what
+    /// can be one or lead to one counts, and an object in an arena outlives
+    /// the function like one that was made elsewhere.
+    pub fn stack(m: &Module, types: &Types, built: &Set) -> Keeps {
+        Keeps::run(m, Ask::Stack(types, built), &[])
+    }
+
+    fn run(m: &Module, ask: Ask, unknown: &[(usize, usize)]) -> Keeps {
+        let holds = |t: IrTy| match ask {
+            Ask::Life => holds_object(t),
+            Ask::Views(types) => types.can_change(t),
+            Ask::Stack(types, built) => types.meet(&types.reach(t), built),
         };
+        let types = match ask {
+            Ask::Life => None,
+            Ask::Views(types) | Ask::Stack(types, _) => Some(types),
+        };
+        let views = matches!(ask, Ask::Views(_));
+        let stack = matches!(ask, Ask::Stack(..));
         // What a call's result is to an argument the callee gives back.
         let given = |result: IrTy, arg: IrTy| {
             let Some(types) = types else {
@@ -585,7 +677,10 @@ impl Keeps {
         for (fi, f) in m.funcs.iter().enumerate() {
             let b = base[fi];
             let at = |v: Value| b + v.0 as usize;
-            let made = made_here(m, f);
+            let mut made = made_here(m, f);
+            if stack {
+                made_in_arenas(f).for_each(|v| made[v.0 as usize] = Made::Elsewhere);
+            }
             let is_ref = |v: &Value| holds(f.ty_of(*v));
             let put = |g: &mut Graph, obj: Value, v: Value| {
                 if !is_ref(&v) {
@@ -600,9 +695,18 @@ impl Keeps {
                     Made::Lambda => g.edge(at(obj), at(v), Via::Captured),
                 }
             };
+            // How the result of a call is `a`, its argument, or holds it. Of
+            // what was built in the caller's place nothing is unknown.
+            let give_back = |i: &Inst, d: Value, a: Value| {
+                let (whole, part) = given(f.ty_of(d), f.ty_of(a));
+                let same = super::stack::builds(i, a) && f.ty_of(d) == f.ty_of(a);
+                (if same { Via::Same } else { whole }, part)
+            };
             // `v` is released, or something in it is.
             let mut release = |g: &mut Graph, v: Value| {
-                let Some(types) = types else { return };
+                let Some(types) = types.filter(|_| views) else {
+                    return;
+                };
                 let t = f.ty_of(v);
                 let node = *dropped.entry(t).or_insert_with(|| {
                     let runs = types.released(t);
@@ -618,6 +722,10 @@ impl Keeps {
             };
             for bl in &f.blocks {
                 for inst in &bl.insts {
+                    // Built in the caller's place: it is that object.
+                    if let Some((dst, room)) = made_in_room(inst) {
+                        g.edge(at(dst), at(room), Via::Same);
+                    }
                     match inst {
                         Inst::Alloc { dst, tid, .. } => {
                             // The destructor is given the object at its end.
@@ -659,7 +767,13 @@ impl Keeps {
                         // An enum's payload never changes, so it holds as a
                         // lambda does.
                         Inst::EnumPack { dst, args, .. } => {
+                            let lasts = made[dst.0 as usize] == Made::Elsewhere
+                                && stack
+                                && made_in_arena(inst).is_some();
                             for a in args.iter().filter(|a| is_ref(a)) {
+                                if lasts {
+                                    g.add(at(*a), KEPT);
+                                }
                                 g.edge(at(*dst), at(*a), Via::PutIn);
                             }
                         }
@@ -673,7 +787,7 @@ impl Keeps {
                             let dst = dst.filter(is_ref);
                             for (i, a) in args.iter().enumerate().filter(|(_, a)| is_ref(a)) {
                                 let to = dst.map(|d| {
-                                    let (whole, part) = given(f.ty_of(d), f.ty_of(*a));
+                                    let (whole, part) = give_back(inst, d, *a);
                                     (at(d), whole, part)
                                 });
                                 g.call(slots[s] + i, at(*a), to);
@@ -688,7 +802,7 @@ impl Keeps {
                             if let Some(&c) = funcs.get(func) {
                                 for (i, a) in args.iter().enumerate().filter(|(_, a)| is_ref(a)) {
                                     let to = to.map(|d| {
-                                        let (whole, part) = given(f.ty_of(d), f.ty_of(*a));
+                                        let (whole, part) = give_back(inst, d, *a);
                                         (at(d), whole, part)
                                     });
                                     match param(c, i) {
@@ -707,6 +821,13 @@ impl Keeps {
                             if changes_first(func) {
                                 if made[args[0].0 as usize] == Made::Elsewhere {
                                     g.add(at(args[0]), CHANGED);
+                                    // Items are objects, and get new content.
+                                    if matches!(
+                                        func,
+                                        "rt_flat_set" | "rt_flat_sort" | "rt_flat_reverse"
+                                    ) {
+                                        g.add(at(args[0]), CHANGED_IN);
+                                    }
                                 }
                                 release(&mut g, args[0]);
                             }
@@ -714,7 +835,7 @@ impl Keeps {
                             // Asked for `const` only: how long a C function
                             // holds a pointer is another question.
                             let writes: Option<Vec<usize>> = match m.natives.get(func) {
-                                _ if types.is_none() => None,
+                                _ if !views => None,
                                 Some(n) => Some(
                                     (0..n.params.len())
                                         .filter(|i| {
@@ -745,7 +866,12 @@ impl Keeps {
                                 }
                             };
                             match runtime(func) {
-                                Runtime::Reads if types.is_none() => give(&mut g, Via::PutIn),
+                                // It copies what somebody else refers to,
+                                // which nobody knows of an object in a frame.
+                                Runtime::Reads if stack && func == "rt_snapshot" => {
+                                    refs.iter().for_each(|a| g.add(at(*a), KEPT));
+                                }
+                                Runtime::Reads if !views => give(&mut g, Via::PutIn),
                                 // Of these only a slice gives back something
                                 // its argument still leads to: a snapshot of
                                 // what others hold is a copy.
@@ -758,6 +884,18 @@ impl Keeps {
                                 Runtime::Fills => {
                                     refs.iter().for_each(|a| g.add(at(*a), STORED));
                                     give(&mut g, Via::PutIn);
+                                }
+                                Runtime::Moves => {
+                                    let (list, item) = (args[0], args[args.len() - 1]);
+                                    if !is_ref(&item) {
+                                        continue;
+                                    }
+                                    if made[list.0 as usize] == Made::Elsewhere {
+                                        g.add(at(item), KEPT_IN);
+                                    } else {
+                                        g.add(at(item), STORED_IN);
+                                        g.edge(at(list), at(item), Via::CopyOf);
+                                    }
                                 }
                                 Runtime::Puts(n) => {
                                     args[n..].iter().for_each(|a| put(&mut g, args[0], *a))
@@ -785,6 +923,7 @@ impl Keeps {
                         | Inst::EnumTag { .. }
                         | Inst::EnumTake { .. }
                         | Inst::RcInc { .. }
+                        | Inst::StackEnd { .. }
                         | Inst::Site { .. } => {}
                     }
                 }
@@ -843,7 +982,6 @@ impl Keeps {
 
     /// What `func` may do with its parameter `i` (a method's receiver is 0).
     /// A function that is not in the program may do anything.
-    #[cfg_attr(not(test), allow(dead_code))] // first used by S1 (`stack`)
     pub fn param(&self, func: &str, i: usize) -> Fate {
         match self.funcs.get(func) {
             Some(&f) if i < self.params[f].len() => self.at(f, self.params[f][i]),
@@ -891,8 +1029,11 @@ pub fn made_here(m: &Module, f: &Func) -> Vec<Made> {
             Inst::Call {
                 dst: Some(d), func, ..
             } if matches!(
-                arena_call(func).unwrap_or(func),
+                plain_call(func),
                 "rt_list_new"
+                    | "rt_flat_new"
+                    | "rt_flat_array"
+                    | "rt_flat_slice"
                     | "rt_list_repeat"
                     | "rt_array_new"
                     | "rt_array_blank"
@@ -904,8 +1045,45 @@ pub fn made_here(m: &Module, f: &Func) -> Vec<Made> {
             {
                 made[d.0 as usize] = Made::Here
             }
+            // In this function's frame, whoever wrote it there.
+            Inst::Call {
+                dst: Some(d), func, ..
+            } if func.ends_with(IN_ROOM) => made[d.0 as usize] = Made::Here,
+            Inst::CallIface {
+                dst: Some(d), name, ..
+            } if name.ends_with(IN_ROOM) => made[d.0 as usize] = Made::Here,
             _ => {}
         }
     }
     made
+}
+
+/// The object that `i` builds in a place the caller gave, and that place.
+/// A call that builds its result there is not one: see `Fate::returned`.
+pub fn made_in_room(i: &Inst) -> Option<(Value, Value)> {
+    match i {
+        Inst::Alloc { dst, place, .. }
+        | Inst::EnumPack { dst, place, .. }
+        | Inst::EnumClone { dst, place, .. } => match place {
+            Place::Room(r) => Some((*dst, *r)),
+            _ => None,
+        },
+        Inst::Call { dst, func, args } => room_call(func).and_then(|_| Some(((*dst)?, args[0]))),
+        _ => None,
+    }
+}
+
+/// The object that `i` builds in an arena, if it does.
+pub fn made_in_arena(i: &Inst) -> Option<Value> {
+    match i {
+        Inst::Alloc { dst, place, .. }
+        | Inst::EnumPack { dst, place, .. }
+        | Inst::EnumClone { dst, place, .. } => place.arena().map(|_| *dst),
+        Inst::Call { dst, func, .. } => arena_call(func).and(*dst),
+        _ => None,
+    }
+}
+
+fn made_in_arenas(f: &Func) -> impl Iterator<Item = Value> + '_ {
+    (f.blocks.iter().flat_map(|b| &b.insts)).filter_map(made_in_arena)
 }

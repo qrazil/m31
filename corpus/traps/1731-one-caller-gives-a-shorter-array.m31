@@ -1,0 +1,13 @@
+// `fill` of corpus/core/1730: the array of the second call is one shorter.
+const int SIZE = 8;
+void fill(Array<int> out) {
+    int i = 0;
+    while (i < SIZE) {
+        out[i] = i;
+        i = i + 1;
+    }
+}
+Array<int> xs = [0; SIZE];
+fill(xs);
+print(xs[7]);
+fill([0; 7]);

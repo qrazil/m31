@@ -1,0 +1,16 @@
+// Two names for one list: only running the program shows that.
+type Point {
+    int xpos;
+    int ypos;
+}
+
+void grow(FlatList<Point> points, FlatList<Point> same) {
+    print("start");
+    Point here = points[0];
+    same.push(Point(3, 4));
+    print(here.xpos);
+}
+
+FlatList<Point> points = [Point(1, 2)];
+grow([Point(7, 8)], points);
+grow(points, points);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Where encoding.json spends its time: sampled shares per category.
 
-    ./dev json-profile FILE... [--op stringify|parse|both] [--seconds 3]
+    ./dev json-profile FILE... [--op stringify|parse|doc|both] [--seconds 3]
                                [--pin 2] [--top N] [--keep DIR]
 
 FILE is a path, or the name of a document in $M31_JSON_SCRATCH/corpus
@@ -19,6 +19,9 @@ are listed under the table. When `other` passes 5 %, teach the category
 functions the new names. --top N lists the N hottest functions per file with
 their inline chain (libc ones with their callers). --keep DIR leaves the
 binary and the .samp files in DIR.
+
+`--op doc` opens the text with json.parse_doc and reads every value through a
+cursor; `both` leaves it out.
 
 The parse loop also frees the previous tree, which json-bench leaves out of
 its parse time. x86-64 Linux with glibc, gcc or clang, and binutils only.
@@ -135,78 +138,71 @@ def has(text, *parts):
     return any(p in text for p in parts)
 
 
-KEY_LISTS = "  of it for key lists and sort"
-STRINGIFY = ["key sort", "key lookup, key and value lists", "allocation and free", KEY_LISTS, "reference counting",
-             "number formatting", "escape scan", "output append", "buffer growth (realloc)",
-             "final utf8 check and copy", "stack probe", "writer logic", "other"]
+STRINGIFY = ["allocation and free", "reference counting", "number formatting", "string scan and copy",
+             "buffer growth (realloc)", "stack probe", "writer logic", "other"]
 
 
 def stringify_category(f):
-    callers, near = " ".join(f.callers), f.callers[:2]
+    near = f.callers[:2]
     allocates = (f.lib and has(f.name, "malloc", "free", "realloc", "calloc", "unlink", "consolidate", "tcache")
                  or f.name in ("rt_alloc", "rc_release_last", "rc_release", "rc_enqueue", "rt_list_new",
-                               "rt_bytes_new", "str_new", "lst_drop_refs")
-                 or f.name.startswith("drop_T") or "bytes_drop" in f.name)
+                               "rt_bytes_new", "str_new", "lst_drop_refs", "rc_free", "rt_buf_alloc", "buf_new",
+                               "rt_buf_free", "lst_sized")
+                 or f.name.startswith(("drop_T", "free_T")) or "bytes_drop" in f.name)
     if allocates:
-        if "realloc" in f.name and ("bytes_reserve" in f.caller_inlined or "rt_bytes_push" in near):
+        if "realloc" in f.name and ("bytes_reserve" in f.caller_inlined or "rt_bytes_room" in near):
             return "buffer growth (realloc)"
         return "allocation and free"
-    if f.name in ("rt_sort_with", "rt_cmp_str", "merge_run") or f.lib and has(callers, "rt_sort_with", "rt_cmp_str"):
-        return "key sort"
     if has(f.inlined, "rc_inc", "rc_dec"):
         return "reference counting"
-    if (f.name in ("map_probe", "hash_key", "rt_map_get", "rt_map_has", "map_collect", "fn_json____record",
-                   "rt_str_eq", "rt_list_push") or f.lib and has(callers, "map_probe", "rt_str_eq")):
-        return "key lookup, key and value lists"
     if (has(f.inlined, "floatfmt", "is_written_whole")
             or "floatfmt" in " ".join(near) and (f.lib or f.name.startswith(("rt_bytes", "bytes_", "rt_stack")))):
         return "number formatting"
-    if has(f.inlined, "next_escape", "escape_mask"):
-        return "escape scan"
-    if f.name == "rt_bytes_utf8" or f.lib and "rt_bytes_utf8" in near:
-        return "final utf8 check and copy"
     if f.name == "rt_stack_check":
         return "stack probe"
-    if (f.name.startswith(("rt_bytes", "bytes_reserve")) or f.lib and "mem" in f.name
-            or has(f.inlined, "fn_json____put", "fn_json____quote")):
-        return "output append"
+    if has(f.inlined, "put_run", "put_escape"):
+        return "string scan and copy"
     return "writer logic" if "fn_json____" in f.inlined or f.name.startswith("fn_") else "other"
 
 
-def for_key_lists(f):
-    return has(" ".join(f.callers), "rt_sort_with", "fn_json____record", "map_collect", "learn_shape", "open_object",
-               "rt_map_")
-
-
 PARSE = ["allocation", "freeing the old tree", "map insert", "reference counting", "string build", "numbers",
-         "structural index", "list push", "stack probe", "value loop", "other"]
+         "structural index", "list push", "repeated keys", "stack probe", "value loop", "reading", "other"]
 
 
 def parse_category(f):
     callers = " ".join(f.callers)
+    if has(f.inlined + f.caller_inlined, "drop_repeats"):
+        return "repeated keys"
     if (f.lib and has(f.name, "free", "unlink", "consolidate")
             or f.name in ("rc_release_last", "rc_release", "rc_enqueue", "lst_drop_refs", "map_drop")
             or f.name.startswith("drop_T") or not f.lib and "rc_release_last" in f.callers[:2]):
         return "freeing the old tree"
-    if (f.lib and has(f.name, "malloc", "realloc", "calloc") or f.name in ("rt_alloc", "rt_list_new", "rt_map_new")
+    if "arena_end" in f.inlined or "arena_end" in callers:
+        return "freeing the old tree"
+    if (f.lib and has(f.name, "malloc", "realloc", "calloc") or has(f.inlined, "arena_alloc", "arena_bytes", "alloc_in")
+            or f.name in ("rt_alloc", "rt_list_new", "rt_map_new", "rt_list_new_in", "rt_insmap_new_in", "buf_new")
             or f.lib and "mem" in f.name and has(" ".join(f.callers[:1]), "map_rehash", "rt_list_push")):
         return "allocation"
     if has(f.inlined, "rc_inc", "rc_dec"):
         return "reference counting"
-    if (f.name in ("map_probe", "rt_map_set", "map_rehash", "hash_key", "rt_cmp_str")
+    if (f.name in ("map_probe", "rt_map_set", "map_rehash", "hash_key", "rt_cmp_str", "rt_map_take", "insmap_find",
+                   "insmap_put", "map_store", "map_table")
             or f.lib and "map_probe" in callers):
         return "map insert"
-    if (f.name in ("str_new", "rt_str_substr") or has(f.inlined, "fn_json____string", "has_escapes", "escaped")
+    if (f.name in ("str_new", "rt_str_substr", "rt_str_substr_in", "str_piece", "str_piece_in", "arena_hold_text",
+                   "rt_bytes_utf8") or has(f.inlined, "fn_json____string", "has_escapes", "escaped")
             or f.lib and "str_new" in callers):
         return "string build"
     if has(f.inlined, "read_number", "read_digits", "floatfmt", "can_end"):
         return "numbers"
     if "did_index" in f.inlined:
         return "structural index"
-    if f.name == "rt_list_push":
+    if f.name in ("rt_list_push", "rt_list_push_ref", "rt_list_take", "rt_list_pop", "rt_list_room", "rt_list_put"):
         return "list push"
     if f.name == "rt_stack_check":
         return "stack probe"
+    if has(f.inlined, "read_all") or f.name.startswith("fn_json____Cursor"):
+        return "reading"
     return "value loop" if "fn_json" in f.inlined else "other"
 
 
@@ -217,8 +213,6 @@ def shares(found, op):
     for f in found:
         c = category(f)
         counts[c] += 1
-        if c == "allocation and free" and for_key_lists(f):
-            counts[KEY_LISTS] += 1
         if c == "other":
             unplaced["%s < %s" % (f.name, " < ".join(f.callers[:2]))] += 1
     rows = STRINGIFY if op == "stringify" else PARSE
@@ -245,7 +239,7 @@ def document(name):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="+", metavar="FILE")
-    ap.add_argument("--op", choices=["stringify", "parse", "both"], default="both")
+    ap.add_argument("--op", choices=["stringify", "parse", "doc", "both"], default="both")
     ap.add_argument("--seconds", type=float, default=3)
     ap.add_argument("--pin", type=int, default=2)
     ap.add_argument("--top", type=int, default=0)

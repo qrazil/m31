@@ -1,0 +1,4 @@
+corpus/errors/2281-stack-channel-from-a-call.m31:7:27: a channel is shared between threads and cannot be built on the stack
+  |
+7 |     Chan<int> got = stack(make());
+  |                           ^

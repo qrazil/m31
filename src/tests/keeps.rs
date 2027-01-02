@@ -326,14 +326,8 @@ fn an_interface_value_in_a_list() {
     iface("void f(PARAM, Nums s) { s.all[0] = i; }", KEPT);
     iface("void f(PARAM, Nums s) { s.all = [i]; }", KEPT);
     iface("void f(PARAM, Nums s) { s.all = [i; 3]; }", KEPT);
-    iface(
-        "void f(PARAM, List<Array<Num>> s) { s.push([i, i]); }",
-        KEPT,
-    );
-    iface(
-        "void f(PARAM, List<Array<Num>> s) { s.push([i; 3]); }",
-        KEPT,
-    );
+    iface("void f(PARAM, List<List<Num>> s) { s.push([i, i]); }", KEPT);
+    iface("void f(PARAM, List<List<Num>> s) { s.push([i; 3]); }", KEPT);
     // Through a local list and out again.
     iface(
         "void f(PARAM, Nums s) { List<Num> l = [i]; s.all.push(l[0]); }",
@@ -361,7 +355,7 @@ fn an_interface_value_in_a_list() {
         local,
     );
     iface(
-        "int f(PARAM) { Array<Num> l = [i; 3]; return l[0].get(); }",
+        "int f(PARAM) { List<Num> l = [i; 3]; return l[0].get(); }",
         local,
     );
     is(

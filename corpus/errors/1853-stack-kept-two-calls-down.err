@@ -1,0 +1,4 @@
+corpus/errors/1853-stack-kept-two-calls-down.m31:22:5: `second` may keep the `Point` built on the stack at line 21, which ends with its block; give it `clone(..)` of the object, or build it without `stack`
+   |
+22 |     second(board, point);
+   |     ^

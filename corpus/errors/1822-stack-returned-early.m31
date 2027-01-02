@@ -1,0 +1,15 @@
+// Nor on only one of its ways out.
+type Point {
+    int x;
+    int y;
+}
+
+Point work(int count) {
+    Point point = stack(Point(1, 1));
+    if (count > 2) {
+        return point;
+    }
+    return Point(2, 2);
+}
+
+print(work(3).x);

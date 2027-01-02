@@ -285,7 +285,7 @@ fn an_element_store_of_a_reference_tells_heap_watch_first() {
         "the str element store only:\n{c}"
     );
     let hook = c.find("rt_hw_store_elem(").unwrap();
-    let set = c.find("rt_lst_set(").unwrap();
+    let set = c.find("rt_lst_set").unwrap();
     assert!(hook < set, "{c}");
 }
 

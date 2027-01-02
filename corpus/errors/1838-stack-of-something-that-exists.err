@@ -1,0 +1,4 @@
+corpus/errors/1838-stack-of-something-that-exists.m31:8:21: `stack` builds what is written in its brackets, and this exists already; `stack(clone(x))` builds a copy of `x` on the stack
+  |
+8 | Point other = stack(point);
+  |                     ^

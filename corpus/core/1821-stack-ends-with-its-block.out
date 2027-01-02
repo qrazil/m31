@@ -1,0 +1,33 @@
+body
+drop z
+pair inner
+drop c
+drop d
+pair outer
+drop a
+drop heap
+pair early
+drop e1
+drop e2
+7
+pair early
+drop e1
+drop e2
+-1
+48
+16
+9
+3
+string
+tree
+string
+qr
+2
+4
+1
+1
+drop last
+pair tree
+drop t1
+drop t2
+end

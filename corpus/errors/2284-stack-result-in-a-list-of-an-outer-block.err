@@ -1,0 +1,4 @@
+corpus/errors/2284-stack-result-in-a-list-of-an-outer-block.m31:15:15: this is stored in an object that lives longer than the `Point` built on the stack at line 14; store `clone(..)` of it, or build it without `stack`
+   |
+15 |         points.push(got);
+   |               ^

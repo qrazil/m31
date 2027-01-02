@@ -1,0 +1,4 @@
+corpus/errors/1825-stack-array-element-returned.m31:9:5: `points[..]` is an item inside an Array and is returned here; it ends with the array, so keep a copy: `clone(..)`
+  |
+9 |     return points[1];
+  |     ^

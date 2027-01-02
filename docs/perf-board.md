@@ -81,9 +81,10 @@ required-`const` gate is still not built. Three passes beside it came from
 the compiler audit (compiler_opt_audit.md items B and G):
 src/middle/promote.rs keeps a loop-carried scalar field in a register,
 src/middle/unswitch.rs runs a copy of a loop without its frozen checks when
-every checked object is mutable, and src/middle/prove.rs removes a `str`
-byte read's bounds check that the program's own comparisons prove (the
-overflow half was built, measured and dropped; see below).
+every checked object is mutable, and src/middle/prove.rs removes the bounds
+and overflow checks that the program itself rules out (the first overflow
+half, with a wrapping add, was measured and dropped; see below. The one
+there is now emits the signed C operator).
 src/middle/invert.rs runs first: it guards each loop with a copy of its
 test, so what the others put ahead of a loop runs only when the loop
 does. A function that only computes
