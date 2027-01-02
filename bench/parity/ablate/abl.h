@@ -19,30 +19,26 @@
 #ifndef ABL_H
 #define ABL_H
 
-/* nostackcheck: no stack probe at all. Upper bound for F3 (leaf probe
- * elision), which can only remove the probe from some functions. */
+/* nostackcheck: no stack check at all (src/middle/probe.rs says which
+ * functions have one). */
 #ifdef ABL_NOSTACKCHECK
 #define rt_stack_check() ((void)0)
+#define rt_stack_check_frame(size) ((void)0)
 #endif
 
-/* slowcall: one extra call per emitted function, next to the probe, to a
- * function gcc may neither inline nor analyse. A known slowdown, used to
- * check that the regression guard (scripts/parity-check.sh) notices one.
- * The macro is self-referential, so the inner rt_stack_check is the real
- * call and is not expanded again. */
+/* slowcall: one extra call per emitted function, as its first statement, to a
+ * function gcc may neither inline nor analyse (`abl_enter` in _lib.sh writes
+ * ABL_ENTER() there). A known slowdown, used to check that the regression
+ * guard (scripts/parity-check.sh) notices one. slowcall2: the same with two
+ * calls, the slowdown of the guard's self-test (parity-check.sh --selftest). */
+#if defined(ABL_SLOWCALL) || defined(ABL_SLOWCALL2)
+__attribute__((noipa)) static void abl_slowcall(void) { __asm__ volatile(""); }
+#endif
 #ifdef ABL_SLOWCALL
-__attribute__((noipa)) static void abl_slowcall(void) { __asm__ volatile(""); }
-#define rt_stack_check() (rt_stack_check(), abl_slowcall())
+#define ABL_ENTER() abl_slowcall()
 #endif
-
-/* slowcall2: the same with two extra calls per emitted function, the known
- * slowdown of the guard's self-test (parity-check.sh --selftest). With one
- * call, stdlib_math lands only 2% over its median x 1.10 threshold; with
- * two it lands 32% over, and fib 92% (M8T, f09ce13, measured against the
- * earlier three-run lines of ce59c6e). */
 #ifdef ABL_SLOWCALL2
-__attribute__((noipa)) static void abl_slowcall(void) { __asm__ volatile(""); }
-#define rt_stack_check() (rt_stack_check(), abl_slowcall(), abl_slowcall())
+#define ABL_ENTER() (abl_slowcall(), abl_slowcall())
 #endif
 
 /* inline-rc: nothing. F2 (bb54db1) made runtime/rt.h's own rc_inc and rc_dec

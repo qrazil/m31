@@ -821,6 +821,8 @@ pub fn lower_program(
     // fire, once every access has its final shape.
     crate::middle::ordered::mark(&mut m);
     crate::middle::prove::prove(&mut m, places.as_ref());
+    // Last: it copies functions in the shape they have now.
+    crate::middle::bounded::split(&mut m);
     m.verify();
     Ok(m)
 }

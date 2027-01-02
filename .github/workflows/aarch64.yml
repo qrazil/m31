@@ -91,5 +91,9 @@ jobs:
         timeout-minutes: 5
         run: bash tests/fs/test_realpath.sh
 
+      - name: Stack frames against the compiler's bounds (src/middle/probe.rs)
+        timeout-minutes: 60
+        run: bash scripts/stack-usage.sh
+
       - name: Full gates.sh (compiler build/test/lint, runtime suites above again as part of the gate, formatter, corpus, ASan/UBSan)
         run: bash gates.sh

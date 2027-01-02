@@ -3125,8 +3125,16 @@ Also refused:
   - in a program with arenas, a copy of an object whose type can lead back to
     itself: `clone` copies more than the object then.
 
-A thread has 1 MiB of stack unless `LANG_STACK_SIZE` says otherwise, and an object that does not fit stops the
-program with "stack overflow" like a recursion that is too deep.
+Every thread, the main one included, has a stack of 64 MiB. That is address
+space: a page of it takes memory when it is first used, and gives it back
+after the thread has ended. A recursion that is too deep, or an object that
+does not fit, stops the program with "stack overflow". The environment
+variable `LANG_STACK_SIZE` gives every stack of the program another size, in
+bytes. The last 32 KiB of a stack are never the program's, and a function that
+calls into the system or a C library needs 64 KiB more to be free, so less
+than 128 KiB is of little use. Where the system does not let a program reserve
+that much address space (`ulimit -v`, `vm.overcommit_memory=2`), a stack has
+1 MiB.
 
 ### 7.8 Unused memory goes back to the system
 

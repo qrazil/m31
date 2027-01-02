@@ -69,6 +69,7 @@ Run the gates as `GATE_LOAD_BASE=origin/master ./dev gates-quick` (or
 | `gates.sh [--quick]` | every gate; `GATE_LOAD=auto\|1\|0` controls the load-suite gate; `xfail` lines print XFAIL/XPASS and are not counted |
 | `scripts/run.sh` | the differential corpus |
 | `scripts/one.sh [--sanitize] <case>... \| @FILE` | the named corpus cases (or those FILE lists) with run.sh semantics; `--sanitize` runs scripts/sanitize.sh over the same set (`TMPDIR=$PWD/tmp/<label>`) |
+| `scripts/stack-usage.sh [-v] [<case>...]` | the compiler's bound of every stack frame (src/middle/probe.rs, the comment in front of each function in the emitted C) against `-fstack-usage` of gcc and clang at -O0 and -O2; the whole corpus without arguments, which is a CI job (`stack-usage`); `-v` lists frames above 80 % of their bound; exit 1 when one is above it |
 | `M31C_KEEP_CHECKS=assert` before any of these | `m31c` keeps the checks it proved unnecessary, each as an assertion about the compiler: `internal error: a removed check was needed` is a bug in src/middle/facts.rs |
 | `scripts/sanitize.sh` | every corpus program under ASan+UBSan |
 | `scripts/bench.sh` | bench/* vs C/Go/Python, best wall clock |

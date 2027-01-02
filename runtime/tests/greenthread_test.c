@@ -410,6 +410,12 @@ static void test_multi_slab_stress(void) {
         rt_stack_free(&stacks[i]);
     }
 
+    /* The memory of an ended thread's stack goes back to the system, which
+     * shows as zeros where the pattern was. The second call finds the shared
+     * ones unused since the first. */
+    rt_stacks_let_go();
+    rt_stacks_let_go();
+
     /* Re-allocating the same count again must reuse the freed stacks rather
      * than minting new slabs every time -- checked indirectly: if free()
      * did not work, this second pass would need three MORE slabs, which
@@ -424,6 +430,14 @@ static void test_multi_slab_stress(void) {
               "re-allocating the same count after freeing must reuse slabs, "
               "not map new ones");
     }
+#ifdef __linux__
+    bool zeros = true;
+    for (int i = 0; i < STRESS_COUNT; i++) {
+        zeros = zeros && *(unsigned char *)stacks[i].base == 0 &&
+                ((unsigned char *)stacks[i].top)[-1] == 0;
+    }
+    CHECK(zeros, "a freed stack's memory must have gone back to the system");
+#endif
     for (int i = 0; i < STRESS_COUNT; i++) {
         rt_stack_free(&stacks[i]);
     }
@@ -577,7 +591,7 @@ static int run_overflow_submode(void) {
 }
 
 /* `./greenthread_test stacksize`: prints rt_stack_size()'s resolved value
- * and exits -- nothing about the allocator or a fiber is exercised here.
+ * once there is a stack, and exits.
  * Proof that `LANG_STACK_SIZE` actually changes the number a process
  * resolves to, not just that getenv/strtoull parse it, lives in
  * greenthread_test.sh's own shell-level check: it runs this submode once
@@ -586,6 +600,9 @@ static int run_overflow_submode(void) {
  * processes -- rt_stack_size()'s pthread_once caching means one process can
  * only ever report the answer it resolved on its first call. */
 static int run_stacksize_submode(void) {
+    /* The first slab decides, when the system refuses the usual size. */
+    rt_stack_t stack = rt_stack_alloc();
+    rt_stack_free(&stack);
     printf("%zu\n", rt_stack_size());
     return 0;
 }

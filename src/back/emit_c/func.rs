@@ -3,7 +3,7 @@
 use super::inst::{emit_inst, emit_jump};
 use super::types::{object, release};
 use super::*;
-use crate::middle::probe::frame_objects;
+use crate::middle::probe::{frame_objects, stacks, Stack};
 
 pub(super) fn check_unique_c_names(m: &Module) {
     // Escaping `$` could collide two distinct IR names, and a collision here
@@ -110,8 +110,7 @@ pub(super) fn emit_spawn_trampolines(o: &mut String, m: &Module) {
 }
 
 pub(super) fn emit_functions(o: &mut String, m: &Module, sites: &heapwatch::Sites) {
-    let leaves = crate::middle::probe::probe_leaves(m);
-    for f in &m.funcs {
+    for (f, stack) in m.funcs.iter().zip(stacks(m)) {
         emit_func(
             o,
             f,
@@ -121,7 +120,7 @@ pub(super) fn emit_functions(o: &mut String, m: &Module, sites: &heapwatch::Site
                 natives: &m.natives,
             },
             sites,
-            !leaves.contains(&f.name),
+            stack,
         );
         o.push('\n');
     }
@@ -132,10 +131,10 @@ pub(super) fn emit_functions(o: &mut String, m: &Module, sites: &heapwatch::Site
 /// probe has asked for.
 const FRAME_STAYS: u64 = 512;
 
-/// With more than this, the room is asked for before the function is called.
-/// Its own probe runs when the frame is there, and a frame larger than the
-/// guard zone (runtime/greenthread.h, RT_STACK_GUARD, 32 KiB) would by then
-/// have let that call write below the stack.
+/// With a larger frame than this, the room is asked for before the function
+/// is called. Its own check runs when the frame is there, and below a frame
+/// larger than the guard zone (runtime/greenthread.h, RT_STACK_GUARD, 32 KiB)
+/// the call that reports it would write into the next stack.
 const FRAME_ASKS: u64 = 8 * 1024;
 
 pub(super) fn emit_func(
@@ -144,7 +143,7 @@ pub(super) fn emit_func(
     types: &[TypeDef],
     ffi: &Ffi,
     sites: &heapwatch::Sites,
-    probe: bool,
+    stack: Stack,
 ) {
     // Blocks are emitted in order and control falls into the first one, so
     // the entry block must be first or the function starts in the wrong place.
@@ -155,7 +154,22 @@ pub(super) fn emit_func(
     );
     let frame = frame_objects(f, types);
     let size = frame.values().fold(0u64, |n, o| n.saturating_add(o.size));
-    if size > FRAME_ASKS {
+    // What scripts/stack-usage.sh compares with the C compiler's numbers.
+    let tree = stack.tree.map_or("-".to_string(), |t| t.to_string());
+    let asks = stack.check.map_or("-".to_string(), |c| c.to_string());
+    writeln!(
+        o,
+        "/* stack: own {}, tree {tree}, asks {asks} */",
+        stack.own
+    )
+    .unwrap();
+    // Which functions check, and for how much: src/middle/probe.rs.
+    let check = match stack.check {
+        None => String::new(),
+        Some(0) => "    rt_stack_check();\n".to_string(),
+        Some(room) => format!("    rt_stack_check_frame({room});\n"),
+    };
+    if stack.own > FRAME_ASKS && !check.is_empty() {
         // Under a name of its own, behind a function that asks for the room.
         let name = c_name(&f.name);
         let inner = format!("frame_{name}");
@@ -165,7 +179,7 @@ pub(super) fn emit_func(
         let body = head.replacen(&name, &inner, 1);
         writeln!(o, "{body} __attribute__((noinline));").unwrap();
         writeln!(o, "{head} {{").unwrap();
-        writeln!(o, "    rt_stack_check_frame({size});").unwrap();
+        o.push_str(&check);
         let give = if f.ret.is_some() { "return " } else { "" };
         writeln!(o, "    {give}{call}\n}}\n").unwrap();
         writeln!(o, "{body} {{").unwrap();
@@ -174,27 +188,7 @@ pub(super) fn emit_func(
             writeln!(o, "{} __attribute__((noinline));", signature(f)).unwrap();
         }
         writeln!(o, "{} {{", signature(f)).unwrap();
-    }
-
-    // The compiler-emitted stack probe (docs/concurrency-decision.md,
-    // "Stacks: fixed, but not limited"; runtime/rt.h for the full contract,
-    // including a real, reproduced bug: this MUST be a real out-of-line
-    // call, never the probe's own comparison text inlined directly here.
-    // Inlining it lets a cross-carrier park/resume inside THIS function
-    // leave a later, separately-inlined copy (e.g. from a small callee like
-    // `Conn.close` that `-O2` inlines back in) reading a stale, wrong-
-    // carrier's cached TLS address -- see rt_stack_limit's own comment in
-    // rt.h for the full account. `rt_stack_check` (runtime/rt.h/.c) is
-    // `noinline` specifically so every call site gets its own fresh read.
-    //
-    // Emitted in every function except a probe leaf (src/middle/probe.rs):
-    // one that calls no function of the program, cannot park, and has a
-    // frame small enough to fit in the guard zone that a passing probe in
-    // its caller already promised (RT_STACK_GUARD, runtime/greenthread.h;
-    // the invariant is stated beside rt_stack_check in rt.h). The probe is
-    // never inlined, leaf or not.
-    if probe {
-        writeln!(o, "    rt_stack_check();").unwrap();
+        o.push_str(&check);
     }
 
     // A block parameter is allowed to be dead: a merge point carries every

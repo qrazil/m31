@@ -1,0 +1,27 @@
+// The same answer on a spawned thread as on the main one, from functions
+// that call each other, with an object in the frame of one (reference 7.7),
+// while other threads run on the stacks beside it.
+int even(int n) {
+    Array<int> wide = stack([n; 300]);
+    return odd(n + 1) + wide[n % 300];
+}
+
+int odd(int n) {
+    return even(n + 1) + 1;
+}
+
+void work(Chan<int> out) {
+    send(out, even(0));
+}
+
+void waits(Chan<int> release, Chan<int> out) {
+    send(out, recv(release));
+}
+
+Chan<int> out = Chan<int>(1);
+Chan<int> release = Chan<int>(1);
+for (int k in 0 .. 20) {
+    spawn waits(release, out);
+}
+spawn work(out);
+print(recv(out));

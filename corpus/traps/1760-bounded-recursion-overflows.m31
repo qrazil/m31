@@ -1,0 +1,11 @@
+// twice(62) is the last that fits, and the version without checks is only for
+// what is known to fit (src/middle/bounded.rs): this traps like any overflow.
+int twice(int n) {
+    if (n < 1) {
+        return 1;
+    }
+    return twice(n - 1) * 2;
+}
+
+print(twice(62));
+print(twice(63));

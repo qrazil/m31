@@ -219,7 +219,7 @@ As built:
   cannot -- checks, conversions and system calls among them): on x86-64
   Linux one store to a thread-local through `%fs`, written as an `asm` so
   the compiler cannot cache the variable's address across a green thread's
-  move to another carrier (the bug described at `rt_stack_check`); elsewhere
+  move to another carrier (the bug described at "the stack check" in runtime/rt.h); elsewhere
   a call. When such an object is SAMPLED, its slot is the line's own for its
   kind (`str`, `List`, ...), made the first time that line samples one. When
   it is not, epoch close and trace know it by its kind alone: one slot per

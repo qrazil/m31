@@ -42,8 +42,36 @@ jobs:
         # machines, where a full gates.sh run takes 80-90 minutes
         # end to end (dominated by the corpus run, twice, and ASan/UBSan).
         # 120 is a real margin above that, not another guess.
+        # The corpus on raw system calls takes 44 of them, so it has the job
+        # raw-syscalls below.
         timeout-minutes: 120
+        env:
+          GATE_RAW: elsewhere
         run: ./gates.sh
+
+  raw-syscalls:
+    name: Corpus on raw system calls
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Build the compiler
+        run: cargo build
+
+      - name: Run the corpus
+        timeout-minutes: 120
+        env:
+          RT_CFLAGS: -DRT_SYS_RAW
+        run: bash scripts/run.sh
 
   # Every program of the corpus once more, with each check the compiler
   # proved unnecessary still made, as an assertion about the compiler
@@ -73,3 +101,25 @@ jobs:
         env:
           M31C_KEEP_CHECKS: assert
         run: bash scripts/run.sh
+
+  # src/middle/probe.rs leaves the stack check out where the frames of a
+  # function and of all it calls fit in the guard zone. How large they are it
+  # estimates; this compares the estimate with what gcc and clang report, for
+  # every function of the corpus. aarch64.yml does the same there.
+  stack-usage:
+    name: Stack frames against their bounds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Build the compiler
+        run: cargo build
+
+      - name: Compare
+        timeout-minutes: 60
+        run: bash scripts/stack-usage.sh

@@ -24,8 +24,8 @@ use crate::front::diag::{Diag, Span};
 use crate::middle::ir::{self, ArithOp, Inst, IrTy, Place, Rt, StackSite, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// The longest array `stack(..)` takes, 128 MiB of numbers. A thread has 1 MiB
-/// of stack unless it is told otherwise (runtime/greenthread.h).
+/// The longest array `stack(..)` takes, 128 MiB of numbers. A thread has 64
+/// MiB of stack unless it is told otherwise (runtime/greenthread.h).
 const LONGEST: i64 = 1 << 24;
 
 /// What a default value's own brackets are, for `lazily`.

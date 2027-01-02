@@ -664,7 +664,8 @@ if [ $quick -eq 0 ]; then
     # programs, same expected output, no C library underneath print or io.
     # Checked here on x86-64 because that is what this runs on; the raw
     # backend's other architectures are covered by the sys-layer gate above.
-    if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+    # GitHub runs it on a machine of its own (ci.yml, GATE_RAW=elsewhere).
+    if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && [ "${GATE_RAW:-}" != elsewhere ]; then
         run "corpus (raw syscalls)" env RT_CFLAGS=-DRT_SYS_RAW bash scripts/run.sh
     fi
     # Every program the corpus runs, once, under AddressSanitizer and

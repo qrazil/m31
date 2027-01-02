@@ -2174,109 +2174,102 @@ __attribute__((cold)) _Noreturn void rt_trap(const char *msg);
  * aliased earlier. Immortal objects pass: nothing ever counts them. */
 void rt_check_unique(Obj *o, const TypeInfo *ty);
 
-/* ---- green threads, Phase 1: the compiler-emitted stack probe ----------
+/* ---- the stack check ----------------------------------------------------
  *
- * docs/concurrency-decision.md, "Stacks: fixed, but not limited" and
- * "Phases" (Phase 1). Fixed-size stacks with no guard page -- the compiler
- * emits a check instead, so a million green threads cost ~1000 VMAs instead
- * of ~2 million. The rest of Phase 1 (the x86-64 context switch, the slab
- * allocator, the per-thread state table) is internal plumbing with no
- * reason to appear in a header included by emitted code, so it lives in
- * runtime/greenthread.h instead; this probe is the one piece every emitted
- * function must see.
+ * docs/concurrency-decision.md, "Stacks: fixed, but not limited". A green
+ * thread's stack is a fixed piece of address space with no guard page, so a
+ * million of them cost ~1000 mappings instead of ~2 million. Emitted code
+ * checks for itself that it stays inside; src/middle/probe.rs decides which
+ * functions have to, and for how much room.
  *
- * `rt_stack_limit` holds the lowest valid address of the stack belonging to
- * whichever green thread is currently running on THIS carrier OS thread --
- * thread-local because one OS thread runs one green thread's code at a
- * time -- plus the guard zone: the scheduler sets it to the stack's base +
- * RT_STACK_GUARD (runtime/greenthread.h). src/back/emit_c/func.rs
- * (emit_func) opens every emitted function with a call to
- * `rt_stack_check()`, below, except a probe leaf (see the invariant there).
+ * `rt_stack_limit` is the lowest address that code may run down to on the
+ * green thread this OS thread is running: the base of its stack plus the
+ * guard zone (RT_STACK_GUARD, runtime/greenthread.h). A check that passes
+ * promises that much room below it, and everything that does not check runs
+ * in there: small functions of the program, and every runtime function, whose
+ * frames and those of what it calls have to fit in 16 KiB.
  *
- * THAT CALL MUST STAY A REAL, OUT-OF-LINE CALL -- not the inlined
- * `{ int local; if (&local < rt_stack_limit) ... }` text this probe used to
- * be, CHICKEN's own idiom (still cited by the design doc for the local-
- * stands-in-for-rsp trick itself). A real, reproducible bug, found and fixed
- * the hard way: a single function that is live across a park/resume cycle --
- * any `prim` call can trigger one, since the compiler has no notion that the
- * OS thread actually running this code can change mid-function -- gets
- * exactly one probe at its own entry under this scheme, but a direct,
- * unrelated SOURCE call to another small function (`Conn.close`, say) gets
- * inlined under `-O2`, carrying ITS OWN copy of the same inlined probe text
- * along with it, deeper in the caller's body. `clang -O2` (not `gcc -O2`,
- * which happens not to in this exact shape) then computes `&rt_stack_limit`
- * -- the THREAD-LOCAL ADDRESS, via the `%fs`-relative thread pointer, not
- * merely its value -- ONCE, early in the caller, and caches it in a spilled
- * register across the real, opaque calls in between (`connect`/`write`/
- * `read_until`, any of which may have parked this green thread and resumed
- * it on a DIFFERENT carrier). The second, inlined probe then reads through
- * that stale, wrong-carrier address -- a value that carrier's own,
- * completely unrelated activity may since have overwritten to anything --
- * producing a spurious "stack overflow" trap a handful of real frames into a
- * fresh green thread, reproducible well over half the time with 2+ carriers
- * doing genuine concurrent socket I/O, confirmed via a hardware watchpoint on
- * the live TLS slot showing every actual WRITE to it was correct throughout.
- * This is ordinary, valid optimisation from the compiler's point of view --
- * nothing in C's memory model says a TLS variable's resolved address can
- * change mid-function, and nothing told it this runtime violates that.
- * `rt_stack_check` being a genuine, `noinline`, separate-TU call (the
- * runtime is already its own translation unit, with `-flto` off -- see the
- * project README's "Two rules that look like details and are not") means
- * the caller never sees a TLS access to cache in the first place: every call
- * to it forces a fresh `%fs`-relative lookup inside, with nothing for the
- * optimiser to hoist across. Do not re-inline the probe text at the call
- * site; that reintroduces exactly this bug.
+ * It is set for the whole life of a compiled program, whose `main` is a green
+ * thread as well (rt_run_program). On any other thread it is 0, which no
+ * stack pointer is below.
  *
- * Every program now runs entirely on carriers (rt_run_program wraps `main`
- * itself as green thread 0, and every `spawn` is a green thread too -- see
- * the "concurrency" section above), so this is set for the whole of a
- * compiled program's life, not left at its default of 0 the way it was
- * before `spawn` was wired to the scheduler. A thread that is somehow not a
- * carrier (a hand-written C test harness that calls runtime functions
- * directly, never through rt_run_program) still sees the safe default: an
- * address is never 0, so the comparison is always false and the probe costs
- * one compare and one untaken branch per call. */
+ * THE READ MUST NOT BE C. A green thread may park in the middle of a function
+ * and wake on another OS thread. C has no notion of that: a compiler computes
+ * the address of a thread-local once in a function and keeps it, and clang
+ * did, so that a check later in the same function (one that came with an
+ * inlined callee) read the limit of the OS thread the function had left. The
+ * result was a "stack overflow" a few frames into a fresh stack, in well over
+ * half of all runs (docs/concurrency-decision.md has the account). So the
+ * limit is read by an instruction the compiler cannot see into, through the
+ * thread register, afresh every time. `volatile` keeps it from being merged
+ * with another one. Where there is no such instruction here, the check is a
+ * call into the runtime's own translation unit, which does the same. */
 extern _Thread_local uintptr_t rt_stack_limit;
 
-/* The probe itself -- src/back/emit_c/func.rs calls this at the top of every
- * emitted function except a probe leaf.
- *
- * PROBE-LEAF INVARIANT (src/middle/probe.rs):
- *     leaf frame bound + runtime helper margin < RT_STACK_GUARD
- * A probe leaf calls no m31 function, cannot park, and declares at most
- * LEAF_FRAME_MAX (512) bytes of C locals; it skips this call. It is
- * entered from a probed function, or from a runtime helper such a function
- * or leaf called, whose passing probe promised
- * RT_STACK_GUARD (32 KiB, greenthread.h) of room below it. The leaf's own
- * frame (a small multiple of 512 bytes even at -O0) and every runtime helper
- * it or any probed function calls (rt_trap, malloc, snprintf: a few KiB)
- * must fit in that room together. Raising LEAF_FRAME_MAX, or letting a leaf
- * call a helper with deep or unbounded stack use, needs this guard raised to
- * match.
- * Recursion can also run through the runtime: rt_sort_obj and the map
- * probes call TypeInfo cmp/hash/eq, rc_dec can run a destructor. So a
- * function the runtime enters through a pointer (vtable entry, lambda body,
- * destructor, cmp/hash/eq, spawn target) is a probe leaf only if it reaches
- * no runtime code at all (probe.rs, `is_pure`). Every cycle of calls then
- * holds a probed frame, and the deepest unprobed run below a passing probe
- * is leaf -> runtime helper -> callback leaf -> rt_trap.
- * `__attribute__((noinline))` is load-bearing, not defensive
- * styling: see rt_stack_limit's own comment above for exactly which bug
- * re-inlining this reintroduces. `-flto` is already off project-wide, so
- * cross-TU inlining could not happen anyway; the attribute documents the
- * requirement explicitly and survives a future build-flag change that this
- * comment might not get read before. */
-__attribute__((noinline)) void rt_stack_check(void);
+/* Called when a check fails. Traps with a clear message. */
+__attribute__((cold)) _Noreturn void rt_stack_probe_slow(void);
 
-/* The same with `size` bytes more: what a function asks that is about to
- * call one with a frame that could reach past the guard zone. The probe of
- * that one would come too late, when the call to it has already written
- * below the stack (src/back/emit_c/func.rs, FRAME_ASKS). */
-__attribute__((noinline)) void rt_stack_check_frame(size_t size);
+#if defined(__x86_64__) && defined(__linux__)
+#define RT_STACK_CHECK_INLINE 1
 
-/* Called when the probe fires: the thread ran off the end of its stack.
- * Traps with a clear message. Defined in rt.c. */
-void rt_stack_probe_slow(void);
+/* Whether the stack pointer, `size` bytes further down, is below the limit. */
+static inline __attribute__((always_inline)) bool rt_stack_below(size_t size) {
+    bool low;
+    if (__builtin_constant_p(size) && size == 0) {
+        __asm__ volatile("cmpq %%fs:rt_stack_limit@tpoff, %%rsp" : "=@ccb"(low));
+    } else {
+        uintptr_t sp;
+        __asm__ volatile("movq %%rsp, %0" : "=r"(sp));
+        sp -= size;
+        __asm__ volatile("cmpq %%fs:rt_stack_limit@tpoff, %1" : "=@ccb"(low) : "r"(sp));
+    }
+    return low;
+}
+
+#elif defined(__aarch64__) && defined(__linux__)
+#define RT_STACK_CHECK_INLINE 1
+
+static inline __attribute__((always_inline)) bool rt_stack_below(size_t size) {
+    uintptr_t limit, sp;
+    __asm__ volatile("mrs %0, tpidr_el0\n\t"
+                     "add %0, %0, #:tprel_hi12:rt_stack_limit, lsl #12\n\t"
+                     "ldr %0, [%0, #:tprel_lo12_nc:rt_stack_limit]\n\t"
+                     "mov %1, sp"
+                     : "=&r"(limit), "=r"(sp));
+    return sp - size < limit;
+}
+
+#else
+#define RT_STACK_CHECK_INLINE 0
+__attribute__((noinline)) bool rt_stack_below(size_t size);
+#endif
+
+#ifdef RT_COUNT_OPS
+void rt_count_stack_check(void);
+#else
+#define rt_count_stack_check() ((void)0)
+#endif
+
+/* What a function asks on entry that needs `size` bytes besides the guard
+ * zone: its frame when that is large, and room for a C library it calls. */
+static inline __attribute__((always_inline)) void rt_stack_check_frame(size_t size) {
+    rt_count_stack_check();
+    if (__builtin_expect(rt_stack_below(size), 0)) rt_stack_probe_slow();
+}
+
+static inline __attribute__((always_inline)) void rt_stack_check(void) {
+    rt_stack_check_frame(0);
+}
+
+/* Whether a function that is at most `n - base + 1` levels deep, for an `n`
+ * from `lo` to `most`, may run without a check on each level of `frame` bytes
+ * (src/middle/bounded.rs). */
+static inline __attribute__((always_inline)) bool rt_stack_fits(int64_t n, int64_t lo, int64_t base,
+                                                               int64_t most, int64_t frame) {
+    if (n < lo || n > most) return false;
+    int64_t levels = n > base ? n - base + 1 : 1;
+    return !rt_stack_below((size_t)(levels * frame));
+}
 
 /* ---- blocking FFI, Phase 3 (docs/concurrency-decision.md, "Blocking FFI")
  *

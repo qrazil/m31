@@ -60,6 +60,7 @@ mod prove;
 mod refcount;
 mod simd;
 mod stack;
+mod stack_checks;
 mod text;
 mod types;
 mod views;
