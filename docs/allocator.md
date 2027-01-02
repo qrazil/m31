@@ -79,8 +79,12 @@ heap has something to give back or blocks that other threads freed for it:
   the slow path, or the next free finds a page of another heap. Either one puts
   the pointer back and gives back what is due (`mem_mine`).
 - So an allocation or a free has no check for it, and a heap is still used by
-  its own thread alone. The pointer is written under the allocator's lock,
-  which a thread also takes when it ends, so none is reminded after that.
+  its own thread alone.
+- Only a carrier is reminded. It asks for it when it starts and ends it before
+  it returns (`rt_mem_remind_me`), under the allocator's lock. So the pointer,
+  a thread-local, is written from outside only while its thread runs as usual.
+  A system may free the thread-locals of a thread that ends before any
+  destructor of ours runs, as macOS does.
 
 A carrier that computes without allocating or freeing anything, or waits in a
 C call that does not park, gives nothing back until it does one of these.
@@ -108,7 +112,10 @@ arena uses `spare` for something else, and is never freed on its own.
 - The monitor and the reactor thread allocate no objects. Any thread that
   does gets a heap with its first allocation. A thread that only frees needs
   none.
-- The heap of a thread that ends goes to the next thread that needs one.
+- The heap of a thread that ends goes to the next thread that needs one. A
+  destructor of a pthread key hands it over. If other code of the ending
+  thread allocates before that, and the thread-locals are gone already, the
+  thread finds its heap by the same key.
 
 ## The switch
 

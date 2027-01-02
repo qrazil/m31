@@ -142,8 +142,34 @@ static void *reminder(void *pause) {
     return NULL;
 }
 
+#if !RT_ALLOC_GLIBC
+/* Code of a C library that runs while a thread ends, and allocates: one before
+ * the allocator's own destructor and one after it. Where thread-locals are in
+ * allocated memory, they are gone before both. */
+static pthread_key_t early, late;
+
+static void at_the_end(void *arg) {
+    (void)arg;
+    void *p = rt_buf_alloc(40);
+    CHECK(p != NULL, "out of memory");
+    rt_buf_free(p, 40);
+}
+
+static void make_keys(void) {
+    rt_mem_remind_me(false); /* uses a thread-local, so their key is the first */
+    CHECK(pthread_key_create(&early, at_the_end) == 0, "pthread_key_create");
+    pthread_once(&mem_once, mem_init);
+    CHECK(pthread_key_create(&late, at_the_end) == 0, "pthread_key_create");
+}
+#endif
+
 static void *worker(void *arg) {
     int me = (int)(intptr_t)arg;
+#if !RT_ALLOC_GLIBC
+    CHECK(pthread_setspecific(early, &early) == 0 && pthread_setspecific(late, &late) == 0, "keys");
+#endif
+    /* Like a carrier. The others are threads the scheduler does not know. */
+    if (me % 2 == 0) rt_mem_remind_me(true);
     uint64_t s = seed0 * 1000003 + (uint64_t)me * 7919 + 1;
     for (int i = 0; i < 8; i++) rnd(&s);
     Entry *t = calloc(TABLE, sizeof *t);
@@ -192,6 +218,7 @@ static void *worker(void *arg) {
         if (t[i].p != NULL) entry_free(&t[i]);
     }
     free(t);
+    if (me % 2 == 0) rt_mem_remind_me(false);
     __atomic_fetch_add(&total_ops, ops, __ATOMIC_RELAXED);
     return NULL;
 }
@@ -303,6 +330,7 @@ static int busy_main(size_t size) {
     Entry *t = calloc(SPIKE_BLOCKS, sizeof *t);
     CHECK(t != NULL, "out of memory");
     memset(t, 1, SPIKE_BLOCKS * sizeof *t);
+    rt_mem_remind_me(true);
     pthread_t rem;
     CHECK(pthread_create(&rem, NULL, reminder, (void *)(intptr_t)5000) == 0, "pthread_create");
     int many = size <= 256 ? (int)(4032 / size) : (int)(65472 / size);
@@ -393,6 +421,9 @@ int main(int argc, char **argv) {
     CHECK(n_threads >= 1 && n_threads <= THREADS_MAX, "threads");
     steps_each = steps / n_threads / ROUNDS;
     for (int i = 0; i < n_threads; i++) pthread_mutex_init(&boxes[i].lock, NULL);
+#if !RT_ALLOC_GLIBC
+    make_keys();
+#endif
     pthread_t rem;
     CHECK(pthread_create(&rem, NULL, reminder, (void *)(intptr_t)20) == 0, "pthread_create");
     for (int round = 0; round < ROUNDS; round++) {

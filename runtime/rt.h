@@ -101,6 +101,9 @@
 void rt_mem_idle(void);
 /* The monitor calls this every 5 ms, for the carriers that are busy. */
 void rt_mem_remind(void);
+/* A carrier asks for that when it starts, and has to end it before it returns:
+ * its thread-locals may be gone before any code that runs later. */
+void rt_mem_remind_me(bool on);
 /* M31_MEMORY_RETURN_MS of the build, before rt_run_program. */
 void rt_memory_return_default(uint32_t ms);
 
