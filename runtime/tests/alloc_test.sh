@@ -7,7 +7,9 @@
 #   - own allocator, with its counts checked at the end: each compiler at -O2,
 #     and clang with UBSan;
 #     These builds also check that a spike of memory goes back to the system,
-#     and that a large block grows without a copy (Linux);
+#     also while the thread stays busy in one page, and that a large block
+#     grows without a copy (Linux); so does a compiled program, where the
+#     scheduler's monitor does the reminding;
 #   - M31_MEMORY_RETURN_MS: the build's value, the environment's over it, 0,
 #     and what is refused, by the runtime and by m31c;
 #   - own allocator under ASan: what it may not do to memory it does not own;
@@ -58,7 +60,7 @@ for cc in gcc clang; do
         want "$v" "M31_MEMORY_RETURN_MS is \"$v\": it takes a number of milliseconds, 0 to 4294967295"
     done
     if [ "$(uname -s)" = Linux ]; then
-        for t in "1000 spike 1" "1000 spike 8" "0 spike 8" "1000 grow"; do
+        for t in "1000 spike 1" "1000 spike 8" "0 spike 8" "1000 busy 32" "1000 busy 1000" "1000 busy 32768" "0 busy 32" "1000 grow"; do
             # shellcheck disable=SC2086
             out=$(M31_MEMORY_RETURN_MS=${t%% *} "$WORK/t" ${t#* } 2>&1) || bad "$cc" "$t: $out"
             echo "$out" | tail -1 | sed "s/^/$cc: /"
@@ -104,6 +106,34 @@ if out=$(M31_MEMORY_RETURN_MS=-1 "$LANGC" -emit-c "$WORK/p.$LANG_EXT" --out "$WO
     bad "build" "-1 is not refused"
 fi
 grep -q 'M31_MEMORY_RETURN_MS is "-1"' <<<"$out" || bad "build" "-1: $out"
+
+if [ "$(uname -s)" = Linux ]; then
+    . ./runtime/arch.sh
+    cat >"$WORK/busy.$LANG_EXT" <<'M31'
+import io;
+import timer;
+type Record { int id; int amount; }
+int build(int many) {
+    List<Record> records = [];
+    for (int i in 0 .. many) { records.push(Record(i, i)); }
+    return records.size();
+}
+int sum = build(2000000);
+int start = timer.monotonic_ns();
+while (timer.monotonic_ns() - start < 2_000_000_000) { sum = sum + build(100); }
+match (io.read("/proc/self/statm")) {
+    case Ok(str text): { print(text); }
+    case Err(io.Error e): { print(e.to_str()); }
+}
+M31
+    "$LANGC" -emit-c "$WORK/busy.$LANG_EXT" --out "$WORK/busy.c" &&
+        gcc -O2 -w -pthread -I runtime -o "$WORK/busy" "$WORK/busy.c" runtime/rt.c runtime/scheduler.c \
+            "$RT_REACTOR_C" "$RT_CTX_ASM" -lm
+    pages=$("$WORK/busy" | awk '{ print $2; exit }')
+    mb=$((${pages:-999999} * $(getconf PAGESIZE) / 1048576))
+    echo "a busy program: $mb MB two seconds after 80"
+    [ "$mb" -le 16 ] || bad "busy program" "$mb MB stayed"
+fi
 
 [ $fail -eq 0 ] && echo "allocator: all checks passed"
 exit $fail

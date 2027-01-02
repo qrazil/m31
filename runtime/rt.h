@@ -99,6 +99,8 @@
 
 /* A carrier calls this each time it finds nothing to run (runtime/alloc.c). */
 void rt_mem_idle(void);
+/* The monitor calls this every 5 ms, for the carriers that are busy. */
+void rt_mem_remind(void);
 /* M31_MEMORY_RETURN_MS of the build, before rt_run_program. */
 void rt_memory_return_default(uint32_t ms);
 

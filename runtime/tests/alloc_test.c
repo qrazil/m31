@@ -6,6 +6,7 @@
  *
  *     alloc_test THREADS STEPS [SEED]
  *     alloc_test spike THREADS     memory after a spike (Linux)
+ *     alloc_test busy SIZE         memory of a thread that stays in one page (Linux)
  *     alloc_test grow              a growing large block (Linux)
  *     alloc_test setting MS        M31_MEMORY_RETURN_MS over a build with MS
  *
@@ -14,7 +15,8 @@
  * page from every side. The threads run in rounds and end after each: the
  * next round's threads take over the heaps the last one left. Most sizes are
  * small, some are of every middle class and a few are large, and resizes
- * cross from any to any. In a heap
+ * cross from any to any. Another thread reminds them all the time, as the
+ * scheduler's monitor does every 5 ms. In a heap
  * watch build the allocator's own counts must be zero at the end.
  *
  * alloc.c is included rather than linked: it needs nothing of the runtime. */
@@ -128,6 +130,16 @@ static void entry_resize(Entry *e, uint64_t r) {
     check(e, old < n ? old : n);
     e->n = n;
     fill(e);
+}
+
+static int reminding = 1; /* atomic */
+
+static void *reminder(void *pause) {
+    while (__atomic_load_n(&reminding, __ATOMIC_RELAXED)) {
+        rt_mem_remind();
+        usleep((useconds_t)(intptr_t)pause);
+    }
+    return NULL;
 }
 
 static void *worker(void *arg) {
@@ -278,6 +290,63 @@ static int spike_main(int threads) {
     return 0;
 }
 
+static void *free_spikes(void *t) {
+    for (int i = 0; i < SPIKE_BLOCKS; i++) entry_free((Entry *)t + i);
+    return NULL;
+}
+
+/* After a spike, lists of 100 blocks of `size` bytes, or as many as fit in the
+ * page the class keeps, are made and freed without a pause. No page becomes
+ * spare and none is used up, so only the reminders can make the heap tidy.
+ * Another thread frees the second spike. */
+static int busy_main(size_t size) {
+    Entry *t = calloc(SPIKE_BLOCKS, sizeof *t);
+    CHECK(t != NULL, "out of memory");
+    memset(t, 1, SPIKE_BLOCKS * sizeof *t);
+    pthread_t rem;
+    CHECK(pthread_create(&rem, NULL, reminder, (void *)(intptr_t)5000) == 0, "pthread_create");
+    int many = size <= 256 ? (int)(4032 / size) : (int)(65472 / size);
+    if (many > 100) many = 100;
+    void *few[100];
+    for (int i = 0; i < many; i++) few[i] = rt_buf_alloc(size);
+    for (int i = 0; i < many; i++) rt_buf_free(few[i], size);
+    long before = resident();
+    for (int round = 0; round < 2; round++) {
+        uint64_t s = 7919;
+        for (int i = 0; i < SPIKE_BLOCKS; i++) {
+            t[i].n = (i & 63) != 0 ? 1 + (uint32_t)(rnd(&s) >> 8) % 256 : 1 + (uint32_t)(rnd(&s) >> 8) % 32768;
+            t[i].p = rt_buf_alloc(t[i].n);
+            CHECK(t[i].p != NULL, "out of memory");
+            fill(&t[i]);
+        }
+        long top = resident() - before;
+        if (round == 0) {
+            free_spikes(t);
+        } else {
+            pthread_t other;
+            CHECK(pthread_create(&other, NULL, free_spikes, t) == 0, "pthread_create");
+            pthread_join(other, NULL);
+        }
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        int64_t from = ts.tv_sec * INT64_C(1000000000) + ts.tv_nsec, now = from;
+        while (now - from < 2 * mem_tick_ns + INT64_C(1000000000)) {
+            for (int k = 0; k < 1000; k++) {
+                for (int i = 0; i < many; i++) few[i] = rt_buf_alloc(size);
+                for (int i = 0; i < many; i++) rt_buf_free(few[i], size);
+            }
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            now = ts.tv_sec * INT64_C(1000000000) + ts.tv_nsec;
+        }
+        long after = resident() - before;
+        printf("busy, %zu bytes: %ld KB, %ld KB after\n", size, top / 1024, after / 1024);
+        CHECK(after <= (2L << 20) + (256L << 10), "%ld bytes stayed", after);
+    }
+    __atomic_store_n(&reminding, 0, __ATOMIC_RELAXED);
+    pthread_join(rem, NULL);
+    return 0;
+}
+
 static long faults(void) {
     struct rusage u;
     getrusage(RUSAGE_SELF, &u);
@@ -314,6 +383,7 @@ int main(int argc, char **argv) {
     }
 #if defined(__linux__) && !RT_ALLOC_GLIBC
     if (argc == 3 && strcmp(argv[1], "spike") == 0) return spike_main(atoi(argv[2]));
+    if (argc == 3 && strcmp(argv[1], "busy") == 0) return busy_main((size_t)atoi(argv[2]));
     if (argc == 2 && strcmp(argv[1], "grow") == 0) return grow_main();
 #endif
     CHECK(argc >= 3, "usage: alloc_test THREADS STEPS [SEED]");
@@ -323,6 +393,8 @@ int main(int argc, char **argv) {
     CHECK(n_threads >= 1 && n_threads <= THREADS_MAX, "threads");
     steps_each = steps / n_threads / ROUNDS;
     for (int i = 0; i < n_threads; i++) pthread_mutex_init(&boxes[i].lock, NULL);
+    pthread_t rem;
+    CHECK(pthread_create(&rem, NULL, reminder, (void *)(intptr_t)20) == 0, "pthread_create");
     for (int round = 0; round < ROUNDS; round++) {
         pthread_t id[THREADS_MAX];
         seed0++;
@@ -331,6 +403,8 @@ int main(int argc, char **argv) {
         }
         for (int i = 0; i < n_threads; i++) pthread_join(id[i], NULL);
     }
+    __atomic_store_n(&reminding, 0, __ATOMIC_RELAXED);
+    pthread_join(rem, NULL);
     /* What nobody collected: this thread has no heap, and only frees. */
     for (int i = 0; i < n_threads; i++) {
         while (boxes[i].len > 0) entry_free(&boxes[i].e[--boxes[i].len]);
