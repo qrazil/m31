@@ -14,8 +14,8 @@ which keeps the evidence and the rejected alternatives.
 | **Sharing** | **Moved, never shared.** A value crossing between threads is given up by the sender. |
 | **Refcounts** | **Plain, non-atomic.** Guaranteed sound by the move rule, not by hope. |
 | **Communication** | Channels, buffered and unbuffered |
-| **Stacks** | Fixed size, **no guard pages** — compiler-emitted stack probes instead |
-| **Preemption** | Cooperative, via the same probe |
+| **Stacks** | Fixed size, **no guard pages** — the program checks its stack itself |
+| **Preemption** | None: a green thread switches when it waits |
 | **Target scale** | Millions of green threads, not tens of thousands |
 
 The reference points are **Go and Java's Project Loom**, not Node. Loom and Go
@@ -184,28 +184,69 @@ defaults to 65530. That caps you at **~32,000 threads**, which is
 unacceptable.
 
 **So we do not use guard pages.** The guard page exists only to *detect*
-overflow, and we can detect it better: the compiler emits a stack check at
-function entry. Stacks then pack densely into slabs:
+overflow, and we can detect it better: the program checks its stack itself,
+and the compiler knows where that is needed. Stacks then pack densely into
+slabs:
 
 ```
-64 MB slab = 1024 × 64 KB stacks = 1 VMA      (not 2048)
+64 GiB slab = 1024 stacks of 64 MiB = 1 VMA      (not 2048)
 ```
 
 A million green threads is then ~1000 VMAs. The ceiling disappears.
+CHICKEN has shipped the idea for twenty-five years (`if(!C_stack_probe(&a))`
+at every function entry), and Go's `stackguard0` is the same compare.
+**No library runtime can do this; it requires owning codegen.**
 
-CHICKEN has shipped exactly this for twenty-five years — its generated C
-carries `if(!C_stack_probe(&a))` at every function entry, using a local's
-address as a stack-pointer proxy. Gambit's version does better still: **one
-compare-and-branch serves as both the overflow check and the preemption
-point**, by poisoning the limit when a thread should yield.
+**64 MiB is address space, not memory** (since milestone C5 of phase 2; it
+was 1 MiB). A page takes memory when it is touched. The slab is mapped with
+`MAP_NORESERVE`, kept out of transparent huge pages, which would make the
+first byte of a stack cost 2 MiB, and out of core dumps, where untouched
+address space is written out as zeros: a program that traps puts the last
+MiB of the stack it trapped on back in. Where the system refuses 64 GiB in one
+piece (`vm.overcommit_memory=2`, `ulimit -v`), stacks have 1 MiB as before.
 
-So the probe buys two things for roughly three instructions per call:
-unbounded thread counts, and preemption we would otherwise need a separate
-mechanism for. **No library runtime can do this; it requires owning codegen.**
+**The memory goes back when a thread ends** (`madvise`). Each carrier keeps
+up to 32 stacks with their memory for the next threads, and all of them
+together 1024 more, because giving one back and touching it again costs about
+8 us. A carrier lets go of them when it has had nothing to do for 5 ms.
 
-That is also why signal-based preemption is rejected: every precondition Go
-checks for it is per-PC compiler metadata we cannot emit from C. Cooperative
-preemption at the probe is both cheaper and available.
+100,000 waiting threads take 4.3 KB of memory each, as with 1 MiB stacks, and
+4.2 KB instead of 2.0 KB of page tables, since no two stacks share a page of
+those any more. After they have ended the process keeps 56 MB of 855, and kept
+all 630 before.
+
+### Who checks, and how
+
+Until 0.16.0 nearly every function called `rt_stack_check` on entry. That made
+`fib` 3.5 times slower than C. Since C5 there are four cases
+(`src/middle/probe.rs` has the rules and the numbers):
+
+1. **No check** when everything a function can call is known and fits in the
+   guard zone, the 32 KiB below the limit that every check promises. A call
+   through an interface, a `prim`, recursion and waiting are "not known".
+2. **One check for a whole recursion** when a parameter bounds its depth, as in
+   `fib(n)`. The function gets a second version without stack checks, and
+   without the overflow checks that cannot fire up to a certain `n`
+   (`src/middle/bounded.rs`).
+3. **A check on entry** for the rest. On x86-64 and aarch64 Linux it is a
+   compare in the function itself and no call; elsewhere a call.
+4. **A check for more room** for a function with a large frame (`stack(..)`),
+   and for one that calls a C library, whose appetite nobody has measured: it
+   asks for 64 KiB besides the guard zone.
+
+How large a frame is, the C compiler decides. The compiler's bound for it is
+compared with what gcc and clang report for every function of the corpus by
+`scripts/stack-usage.sh`, in CI.
+
+Not taken: guard pages (see above), stacks that grow by copying or in
+segments, a check on every Nth call only, and a counter of the depth beside
+the stack.
+
+The check is for the stack alone. Using it to switch threads as well, by
+"poisoning" the limit, was the plan once and is not: a green thread switches
+only when it waits. Signal-based preemption is rejected too: every
+precondition Go checks for it is per-PC compiler metadata we cannot emit from
+C.
 
 ---
 
@@ -1012,6 +1053,12 @@ green thread 0 (`rt_run_program`), not on the raw OS thread, so a
   "Two rules that look like details and are not"), so this cannot be
   silently undone by cross-TU inlining later; the `noinline` attribute
   documents the requirement explicitly regardless.
+
+  *(Since milestone C5 of phase 2 the check is in the function again, but not
+  as C: an `asm` statement reads the limit through the thread register at
+  that very place, so there is still no address the compiler could keep.
+  Targets without one of these statements keep the call. See "the stack
+  check" in `runtime/rt.h`.)*
 
   **Verified**: 100+ consecutive stock runs (`clang -O2`, 2 and 4 carriers)
   of the exact `net_concurrency_demo` reproducer, zero crashes (previously

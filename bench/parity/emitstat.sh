@@ -113,7 +113,7 @@ cur == "" && /^[A-Za-z_][^;=]*\(.*\) *\{$/ && $0 !~ /^(typedef|struct|union|enum
 cur != "" && /^}/ { cur = ""; next }
 cur != "" {
     l = $0; sub(/\/\*.*\*\//, "", l)
-    c["rt_stack_check", cur] += count(l, "(^|[^A-Za-z0-9_])rt_stack_check\\(")
+    c["rt_stack_check", cur] += count(l, "(^|[^A-Za-z0-9_])rt_stack_check(_frame)?\\(")
     c["rc_inc", cur]         += count(l, "(^|[^A-Za-z0-9_])rc_inc\\(")
     c["rc_dec", cur]         += count(l, "(^|[^A-Za-z0-9_])rc_dec\\(")
     c["rt_alloc", cur]       += count(l, "(^|[^A-Za-z0-9_])rt_alloc\\(")

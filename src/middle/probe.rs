@@ -1,69 +1,69 @@
-//! Which emitted functions may skip the stack probe (`rt_stack_check`).
+//! Which functions check the stack on entry, and for how much room.
 //!
-//! Every emitted function used to open with a call to `rt_stack_check`
-//! (runtime/rt.h). On call-heavy code that call is the largest single cost
-//! against C (docs/c-parity.md, the `nostackcheck` ablation): a `rotr` helper
-//! that is three instructions of work pays a whole out-of-line call to check
-//! a stack it cannot overflow.
+//! A green thread's stack is a fixed piece of address space with no guard
+//! page below it, so a program checks for itself that it does not run off the
+//! end (runtime/rt.h, "the stack check"). `rt_stack_limit` is not the bottom
+//! of the stack: the scheduler sets it `RT_STACK_GUARD` bytes above it
+//! (runtime/greenthread.h), so a check that passes promises that much room
+//! below the frame that made it. What runs in that room needs no check of its
+//! own. The guard is shared out like this:
 //!
-//! A function may skip the probe when it is a **probe leaf**:
+//! | part | bytes | what runs there |
+//! |---|---|---|
+//! | `OWN_FREE` | 2 KiB | the frame of the function that checked |
+//! | `TREE_MAX` | 14 KiB | the functions below it that do not check |
+//! | the rest | 16 KiB | the runtime function the last one calls |
 //!
-//!   - it calls no function of the program: no direct `Call` to an m31
-//!     function, no `CallIface`, no `Spawn`. Runtime helpers are allowed,
-//!     because their stack use is the same whether the caller probed or not
-//!     and is already covered by the guard zone (below);
-//!   - it cannot park: no call to a `prim` (every `prim` may block or wait on
-//!     I/O), no `prim "c"` native, and none of the runtime functions in
-//!     `PARKS`, which wait on a channel, a file descriptor or a process;
-//!   - its own frame is small: the C locals the emitter declares for it (one
-//!     per IR value, at its C size) add up to at most `LEAF_FRAME_MAX` bytes;
-//!   - if the runtime can enter it through a pointer (a **callback target**:
-//!     a vtable entry, which includes every lambda body, a destructor, a
-//!     TypeInfo `cmp`/`hash`/`eq`, or a `Spawn` target), it reaches no
-//!     runtime code at all: every instruction is in `PURE`. No call of any
-//!     kind, and no `RcDec`/`StoreField`, which can run a destructor.
+//! **No check** is made by a function whose whole tree of calls is known and
+//! fits in `TREE_MAX`: its own frame, and the deepest path through the
+//! functions it calls. The tree is not known when it has
 //!
-//! The last rule closes recursion through the runtime. `rt_sort_obj`, the
-//! map and set probes and `rc_dec` call back into program code (TypeInfo
-//! `cmp`/`hash`/`eq`, a drop function running a destructor). Without it,
-//! `int Item.cmp(Item o) { sub.sort(); ... }` calls no program function, so
-//! it would be a leaf, and cmp -> rt_sort_obj -> cmp recursion would have no
-//! probe anywhere on the cycle: it ran 2M deep, past the 1 MiB green stack
-//! into the neighbouring slab stacks, with no trap
-//! (corpus/traps/984-stack-overflow-through-cmp-callback). A cycle with no
-//! probe must leave every leaf on it through the runtime and come back
-//! through a callback target; a callback target that is a leaf reaches no
-//! runtime code, so no such cycle exists, and the deepest unprobed chain is
-//! probed frame -> leaf -> runtime helper -> callback leaf -> `rt_trap`.
+//!   - a cycle: recursion, as deep as the data says;
+//!   - a call through an interface, which can lead to any implementation;
+//!   - a call that leaves the program (a `prim`), or that parks the thread;
+//!   - a function too large for the room.
 //!
-//! Why that is safe. `rt_stack_limit` is not the bottom of the stack: the
-//! scheduler sets it `RT_STACK_GUARD` bytes above it (runtime/greenthread.h),
-//! and a probe that passes therefore promises that much room below the
-//! probing frame. A probe leaf is entered from a probed function, or from a
-//! runtime helper below one (the chain above), so it runs inside that room:
-//! its own frame (at most `LEAF_FRAME_MAX` bytes of locals, a small multiple
-//! of that even unoptimised) plus whatever runtime helper it calls.
-//! The invariant, stated in rt.h beside `rt_stack_check`, is
-//! `leaf frame bound + runtime helper margin < RT_STACK_GUARD`.
-//! Every cycle of calls, direct or through the runtime, holds a probed
-//! function, so deep recursion still traps cleanly.
+//! So every cycle of direct and interface calls has a function that checks.
+//! Recursion can also run through the runtime: `rt_sort_obj` and the map
+//! functions call `cmp`, `hash` and `eq` of the program, and a release runs
+//! destructors. A destructor therefore always checks, and the other three do
+//! unless they reach no runtime code at all (`is_pure`), which ends the chain.
 //!
-//! The probe itself is untouched everywhere else: still a real, `noinline`,
-//! out-of-line call (rt.h explains the clang TLS-caching bug that inlining it
-//! reintroduces).
+//! **A check for more room** is made by a function
+//!
+//!   - whose own frame is larger than `OWN_FREE`: it asks for its frame too;
+//!   - that calls a `prim`: how much stack a C library uses nobody has
+//!     measured, and `getaddrinfo` takes tens of KiB. It asks for
+//!     `FOREIGN_ROOM`. Only address space is asked for, no memory.
+//!
+//! Recursion whose depth a parameter bounds asks once for all its levels:
+//! src/middle/bounded.rs. Its fast version (`ir::FAST`) checks nothing.
+//!
+//! How large a frame is, the C compiler decides. `frame_bound` is at least
+//! that, without optimisation; an optimised frame holds what was inlined, and
+//! stays below the bound of the tree. The emitter writes both numbers in front
+//! of each function, and scripts/stack-usage.sh compares them with what gcc
+//! and clang report (`-fstack-usage`).
 
-use crate::middle::ir::{stack_call, Func, Inst, IrTy, Module, Place, Rt, TypeDef, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use crate::middle::ir::{
+    stack_call, Func, Inst, IrTy, Module, Place, Rt, Term, TypeDef, Value, FAST,
+};
+use crate::middle::keeps::is_own;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// The most bytes of declared C locals a probe leaf may have. Small against
-/// `RT_STACK_GUARD` (runtime/greenthread.h) on purpose: an unoptimised build
-/// gives every local its own slot and adds temporaries, so the real frame is
-/// some multiple of this, and the rest of the guard is the runtime helpers'.
-pub const LEAF_FRAME_MAX: u64 = 512;
+/// The part of the guard zone for the frame of a function that checks.
+pub const OWN_FREE: u64 = 2 * 1024;
+
+/// The part of the guard zone for the functions below it that do not.
+pub const TREE_MAX: u64 = 14 * 1024;
+
+/// What a function asks for that calls into a C library: its largest buffers
+/// on the stack are 64 KiB (glibc's limit for `alloca`), and it has the guard
+/// zone besides.
+pub const FOREIGN_ROOM: u64 = 64 * 1024;
 
 /// Runtime functions that can park the calling green thread (a channel, a
-/// file descriptor, a child process) or end it. A function that calls one
-/// keeps its probe. Every `prim` target is excluded separately.
+/// file descriptor, a child process) or end it.
 const PARKS: &[&str] = &[
     "rt_chan_send",
     "rt_chan_recv",
@@ -75,17 +75,164 @@ const PARKS: &[&str] = &[
     "rt_exit",
 ];
 
-/// The names of every function that may skip the probe.
-pub fn probe_leaves(m: &Module) -> BTreeSet<String> {
-    let program: HashSet<&str> = m.funcs.iter().map(|f| f.name.as_str()).collect();
-    let callbacks = callback_targets(m);
-    m.funcs
-        .iter()
-        .filter(|f| {
-            is_probe_leaf(f, m, &program) && (!callbacks.contains(f.name.as_str()) || is_pure(f))
+/// What is known of the stack a function uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stack {
+    /// At most this in its own frame.
+    pub own: u64,
+    /// At most this with everything it calls, if that is known. For a version
+    /// without checks (src/middle/bounded.rs) it is that for one level.
+    pub tree: Option<u64>,
+    /// The room it asks for on entry, besides the guard zone; `None` when it
+    /// does not check.
+    pub check: Option<u64>,
+}
+
+/// The stack use of every function, in the order of `Module::funcs`.
+pub fn stacks(m: &Module) -> Vec<Stack> {
+    let own: Vec<u64> = m.funcs.iter().map(|f| frame_bound(f, m)).collect();
+    let callees = callees(m);
+    let trees = trees(&callees, &own);
+    let below = below(&callees, &trees);
+    let (ends, asked) = entered_by_the_runtime(m);
+    (m.funcs.iter().zip(own).zip(trees).zip(below))
+        .map(|(((f, own), tree), below)| {
+            let name = f.name.as_str();
+            if name.ends_with(FAST) {
+                return Stack {
+                    own,
+                    tree: below.map(|b| own + b),
+                    check: None,
+                };
+            }
+            let may_cycle =
+                ends.contains(name) || asked.contains(name) && !(is_pure(f) && own <= OWN_FREE);
+            let fits = tree.is_some() && !may_cycle;
+            let check = if fits {
+                None
+            } else {
+                let frame = if own > OWN_FREE { own } else { 0 };
+                let foreign = if calls(f).any(|c| is_foreign(m, c)) {
+                    FOREIGN_ROOM
+                } else {
+                    0
+                };
+                Some(frame + foreign)
+            };
+            Stack { own, tree, check }
         })
-        .map(|f| f.name.clone())
         .collect()
+}
+
+/// The functions the runtime calls while it works for one of the program:
+/// destructors, and `cmp`, `hash` and `eq`.
+fn entered_by_the_runtime(m: &Module) -> (HashSet<&str>, HashSet<&str>) {
+    let ends = m.types.iter().filter_map(|t| t.destructor.as_deref());
+    let asked = m.types.iter().flat_map(|t| [&t.cmp, &t.hash, &t.eq]);
+    (
+        ends.collect(),
+        asked.flatten().map(String::as_str).collect(),
+    )
+}
+
+/// The functions `f` calls by name, the program's and the runtime's.
+fn calls(f: &Func) -> impl Iterator<Item = &str> {
+    f.blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter_map(|i| match i {
+            Inst::Call { func, .. } => Some(func.as_str()),
+            _ => None,
+        })
+}
+
+/// A call into code that is neither the program's nor the runtime's own.
+fn is_foreign(m: &Module, func: &str) -> bool {
+    m.natives.contains_key(func) || m.prim_targets.contains(func) && !is_own(func)
+}
+
+/// For each function the largest tree of those it calls, except itself, if
+/// they are all known and fit. A C compiler may put one into the frame of its
+/// caller, and so into every level of a recursion.
+pub fn known_below(m: &Module) -> Vec<Option<u64>> {
+    let own: Vec<u64> = m.funcs.iter().map(|f| frame_bound(f, m)).collect();
+    let callees = callees(m);
+    let trees = trees(&callees, &own);
+    below(&callees, &trees)
+}
+
+fn below(callees: &[Option<Vec<usize>>], trees: &[Option<u64>]) -> Vec<Option<u64>> {
+    (callees.iter().enumerate())
+        .map(|(i, c)| {
+            let others = c.as_ref()?.iter().filter(|k| **k != i);
+            others
+                .map(|k| trees[*k])
+                .try_fold(0, |n, t| Some(n.max(t?)))
+        })
+        .collect()
+}
+
+/// For each function the ones of the program it calls, or `None` when it may
+/// run something unknown.
+fn callees(m: &Module) -> Vec<Option<Vec<usize>>> {
+    let index: HashMap<&str, usize> = (m.funcs.iter().enumerate())
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+    (m.funcs.iter())
+        .map(|f| {
+            let unknown = |i: &Inst| matches!(i, Inst::CallIface { .. } | Inst::Spawn { .. });
+            if f.blocks.iter().flat_map(|b| &b.insts).any(unknown) {
+                return None;
+            }
+            (calls(f).filter(|c| !is_quiet(m, &index, c)))
+                .map(|c| index.get(c).copied())
+                .collect()
+        })
+        .collect()
+}
+
+/// The most stack each function uses with everything it calls, where that is
+/// known and fits.
+fn trees(callees: &[Option<Vec<usize>>], own: &[u64]) -> Vec<Option<u64>> {
+    let mut trees: Vec<Option<u64>> = vec![None; own.len()];
+    // From the leaves up: one in a cycle never has all its callees.
+    let mut waits: Vec<usize> = vec![0; own.len()];
+    let mut callers: Vec<Vec<usize>> = vec![Vec::new(); own.len()];
+    let mut ready = Vec::new();
+    for (i, c) in callees.iter().enumerate() {
+        let Some(c) = c else { continue };
+        waits[i] = c.len();
+        for &k in c {
+            callers[k].push(i);
+        }
+        if c.is_empty() {
+            ready.push(i);
+        }
+    }
+    while let Some(i) = ready.pop() {
+        let below = callees[i].iter().flatten().filter_map(|k| trees[*k]).max();
+        let tree = own[i].saturating_add(below.unwrap_or(0));
+        if tree > TREE_MAX {
+            continue;
+        }
+        trees[i] = Some(tree);
+        for &k in &callers[i] {
+            waits[k] -= 1;
+            if waits[k] == 0 {
+                ready.push(k);
+            }
+        }
+    }
+    trees
+}
+
+/// A runtime function that returns without parking, in the last part of the
+/// guard zone.
+fn is_quiet(m: &Module, index: &HashMap<&str, usize>, func: &str) -> bool {
+    !index.contains_key(func)
+        && func.starts_with("rt_")
+        && !is_foreign(m, func)
+        && !PARKS.contains(&func)
 }
 
 /// Every function the runtime can enter through a pointer rather than a
@@ -144,29 +291,46 @@ fn is_pure(f: &Func) -> bool {
     })
 }
 
-fn is_probe_leaf(f: &Func, m: &Module, program: &HashSet<&str>) -> bool {
-    let calls_ok = f.blocks.iter().flat_map(|b| &b.insts).all(|i| match i {
-        Inst::CallIface { .. } | Inst::Spawn { .. } => false,
-        Inst::Call { func, .. } => {
-            !program.contains(func.as_str())
-                && func.starts_with("rt_")
-                && !m.prim_targets.contains(func.as_str())
-                && !m.natives.contains_key(func.as_str())
-                && !PARKS.contains(&func.as_str())
-        }
-        _ => true,
-    });
-    calls_ok && frame_estimate(f, &m.types) <= LEAF_FRAME_MAX
-}
+/// The registers a function saves and the address it returns to: on aarch64
+/// up to 12 general and 8 vector registers.
+const SAVED: u64 = 160;
 
-/// The bytes of C locals the emitter declares for `f`: one per IR value, and
-/// the objects that `stack(..)` builds in it.
-pub fn frame_estimate(f: &Func, types: &[TypeDef]) -> u64 {
-    f.types
-        .iter()
-        .map(|t| c_size(*t, types, 0))
-        .chain(frame_objects(f, types).values().map(|o| o.size))
-        .fold(0u64, u64::saturating_add)
+/// The most stack the frame of `f` takes: every C local the emitter declares,
+/// the objects that `stack(..)` builds, and what a C compiler keeps besides
+/// when it does not optimise.
+pub fn frame_bound(f: &Func, m: &Module) -> u64 {
+    let size = |v: &Value| c_size(f.ty_of(*v), &m.types, 0).next_multiple_of(8);
+    let locals = f.types.iter().map(|t| match t {
+        IrTy::I1 => 8,
+        t => c_size(*t, &m.types, 0).next_multiple_of(16),
+    });
+    let objects = frame_objects(f, &m.types);
+    let objects = objects.values().map(|o| o.size.next_multiple_of(16));
+    // The temporaries of each statement, which share no place.
+    let insts = f.blocks.iter().flat_map(|b| &b.insts).map(|i| match i {
+        Inst::Call { dst, func, args } => {
+            let n = match m.natives.get(func) {
+                Some(n) => 48 * n.params.len() as u64,
+                None => 32,
+            };
+            n + dst.iter().chain(args).map(size).sum::<u64>()
+        }
+        Inst::CallIface { dst, args, .. } => 32 + dst.iter().chain(args).map(size).sum::<u64>(),
+        Inst::Simd { .. } => 64,
+        Inst::EnumPack { .. } | Inst::Alloc { .. } | Inst::EnumClone { .. } => 32,
+        _ => 0,
+    });
+    // A jump writes the parameters of its target by way of temporaries.
+    let jumps = f.blocks.iter().map(|b| match &b.term {
+        Term::Jump { args, .. } => args.iter().map(size).sum::<u64>(),
+        Term::Brif {
+            then_args,
+            els_args,
+            ..
+        } => then_args.iter().chain(els_args).map(size).sum(),
+        Term::Ret { .. } => 0,
+    });
+    (locals.chain(objects).chain(insts).chain(jumps)).fold(SAVED, u64::saturating_add)
 }
 
 /// An object that lives in the frame of a function.

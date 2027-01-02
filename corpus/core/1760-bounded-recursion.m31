@@ -1,0 +1,112 @@
+// A recursive function whose depth a parameter bounds runs without a check
+// on each level (src/middle/bounded.rs): one look at the parameter and at the
+// stack on the way in stands for all of them. The answers, and where a check
+// has to stay, are the same as with them.
+
+// Checked from 93 on: fib(93) is the first that does not fit an int.
+int fib(int n) {
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+// Ends at one number only, so a negative one is not for the fast version.
+int down(int n) {
+    if (n == 0) {
+        return 0;
+    }
+    return down(n - 1) + 1;
+}
+
+// The product does not fit after 20 levels: that check stays.
+int factorial(int n) {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * factorial(n - 1);
+}
+
+// The second parameter can be anything, and so can the sum.
+int sum(int n, int so_far) {
+    if (n <= 0) {
+        return so_far;
+    }
+    return sum(n - 1, so_far + n);
+}
+
+// Falls by a half, and by one of two steps.
+int halves(int n) {
+    if (n <= 1) {
+        return 0;
+    }
+    return halves(n / 2) + 1;
+}
+
+int uneven(int n, bool large) {
+    if (n <= 0) {
+        return 0;
+    }
+    int step = 1;
+    if (large) {
+        step = 3;
+    }
+    return uneven(n - step, !large) + step;
+}
+
+// Recursion inside a loop, with objects made and dropped on every level.
+int ways(int n, List<int> steps) {
+    if (n <= 0) {
+        return 1;
+    }
+    int total = 0;
+    List<int> seen = [];
+    for (int step in steps) {
+        seen.push(step);
+        total = (total + ways(n - step, steps)) % 1000;
+    }
+    return total + seen.size();
+}
+
+// Does not fall: never the fast version, and the program ends it.
+int wander(int n, int left) {
+    if (left == 0) {
+        return n;
+    }
+    if (n < 2) {
+        return wander(n + 7, left - 1);
+    }
+    return wander(n - 2, left - 1);
+}
+
+print(fib(30));
+print(fib(1));
+print(fib(-5));
+print(down(0));
+print(down(10));
+print(down(4095));
+print(down(4096));
+print(down(4097));
+print(down(20000));
+print(factorial(20));
+print(sum(100, 5));
+print(sum(-3, 5));
+print(halves(1000000));
+print(halves(9223372036854775807));
+print(uneven(1001, true));
+print(ways(12, [1, 2, 3]));
+print(wander(5, 1001));
+
+void work(Chan<int> out, int n) {
+    send(out, fib(n) + down(3000));
+}
+
+Chan<int> out = Chan<int>(4);
+for (int k in 0 .. 50) {
+    spawn work(out, 10 + k % 10);
+}
+int all = 0;
+for (int k in 0 .. 50) {
+    all = all + recv(out);
+}
+print(all);

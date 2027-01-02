@@ -1,0 +1,27 @@
+// Recursion through an interface: neither function calls itself by name, and
+// both are small. A call through an interface can lead anywhere, so whoever
+// makes one checks the stack (src/middle/probe.rs).
+interface Player {
+    int hit(Player other, int n);
+}
+
+type Left {
+    int weight;
+}
+
+type Right {
+    int weight;
+}
+
+int Left.hit(Player other, int n) {
+    return other.hit(this, n + 1) + weight;
+}
+
+int Right.hit(Player other, int n) {
+    return other.hit(this, n + 1) + weight;
+}
+
+Left left = Left(1);
+Right right = Right(2);
+print("before");
+print(left.hit(right, 0));

@@ -3,8 +3,8 @@
  * overflow, so m31's overflow check never fires and costs only its branch.
  *
  * `depth` is volatile so gcc cannot prove fib(35) loop-invariant and compute
- * it once: m31's fib is never hoisted (its stack probe is a call into the
- * runtime), so the twin must do the same rounds of work. */
+ * it once: m31's fib is never hoisted (it reads the
+ * stack limit in a volatile asm), so the twin must do the same rounds. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
