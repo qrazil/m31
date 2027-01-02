@@ -1722,6 +1722,9 @@ void rt_list_put(Obj *o, int64_t place, Obj *from, int64_t start) {
         rt_trap("internal: list_put");
     }
     if (n == 0) return;
+    pieces_allow(&f->pieces, start);
+    /* Not a store a program wrote, so no piece of `o` should see it. */
+    pieces_allow(&l->pieces, place);
     memcpy(l->data + place, f->data + start, (size_t)n * sizeof(int64_t));
     f->len = start;
 }
