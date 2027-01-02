@@ -1,0 +1,4 @@
+corpus/errors/2325-list-loop-variable-assigned.m31:8:5: `box` is the loop's variable and cannot be assigned: the loop binds it afresh each time round, and assigning it could not change where the loop goes -- use another local
+  |
+8 |     box = Box(3);
+  |     ^

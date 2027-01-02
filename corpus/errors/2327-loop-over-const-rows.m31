@@ -1,0 +1,11 @@
+type Box {
+    int number;
+}
+
+void grow(const List<List<Box>> rows) {
+    for (List<Box> row in rows) {
+        row.push(Box(1));
+    }
+}
+
+grow([[Box(1)]]);

@@ -24,6 +24,13 @@ change landed on master.
   entries; a new key, or `clear()` reached through a call, traps. `keys()` and
   `values()` stay and return a `List`.
 
+### Changed (loops)
+
+- **The variable of a loop over a `List`, a `FlatList` or an `Array` may be
+  changed through**, as in a loop over a map: `box.count = 2` and `row.push(1)`
+  change the element (reference.md §5.5). The variable itself still cannot be
+  assigned, and where the collection is `const` the change is an error.
+
 ### Changed (pieces of lists and bytes)
 
 - **`slice` of a `List`, and `substr`, `trim` and `split` of a `bytes`, copy

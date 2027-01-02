@@ -1,0 +1,12 @@
+type Box {
+    int number;
+}
+
+const type Shelf {
+    List<Box> boxes;
+}
+
+Shelf shelf = Shelf([Box(1)]);
+for (Box box in shelf.boxes) {
+    box.number = 0;
+}

@@ -1,0 +1,17 @@
+// A second name for a list that a block has frozen: the elements are, too.
+type Box {
+    int number;
+}
+
+void look(List<Box> boxes, List<Box> same) {
+    const boxes {
+        for (Box box in same) {
+            print(box.number);
+            box.number = 2;
+        }
+    }
+}
+
+look([Box(1)], [Box(5)]);
+List<Box> boxes = [Box(3)];
+look(boxes, boxes);

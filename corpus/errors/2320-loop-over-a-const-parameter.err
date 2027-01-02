@@ -1,0 +1,4 @@
+corpus/errors/2320-loop-over-a-const-parameter.m31:7:9: `box` is const and cannot be changed; clone(box) is a copy that can
+  |
+7 |         box.number = 0;
+  |         ^

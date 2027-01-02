@@ -1,0 +1,4 @@
+corpus/errors/2327-loop-over-const-rows.m31:7:12: `row` is const and cannot be changed; clone(row) is a copy that can
+  |
+7 |         row.push(Box(1));
+  |            ^

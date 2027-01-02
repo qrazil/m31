@@ -1,0 +1,9 @@
+type Box {
+    int number;
+}
+
+List<Box> boxes = [Box(1)];
+for (Box box in boxes) {
+    box.number = 2;
+    box = Box(3);
+}

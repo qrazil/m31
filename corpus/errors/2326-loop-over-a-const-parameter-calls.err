@@ -1,0 +1,4 @@
+corpus/errors/2326-loop-over-a-const-parameter-calls.m31:11:12: `boxes` is a `const` parameter, a deep read-only view, and `Box.bump` may change what it is given here
+   |
+11 |         box.bump();
+   |            ^

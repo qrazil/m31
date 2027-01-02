@@ -1,0 +1,13 @@
+type Box {
+    int number;
+}
+
+void reset(List<Box> boxes) {
+    const boxes {
+        for (Box box in boxes) {
+            box.number = 0;
+        }
+    }
+}
+
+reset([Box(1)]);
