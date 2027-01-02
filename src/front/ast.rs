@@ -284,6 +284,14 @@ impl Expr {
     }
 }
 
+/// One of the two variables of a loop over a map.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoopVar {
+    pub ty: Ty,
+    pub name: String,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub enum Stmt {
     /// `int x = expr;` / `const int x = expr;`
@@ -353,6 +361,17 @@ pub enum Stmt {
     ForIn {
         ty: Ty,
         name: String,
+        iter: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    /// `for (str name, int age in ages) { .. }`
+    ///
+    /// Over a `Map` or an `OrderedMap`, and the one way to loop over either.
+    /// `None` is a side written `_`; the parser refuses that for both.
+    ForMap {
+        key: Option<LoopVar>,
+        val: Option<LoopVar>,
         iter: Expr,
         body: Vec<Stmt>,
         span: Span,

@@ -175,6 +175,29 @@ impl Mono {
                 body: self.subst_block(body, sub)?,
                 span: *span,
             },
+            Stmt::ForMap {
+                key,
+                val,
+                iter,
+                body,
+                span,
+            } => {
+                let mut var = |v: &Option<LoopVar>| -> Result<Option<LoopVar>, Diag> {
+                    let Some(v) = v else { return Ok(None) };
+                    Ok(Some(LoopVar {
+                        ty: self.subst_ty(v.ty, sub, v.span)?,
+                        ..v.clone()
+                    }))
+                };
+                let (key, val) = (var(key)?, var(val)?);
+                Stmt::ForMap {
+                    key,
+                    val,
+                    iter: self.subst_expr(iter, sub)?,
+                    body: self.subst_block(body, sub)?,
+                    span: *span,
+                }
+            }
             Stmt::While { cond, body, span } => Stmt::While {
                 cond: self.subst_expr(cond, sub)?,
                 body: self.subst_block(body, sub)?,

@@ -945,6 +945,12 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_map_set",
         "rt_map_remove",
         "rt_map_len",
+        "rt_map_end",
+        "rt_map_next",
+        "rt_map_key_at",
+        "rt_map_val_at",
+        "rt_map_enter",
+        "rt_map_leave",
         "rt_map_clear",
         "rt_seq_reverse",
         "rt_seq_contains",
@@ -1514,6 +1520,12 @@ impl Module {
                     }
                     ("rt_map_set", Rt::Map(t) | Rt::OrderedMap(t)) => {
                         vec![(args[1], field(t, 0)), (args[2], field(t, 1))]
+                    }
+                    ("rt_map_key_at", Rt::Map(t) | Rt::OrderedMap(t)) => {
+                        dst.iter().map(|d| (*d, field(t, 0))).collect()
+                    }
+                    ("rt_map_val_at", Rt::Map(t) | Rt::OrderedMap(t)) => {
+                        dst.iter().map(|d| (*d, field(t, 1))).collect()
                     }
                     ("rt_map_get", Rt::Map(t) | Rt::OrderedMap(t)) => {
                         let mut out = vec![(args[1], field(t, 0))];

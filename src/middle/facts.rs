@@ -1217,7 +1217,7 @@ impl<'a> Facts<'a> {
                 t if one_length(t) => int(self.len(args[0], p)),
                 _ => int(Range::LEN),
             },
-            "rt_bytes_len" | "rt_map_len" | "rt_map_slots" => int(Range::LEN),
+            "rt_bytes_len" | "rt_map_len" | "rt_map_slots" | "rt_map_end" => int(Range::LEN),
             "rt_str_byte_at" | "rt_str_byte_at_ptr" | "rt_bytes_get" | "rt_bytes_get_at" => {
                 int(Range::new(0, 255))
             }

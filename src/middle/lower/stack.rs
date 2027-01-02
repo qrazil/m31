@@ -579,7 +579,7 @@ impl Lowerer {
                     ended.push(self.frame.built[k].val);
                 }
             } else if let Some((ty, v)) = self.lookup(name) {
-                if self.is_ref(ty) {
+                if self.is_ref(ty) && !self.map_var_dropped(name, v) {
                     self.rc_dec(v);
                 }
             }

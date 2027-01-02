@@ -195,20 +195,19 @@ impl Lowerer {
                     }
                     return Err(self.unknown_variable(name, *span));
                 };
+                // First, since a map's value is a loop variable whose fields may
+                // be set, so it is not bound as a constant.
+                if self.loop_vars.iter().any(|v| v == name) {
+                    return Err(Diag::new(
+                        *span,
+                        format!(
+                            "`{name}` is the loop's variable and cannot be assigned: the loop \
+                             binds it afresh each time round, and assigning it could not change \
+                             where the loop goes -- use another local"
+                        ),
+                    ));
+                }
                 if is_const {
-                    // A loop variable is bound the same way, and saying only
-                    // "const" would report a decision without naming it.
-                    if self.loop_vars.iter().any(|v| v == name) {
-                        return Err(Diag::new(
-                            *span,
-                            format!(
-                                "`{name}` is the loop's variable and cannot be assigned: \
-                                 the loop binds it afresh each time round, and assigning \
-                                 it could not change where the loop goes -- use another \
-                                 local"
-                            ),
-                        ));
-                    }
                     return Err(Diag::new(*span, format!("cannot assign to const `{name}`")));
                 }
                 let mut val = self.lower_expr_as(value, ty)?;
@@ -367,6 +366,14 @@ impl Lowerer {
                 body,
                 span,
             } => self.lower_forin(*ty, name, iter, body, *span),
+
+            Stmt::ForMap {
+                key,
+                val,
+                iter,
+                body,
+                span,
+            } => self.lower_formap(key.as_ref(), val.as_ref(), iter, body, *span),
 
             Stmt::ForRange {
                 ty,
@@ -641,9 +648,9 @@ impl Lowerer {
                     }
                 }
                 Stmt::While { body, .. } => Self::assigned_names(body, out),
-                Stmt::ForIn { body, .. } | Stmt::ForRange { body, .. } => {
-                    Self::assigned_names(body, out)
-                }
+                Stmt::ForIn { body, .. }
+                | Stmt::ForMap { body, .. }
+                | Stmt::ForRange { body, .. } => Self::assigned_names(body, out),
                 Stmt::ConstBlock { body, .. } => Self::assigned_names(body, out),
                 Stmt::Decl { .. }
                 | Stmt::Return { .. }
@@ -897,6 +904,17 @@ impl Lowerer {
         let Some(elem) = elem else {
             self.scopes.pop();
             self.owned.pop();
+            if let Some((k, v)) = self.map_kv(coll.ty) {
+                let (k, v) = (self.tyname(k), self.tyname(v));
+                return Err(Diag::new(
+                    span,
+                    format!(
+                        "a loop over {} has two variables, the key and the value: \
+                         `for ({k} key, {v} value in ..)`, with `_` for the one that is not used",
+                        self.a_ty(coll.ty)
+                    ),
+                ));
+            }
             return Err(Diag::new(
                 iter.span(),
                 format!("{} cannot be iterated", self.tyname(coll.ty)),
@@ -1280,6 +1298,7 @@ impl Lowerer {
                     obj: *val,
                     took,
                     scope: self.owned.len(),
+                    walk: false,
                 });
             }
         }

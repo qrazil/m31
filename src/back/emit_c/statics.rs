@@ -305,7 +305,7 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                     o,
                     "static const Map k{i} __attribute__((unused)) = \
                      {{ RT_STATIC_HDR(0, &rt_map_type), {slots_ref}, {cap}, {len}, {len}, \
-                     {ks}, {vs}, {kind} }};",
+                     {ks}, {vs}, {kind}, 0 }};",
                     cap = table.len(),
                     kind = if *key_is_str { "MK_STR" } else { "MK_INT" },
                     ks = if *key_is_str { "&rt_str_type" } else { "NULL" },
@@ -351,7 +351,7 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                     o,
                     "static const Map k{i} __attribute__((unused)) = \
                      {{ RT_STATIC_HDR(0, &rt_insmap_type), {slots_ref}, {cap}, {len}, {len}, \
-                     {ks}, {vs}, {kind} }};",
+                     {ks}, {vs}, {kind}, 0 }};",
                     len = entries.len(),
                     kind = if *key_is_str { "MK_STR" } else { "MK_INT" },
                     ks = if *key_is_str { "&rt_str_type" } else { "NULL" },

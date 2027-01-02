@@ -2869,6 +2869,7 @@ static inline Obj *map_new(RtPlace at, const TypeInfo *ty, int64_t key, const Ty
     m->cap = 0;
     m->len = 0;
     m->used = 0;
+    m->walks = 0;
     m->key = (uint8_t)key;
     m->key_ty = key_ty;
     m->val_ty = val_ty;
@@ -2958,6 +2959,16 @@ static int64_t grown(int64_t cap) {
     return cap < 32 ? cap * 4 : cap * 2;
 }
 
+/* While a loop goes over the map its entries stay where they are (rt.h,
+ * rt_map_enter). */
+__attribute__((cold, noinline)) static _Noreturn void map_walked_trap(const char *what) {
+    char msg[160];
+    snprintf(msg, sizeof msg, "%s while a loop goes over the map; do it after the loop", what);
+    rt_trap(msg);
+}
+
+static const char NEW_KEY[] = "a new key is added";
+
 /* Slot `i` takes `k` and `v`: it holds the key already (`found`), or is free.
  * The mark the caller took comes off in here, before anything is released. */
 static inline void map_store(Obj *o, int64_t i, bool found, int64_t k, int64_t v, int64_t vt,
@@ -3020,15 +3031,19 @@ static inline void map_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
     Map *m = (Map *)o;
     /* Rehash before probing, so a full table can never spin forever. Double
      * only when live entries are what fills it; when the load is mostly
-     * tombstones, sweep them at the current capacity instead. */
+     * tombstones, sweep them at the current capacity instead.
+     *
+     * Not under a loop, which no entry may move: the key has to be there
+     * then, so nothing is added, and the table is below its load already. */
     if (m->cap == 0) {
         map_rehash(m, 8);
-    } else if ((m->used + 1) * 10 >= m->cap * 7) {
+    } else if ((m->used + 1) * 10 >= m->cap * 7 && m->walks == 0) {
         map_rehash(m, (m->len + 1) * 10 >= m->cap * 4 ? grown(m->cap) : m->cap);
     }
 
     bool found;
     int64_t i = map_probe(m, k, &found);
+    if (!found && __builtin_expect(m->walks != 0, 0)) map_walked_trap(NEW_KEY);
     map_store(o, i, found, k, v, vt, guard);
 }
 
@@ -3113,14 +3128,8 @@ void rt_map_remove(Obj *o, int64_t k) {
     map_cut(o, i, guard);
 }
 
-/* Keys and values come out as a List, rather than the map being iterable
- * directly.
- *
- * A map's slots are sparse -- EMPTY and DEAD sit among the FULL ones -- so an
- * index-based loop over them would need a cursor that skips, which is a
- * different loop shape from the one `for .. in` has. Copying into a dense
- * List reuses that shape exactly, and the allocation is visible at the call
- * site rather than hidden in the loop.
+/* Keys and values as a List, to sort or to keep. A loop reads the slots
+ * themselves (rt.h, rt_map_enter).
  *
  * Insertion order is NOT preserved: the order is the table's, which changes
  * when the table rehashes. Nothing promises otherwise.
@@ -3154,6 +3163,7 @@ Obj *rt_map_values(Obj *o) {
 static void map_clear(Obj *o, const TypeInfo *ty) {
     rt_check_mutable(o);
     Map *m = (Map *)o;
+    if (__builtin_expect(m->walks != 0, 0)) map_walked_trap("the map is cleared");
     /* The table is detached BEFORE anything is released. A value's
      * destructor is program code, it may reach this map, and it must find an
      * empty one it can fill again rather than the table being walked. */
@@ -3372,6 +3382,7 @@ static inline void insmap_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
     int64_t i = insmap_find(m, k, &h);
     bool found = i >= 0;
     if (!found) {
+        if (__builtin_expect(m->walks != 0, 0)) map_walked_trap(NEW_KEY);
         if (m->used == m->cap) {
             bool hashed = m->cap > INSMAP_SMALL;
             insmap_grow(m);

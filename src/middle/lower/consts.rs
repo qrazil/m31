@@ -348,8 +348,8 @@ impl Lowerer {
         let Some((ty, val, _)) = self.binding(n) else {
             return Ok(());
         };
-        let borrowed =
-            self.const_params.contains(&val) || self.freezes.iter().any(|z| z.obj == val);
+        let borrowed = self.const_params.contains(&val)
+            || self.freezes.iter().any(|z| !z.walk && z.obj == val);
         if !p.is_const || !borrowed || !self.const_snapshots(ty) || self.is_const_type(ty) {
             return Ok(());
         }

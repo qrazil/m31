@@ -51,6 +51,7 @@ mod keeps;
 mod lambdas;
 mod lexer;
 mod loops;
+mod map_loops;
 mod math_builtins;
 mod methods;
 mod native;

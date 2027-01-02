@@ -1963,6 +1963,7 @@ typedef struct {
     const TypeInfo *key_ty;  /* NULL: keys that are values */
     const TypeInfo *val_ty;  /* NULL: values that are; &rt_iface_type: see Arr */
     uint8_t  key;      /* a MapKey */
+    uint32_t walks;    /* the loops that go over it now (rt_map_enter) */
 } Map;
 
 extern const TypeInfo rt_map_type;
@@ -1982,6 +1983,62 @@ RT_ACCESSOR int64_t rt_map_len(Obj *o) {
 Obj    *rt_map_keys(Obj *o);
 Obj    *rt_map_values(Obj *o);
 void    rt_map_clear(Obj *o);
+
+/* `for (K k, V v in m)` (docs/reference.md 5.5) goes over the slots where
+ * they are, so no entry may move while it runs. Removing one only marks its
+ * slot, and replacing a value finds the slot by its key. A new key and
+ * `clear` need the table: they look at `walks` and trap.
+ *
+ * The compiler leaves rt_map_enter and rt_map_leave out of a loop that can
+ * change no map of the type (src/middle/map_loops.rs). A frozen map is not
+ * counted: it cannot change, other threads may read it, and a module
+ * constant is in memory that cannot be written. So rt_map_enter says whether
+ * it counted, and rt_map_leave is given that. */
+RT_ACCESSOR int64_t rt_map_enter(Obj *o) {
+    if ((o->flags & RC_F_FROZEN) != 0) return 0;
+    ((Map *)o)->walks++;
+    return 1;
+}
+
+RT_ACCESSOR void rt_map_leave(Obj *o, int64_t took) {
+    if (took != 0) ((Map *)o)->walks--;
+}
+
+/* Behind the last slot that can hold an entry. */
+RT_ACCESSOR int64_t rt_map_end(Obj *o) {
+    return ((const Map *)o)->cap;
+}
+
+RT_ACCESSOR int64_t rt_insmap_end(Obj *o) {
+    return ((const Map *)o)->used;
+}
+
+/* The first entry at `i` or behind it; `end` if there is none. */
+RT_ACCESSOR int64_t rt_map_next(Obj *o, int64_t i, int64_t end) {
+    const MapSlot *s = ((const Map *)o)->slots;
+    while (i < end && s[i].state != SLOT_FULL) i++;
+    return i;
+}
+
+/* `i` is what rt_map_next gave. */
+RT_ACCESSOR const MapSlot *rt_map_slot(Obj *o, int64_t i) {
+    const Map *m = (const Map *)o;
+    RT_PROVEN(i >= 0 && i < m->cap && m->slots[i].state == SLOT_FULL, "map entry");
+    return &m->slots[i];
+}
+
+RT_ACCESSOR int64_t rt_map_key_at(Obj *o, int64_t i) {
+    return rt_map_slot(o, i)->k;
+}
+
+RT_ACCESSOR int64_t rt_map_val_at(Obj *o, int64_t i) {
+    return rt_map_slot(o, i)->v;
+}
+
+RT_ACCESSOR RtIface rt_map_val_at2(Obj *o, int64_t i) {
+    const MapSlot *s = rt_map_slot(o, i);
+    return (RtIface){ (Obj *)(intptr_t)s->v, (const RtVt *)(intptr_t)s->vt };
+}
 
 /* An OrderedMap is a Map whose slots are used from the front, in the order
  * the keys were first set: `used` of them, of which a removed one stays

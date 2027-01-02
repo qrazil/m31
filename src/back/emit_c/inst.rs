@@ -345,6 +345,8 @@ pub(super) fn emit_inst(
                             | "rt_list_pop"
                             | "rt_list_remove_at"
                             | "rt_map_get"
+                            | "rt_map_key_at"
+                            | "rt_map_val_at"
                     ) && matches!(f.ty_of(*d), IrTy::Ref(_) | IrTy::F64) =>
                 {
                     let call = format!("{callee}({})", a.join(", "));
@@ -694,7 +696,7 @@ fn runtime_name(
     let pair = |v: &Value| matches!(f.ty_of(*v), IrTy::Iface(_));
     let two = match func {
         "rt_index_get" | "rt_index_get_at" | "rt_list_pop" | "rt_list_remove_at" | "rt_map_get"
-        | "rt_chan_recv" => dst.is_some_and(pair),
+        | "rt_map_val_at" | "rt_chan_recv" => dst.is_some_and(pair),
         "rt_index_set" | "rt_index_set_at" | "rt_list_push" | "rt_list_insert"
         | "rt_list_repeat" | "rt_array_new" | "rt_array_put" | "rt_map_set" | "rt_chan_send" => {
             args.last().is_some_and(pair)
@@ -717,7 +719,7 @@ fn runtime_name(
         "rt_seq_data_addr" => format!("rt_{}_data_addr", kind()),
         "rt_map_new" if dst.is_some_and(keeps_insertion) => "rt_insmap_new".to_string(),
         "rt_map_clone" | "rt_map_set" | "rt_map_get" | "rt_map_has" | "rt_map_remove"
-        | "rt_map_clear"
+        | "rt_map_clear" | "rt_map_end"
             if keeps_insertion(&args[0]) =>
         {
             func.replace("rt_map", "rt_insmap")

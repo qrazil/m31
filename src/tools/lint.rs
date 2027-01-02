@@ -491,6 +491,19 @@ impl Linter<'_> {
                 self.expr(iter);
                 self.block(body);
             }
+            Stmt::ForMap {
+                key,
+                val,
+                iter,
+                body,
+                ..
+            } => {
+                for v in [key, val].into_iter().flatten() {
+                    self.name(Kind::LoopVar, &v.name, v.ty, v.span, false);
+                }
+                self.expr(iter);
+                self.block(body);
+            }
             Stmt::While { cond, body, .. } => {
                 self.expr(cond);
                 self.block(body);

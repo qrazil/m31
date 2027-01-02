@@ -325,6 +325,7 @@ impl Lowerer {
                 ),
             ));
         }
+        self.map_var_moved(name);
         self.moved.push(name.to_string());
         // A moved local must not be released at scope end: the value now
         // belongs to whoever received it.
@@ -386,7 +387,7 @@ impl Lowerer {
         }
     }
 
-    fn counted(&self, val: Value) -> bool {
+    pub(super) fn counted(&self, val: Value) -> bool {
         !self.on_stack(val) && !self.is_item(val) && self.ir_managed(self.types[val.0 as usize])
     }
 
@@ -461,13 +462,19 @@ impl Lowerer {
         }
     }
 
-    /// Undo every freeze but the first `n`, the last one first
+    /// Undo every freeze but the first `n`, and end the loops over maps among
+    /// them, the last one first
     /// (docs/const-decision.md, "`const` is also a block").
     pub(super) fn thaw(&mut self, n: usize) {
         for z in self.freezes.clone().into_iter().skip(n).rev() {
             self.push(Inst::Call {
                 dst: None,
-                func: "rt_freeze_leave".to_string(),
+                func: if z.walk {
+                    "rt_map_leave"
+                } else {
+                    "rt_freeze_leave"
+                }
+                .to_string(),
                 args: vec![z.obj, z.took],
             });
         }

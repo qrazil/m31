@@ -396,6 +396,9 @@ impl Lowerer {
                 if self.is_arena(o.ty) {
                     return self.lower_make(&o, m, args, want, *span);
                 }
+                if m == "clear" {
+                    self.refuse_clear_in_loop(obj, &o, *span)?;
+                }
                 self.lower_method_on(&o, m, args, *span)
             }
 

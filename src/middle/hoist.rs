@@ -104,6 +104,14 @@ pub const SAFE_CALLS: &[&str] = &[
     // a program can read.
     "rt_arena_hold",
     "rt_arena_unhold",
+    // A loop over a map: reads of its slots, and the count of the loops that
+    // go over it, which only the runtime looks at.
+    "rt_map_end",
+    "rt_map_next",
+    "rt_map_key_at",
+    "rt_map_val_at",
+    "rt_map_enter",
+    "rt_map_leave",
 ];
 
 /// The program's own functions a loop may call without that call counting
