@@ -1,0 +1,31 @@
+.nonenone
+ben=8 eve=9 mia=41 zoe=30 .
+4 ben zoe
+8
+false
+true
+ben,eve,mia,zoe
+30
+100
+ben=8 eve=9 .
+eve=9 mia=41 .
+.
+.
+zoe=30 .
+4 3 3
+167167
+1000 334 999
+1002
+4
+0
+5
+-9223372036854775807
+true
+small: twin of small
+big: twin of big
+2
+dropped one
+dropped two
+removed
+dropped new one
+cleared

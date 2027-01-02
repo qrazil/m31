@@ -174,6 +174,10 @@ const BOOL_PREFIXES: &[&str] = &[
 /// other "reads at the call site" rule.
 const ENTRY_NAMES: &[&str] = &["main"];
 
+/// The question every built-in collection answers, so a collection of a
+/// library (`SortedMap.contains`) asks it by the same name.
+const COLLECTION_QUESTION: &str = "contains";
+
 /// The name with every `_`-separated segment that is a table abbreviation
 /// expanded, or `None` when no segment is one. `upper` is for constants:
 /// segments are matched lower-cased and the expansion is upper-cased again.
@@ -679,6 +683,7 @@ impl Linter<'_> {
             || name.starts_with("__")
             || self.opts.allow.iter().any(|a| a == name)
             || ENTRY_NAMES.contains(&name)
+            || name == COLLECTION_QUESTION
             || (!self.opts.strict && SHORT_WORDS.contains(&name))
     }
 
@@ -1030,7 +1035,7 @@ abbreviations (reported under the kind of the name that holds them):
 boolean names (finding kind \"boolean name\"):
   a local, parameter, lambda parameter or field of type bool, and a function
   or method returning bool, starts with is_, has_, can_, should_, did_,
-  was_, needs_ or will_; suggestion is_<name>. Exempt: main, the
+  was_, needs_ or will_; suggestion is_<name>. Exempt: main, contains, the
   two-letter function words (at, by, eq, of, ok, up) and --allow names
 
 comment blocks (finding kind \"comment block\"):
@@ -1517,10 +1522,11 @@ mod tests {
 
     #[test]
     fn boolean_rule_exemptions_and_non_bool_types() {
-        // eq/ok are function words, main is the entry, --allow is honoured,
+        // eq/ok are function words, main is the entry, contains is what a
+        // built-in collection answers, --allow is honoured,
         // and only the exact type `bool` counts: a List<bool> or an int is
         // not a yes/no answer.
-        let src = "bool eq(int left, int right) {\n    return left == right;\n}\nbool ok(int code) {\n    return code == 0;\n}\nbool main() {\n    return true;\n}\nbool enabled(List<bool> flags, int mask) {\n    return true;\n}\nint flag_count(int total) {\n    return total;\n}\n";
+        let src = "bool eq(int left, int right) {\n    return left == right;\n}\nbool ok(int code) {\n    return code == 0;\n}\nbool main() {\n    return true;\n}\nbool contains(int wanted) {\n    return wanted == 1;\n}\nbool enabled(List<bool> flags, int mask) {\n    return true;\n}\nint flag_count(int total) {\n    return total;\n}\n";
         let got = kinds(src, &Opts::default());
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].0, "enabled");

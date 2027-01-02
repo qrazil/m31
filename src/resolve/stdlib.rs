@@ -43,6 +43,7 @@ const MODULES: &[(&str, &str)] = &[
     ("os", include_str!("../../lib/os.m31")),
     ("proc", include_str!("../../lib/proc.m31")),
     ("sort", include_str!("../../lib/sort.m31")),
+    ("sortedmap", include_str!("../../lib/sortedmap.m31")),
     ("term", include_str!("../../lib/term.m31")),
     ("text", include_str!("../../lib/text.m31")),
     ("date", include_str!("../../lib/date.m31")),

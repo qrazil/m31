@@ -1,0 +1,209 @@
+import os;
+import sort;
+import sortedmap;
+
+/* The driver of tests/sortedmap/test_bisect.sh: random operations on a
+ * SortedMap, and a digest of every answer. test_bisect.py does the same to a
+ * sorted list and prints the same lines.
+ *
+ *     operations SEED COUNT
+ *
+ * `check` is in rules.m31.part: the script builds this with a module that has it. */
+type Random {
+    int state;
+}
+
+int Random.below(int limit) {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    return ((state >> 33) & 0x7FFF_FFFF) % limit;
+}
+
+type Digest {
+    int value;
+}
+
+void Digest.add(int number) {
+    value = value.wrapping_mul(1_000_003).wrapping_add(number);
+}
+
+interface Keys<K> {
+    K make(int number);
+    int number(K key);
+}
+
+type IntKeys {
+}
+
+int IntKeys.make(int number) {
+    return number - 40;
+}
+
+int IntKeys.number(int key) {
+    return key + 40;
+}
+
+type StrKeys {
+}
+
+/* Some are long and begin with the same bytes, some begin outside of ASCII. */
+str StrKeys.make(int number) {
+    if (number % 3 == 0) {
+        return "key of entry " + number.to_str();
+    }
+    if (number % 3 == 1) {
+        return "é" + number.to_str();
+    }
+    return number.to_str();
+}
+
+int StrKeys.number(str key) {
+    int from = 0;
+    if (key.starts_with("k")) {
+        from = 13;
+    } else if (key.starts_with("é")) {
+        from = 2;
+    }
+    return key.substr(from, key.size()).parse_int().or(-1);
+}
+
+/* A type of the program, in an order that no method of it has. */
+type Own {
+    int number;
+}
+
+type Backwards {
+}
+
+int Backwards.cmp(const Own left, const Own right) {
+    return right.number - left.number;
+}
+
+type OwnKeys {
+}
+
+Own OwnKeys.make(int number) {
+    return Own(number);
+}
+
+int OwnKeys.number(const Own key) {
+    return key.number;
+}
+
+void add_all<K>(Digest digest, sortedmap.SortedMap<K, int> map, Keys<K> keys) {
+    digest.add(map.size());
+    sortedmap.Cursor<K, int> entry = map.all();
+    while (entry.did_advance()) {
+        digest.add(keys.number(entry.key()));
+        digest.add(entry.value());
+    }
+    for (K key in map.keys()) {
+        digest.add(keys.number(key));
+    }
+    for (int value in map.values()) {
+        digest.add(value);
+    }
+}
+
+void add_key<K>(Digest digest, Option<K> key, Keys<K> keys) {
+    match (key) {
+        case Some(K found): {
+            digest.add(keys.number(found));
+        }
+        case None: {
+            digest.add(-1);
+        }
+    }
+}
+
+/* `count` operations on keys below `space`. The map grows for a while and
+ * shrinks for a while. */
+void run<K>(str name, Keys<K> keys, sort.Order<K> order, Random random, int space, int count) {
+    sortedmap.SortedMap<K, int> map = sortedmap.by(order);
+    Digest digest = Digest(0);
+    int peak = 0;
+    for (int step in 0 .. count) {
+        int choice = random.below(100);
+        int number = random.below(space);
+        K key = keys.make(number);
+        int sets = 50;
+        if (step / (space * 2) % 2 == 1) {
+            sets = 15;
+        }
+        if (choice < sets) {
+            map.set(key, step);
+            if (map.size() > peak) {
+                peak = map.size();
+            }
+        } else if (choice < 65) {
+            map.remove(key);
+        } else if (choice < 80) {
+            digest.add(map.get(key).or(-1));
+        } else if (choice < 85) {
+            digest.add(map.contains(key).to_str().size());
+        } else if (choice < 87) {
+            add_key(digest, map.first(), keys);
+            add_key(digest, map.last(), keys);
+        } else if (choice < 95) {
+            sortedmap.Cursor<K, int> entry = map.range(key, keys.make((number + random.below(60)) % space));
+            int steps = 0;
+            while (steps < 40 && entry.did_advance()) {
+                digest.add(keys.number(entry.key()));
+                digest.add(entry.value());
+                steps = steps + 1;
+            }
+            digest.add(steps);
+        } else if (choice < 98) {
+            // Changes the map between the steps, as far as a loop may.
+            sortedmap.Cursor<K, int> entry = map.range(key, keys.make((number + random.below(60)) % space));
+            int steps = 0;
+            while (steps < 20 && entry.did_advance()) {
+                int reached = keys.number(entry.key());
+                digest.add(reached);
+                if (random.below(2) == 0) {
+                    entry.remove();
+                } else {
+                    map.set(entry.key(), step);
+                    digest.add(entry.value());
+                }
+                steps = steps + 1;
+            }
+        } else if (random.below(space) == 0) {
+            map.clear();
+            peak = 0;
+        } else if (random.below(space) < 4) {
+            sortedmap.SortedMap<K, int> old = map;
+            map = map.copy();
+            old.clear();
+        }
+        if (step % (space * 4) == 0) {
+            add_all(digest, map, keys);
+            map.check(peak);
+        }
+    }
+    add_all(digest, map, keys);
+    print(name + " " + space.to_str() + ": " + digest.value.to_str() + " " + map.size().to_str());
+    for (K key in map.keys()) {
+        map.remove(key);
+        if (map.size() % 64 == 0 && map.size() < 2000) {
+            map.check(peak);
+        }
+    }
+    map.check(peak);
+}
+
+List<str> argv = os.arguments();
+Random random = Random(argv[1].parse_int().or(1));
+Keys<int> ints = IntKeys();
+Keys<str> texts = StrKeys();
+Keys<Own> owns = OwnKeys();
+sort.Order<int> by_number = sortedmap.int_order;
+sort.Order<str> by_text = sortedmap.str_order;
+sort.Order<Own> backwards = Backwards();
+/* One run for each kind of key and size of map. */
+int count = argv[2].parse_int().or(0) / 12;
+Array<int> spaces = [12, 100, 3000, 100_000];
+for (int space in spaces) {
+    run("int", ints, by_number, random, space, count);
+    run("str", texts, by_text, random, space, count);
+    run("own", owns, backwards, random, space, count);
+}

@@ -1136,6 +1136,31 @@ map is read from front to back more than it is searched: its entries lie next
 to each other in memory. Up to 8 entries it has no hash table and compares
 the key with each one. `Map` is the default for everything else.
 
+**A map in the order of its keys is `sortedmap.SortedMap<K, V>`**, from the
+standard library, not a type of the language. It has the methods of a `Map`,
+`first()`, `last()` and ranges, and is given the order of its keys as
+`sort.by` is:
+
+```c
+import sortedmap;
+
+sortedmap.SortedMap<str, int> ages = sortedmap.by(sortedmap.str_order);
+ages.set("mia", 41);
+ages.set("ben", 7);
+sortedmap.Cursor<str, int> entry = ages.range("a", "m");    // "m" is not in it
+while (entry.did_advance()) {                               // all() for every entry
+    print(entry.key() + " " + entry.value().to_str());
+}
+```
+
+The loop may replace values, and remove the entry it is at with
+`entry.remove()`; another key that comes or goes traps at the next step.
+`for (K key, V value in m)` is for the two built-in maps only. A copy is
+`ages.copy()`: `clone` goes one level deep (§3.3), which here gives a second
+name for the same entries. Because it holds an order, which is an interface, a
+SortedMap cannot be a `const` local or a module constant; a `const` parameter
+may be one. `lib/sortedmap.m31` has the details.
+
 ### 3.9a `FlatList`
 
 A `List<Point>` holds references: each point is an object of its own, somewhere

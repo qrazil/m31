@@ -1,0 +1,140 @@
+import sortedmap;
+
+/* lib/sortedmap.m31: a map in the order of its keys, and ranges of it. The
+ * random operations are in tests/sortedmap. */
+type City {
+    str name;
+    int people;
+}
+
+/* Two cities with as many people are one key. */
+int by_people(const City left, const City right) {
+    return sortedmap.int_order(left.people, right.people);
+}
+
+type Noisy {
+    str name;
+}
+
+void Noisy.drop() {
+    print("dropped " + name);
+}
+
+str shown(sortedmap.Cursor<str, int> entry) {
+    str text = "";
+    while (entry.did_advance()) {
+        text = text + entry.key() + "=" + entry.value().to_str() + " ";
+    }
+    return text + ".";
+}
+
+str or_none(Option<str> key) {
+    return key.or("none");
+}
+
+int total(const sortedmap.SortedMap<str, int> ages) {
+    int sum = 0;
+    sortedmap.Cursor<str, int> entry = ages.all();
+    while (entry.did_advance()) {
+        sum = sum + entry.value();
+    }
+    return sum + ages.size() + ages.get("ben").or(0);
+}
+
+sortedmap.SortedMap<str, int> ages = sortedmap.by(sortedmap.str_order);
+print(shown(ages.all()) + or_none(ages.first()) + or_none(ages.last()));
+ages.remove("nobody");
+ages.set("mia", 41);
+ages.set("ben", 7);
+ages.set("zoe", 30);
+ages.set("eve", 9);
+ages.set("ben", 8);
+print(shown(ages.all()));
+print(ages.size().to_str() + " " + or_none(ages.first()) + " " + or_none(ages.last()));
+print(ages.get("ben").or(0));
+print(ages.get("bea").is_some());
+print(ages.contains("eve"));
+print(ages.keys().join(","));
+print(ages.values()[3]);
+print(total(ages));
+/* The first end of a range is in it, the second is not. */
+print(shown(ages.range("ben", "mia")));
+print(shown(ages.range("c", "mib")));
+print(shown(ages.range("a", "b")));
+print(shown(ages.range("zoe", "ben")));
+print(shown(ages.range("zoe", "zz")));
+/* `copy` is a map of its own, `clone` a second name for the same entries. */
+sortedmap.SortedMap<str, int> other = ages.copy();
+sortedmap.SortedMap<str, int> same = clone(ages);
+ages.remove("eve");
+print(other.size().to_str() + " " + same.size().to_str() + " " + ages.size().to_str());
+/* Values may be replaced in a loop, and the entry it is at removed. */
+sortedmap.SortedMap<int, int> squares = sortedmap.by(sortedmap.int_order);
+for (int number in 0 .. 1000) {
+    squares.set(number * 7 % 1000, number);
+}
+sortedmap.Cursor<int, int> entry = squares.all();
+int steps = 0;
+int sum = 0;
+while (entry.did_advance()) {
+    steps = steps + 1;
+    if (entry.key() % 3 != 0) {
+        entry.remove();
+    } else {
+        squares.set(entry.key(), steps);
+        sum = sum + entry.value();
+    }
+}
+print(sum);
+print(steps.to_str() + " " + squares.size().to_str() + " " + squares.last().or(0).to_str());
+int expected = 0;
+for (int key in squares.keys()) {
+    if (key == expected) {
+        expected = expected + 3;
+    }
+}
+print(expected);
+entry = squares.range(0, 990);
+while (entry.did_advance()) {
+    entry.remove();
+}
+print(squares.keys().size());
+squares.clear();
+print(squares.size());
+squares.set(5, 5);
+print(squares.first().or(0));
+/* The ends of what an int can be, which `left - right` would not survive. */
+squares.set(9_223_372_036_854_775_807, 1);
+squares.set(-9_223_372_036_854_775_807, 2);
+print(squares.keys()[0]);
+/* Texts as `sort()` has them. */
+List<str> words = ["b", "", "abcdefgh", "abcdefghi", "abcdefgg", "é", "z", "ab", "abcdefgé", "12345678abcdefgh", "12345678abcdefgi"];
+sortedmap.SortedMap<str, bool> sorted = sortedmap.by(sortedmap.str_order);
+for (str word in words) {
+    sorted.set(word, true);
+}
+words.sort();
+print(sorted.keys().join(",") == words.join(","));
+/* A type of this file as key and value, and an order of its own. */
+sortedmap.SortedMap<City, City> cities = sortedmap.by(by_people);
+City small = City("small", 10);
+cities.set(small, small);
+cities.set(City("big", 90), City("twin of big", 90));
+cities.set(City("as small", 10), City("twin of small", 10));
+sortedmap.Cursor<City, City> city = cities.all();
+while (city.did_advance()) {
+    print(city.key().name + ": " + city.value().name);
+}
+sortedmap.SortedMap<int, int> down = sortedmap.by((int left, int right) => right - left);
+down.set(1, 1);
+down.set(2, 2);
+print(down.first().or(0));
+/* A value is released when its entry goes. */
+sortedmap.SortedMap<int, Noisy> noisy = sortedmap.by(sortedmap.int_order);
+noisy.set(1, Noisy("one"));
+noisy.set(2, Noisy("two"));
+noisy.set(1, Noisy("new one"));
+noisy.remove(2);
+print("removed");
+noisy.clear();
+print("cleared");

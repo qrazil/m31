@@ -1,0 +1,10 @@
+import sortedmap;
+
+/* A cursor is at no entry before the first step and after the last one. */
+sortedmap.SortedMap<int, int> squares = sortedmap.by(sortedmap.int_order);
+squares.set(3, 9);
+sortedmap.Cursor<int, int> entry = squares.all();
+while (entry.did_advance()) {
+    print(entry.value());
+}
+print(entry.key());

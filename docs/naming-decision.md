@@ -552,8 +552,8 @@ the same letter in two functions counts once per line:
     parameter, lambda parameter or field whose declared type is exactly
     `bool`, and a function or method that returns `bool`, is reported as a
     "boolean name" (suggestion `is_<name>`) unless it starts with one of the
-    eight prefixes. Exempt: `main`, the function words of §3.2 (`eq`, `ok`,
-    ...), `__` seam names, and anything in `--allow`. The lint cannot see a
+    eight prefixes. Exempt: `main`, `contains` as on the built-in collections, the
+    function words of §3.2 (`eq`, `ok`, ...), `__` seam names, and anything in `--allow`. The lint cannot see a
     yes/no question that is not typed `bool` (an `int` flag) and does not
     check that a `bool`-typed name is *right*, only that it is a question.
     Conversions are `to_x` and `from_x` (`Error.to_str()`).

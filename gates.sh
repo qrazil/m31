@@ -326,6 +326,8 @@ run "http byte ranges and serve_file" bash tests/http/test_range.sh
 run "channels are freed" bash tests/chan/test_chan_churn.sh
 # OrderedMap does what Python's dict does, order included.
 run "ordered map vs python3 dict" bash tests/ordered_map/test_dict.sh
+# lib/sortedmap.m31 does what a sorted list does, and keeps its tree's rules.
+run "sorted map vs python3 bisect" bash tests/sortedmap/test_bisect.sh
 # lib/encoding/json.m31 against the vendored JSONTestSuite (test_parsing):
 # every y_ accepted, every n_ rejected, i_ verdicts as pinned in
 # tests/json/expected_i.txt, nothing crashing or past 2 s.

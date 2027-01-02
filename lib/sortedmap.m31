@@ -1,0 +1,633 @@
+/* A map that keeps its entries in the order of their keys.
+ *
+ *   Map          built in, no order, the fastest to search
+ *   OrderedMap   built in, the order in which keys were first set
+ *   SortedMap    this module, the order of the keys, and ranges of them
+ *
+ *   sortedmap.SortedMap<str, int> ages = sortedmap.by(sortedmap.str_order);
+ *   ages.set("mia", 41);
+ *   ages.set("ben", 7);
+ *
+ *   sortedmap.Cursor<str, int> entry = ages.range("a", "m");  // not "m" itself
+ *   while (entry.did_advance()) {
+ *       print(entry.key() + " " + entry.value().to_str());
+ *   }
+ *
+ * The order is a `sort.Order<K>`, as for `sort.by`: a function's name, a
+ * lambda or an object. `int_order` and `str_order` are here for the two usual
+ * ones. Keys that the order calls equal are one key. The order must always
+ * give the same answer for the same keys, and must not change the map.
+ *
+ * What a `Map` does too has the same name and does the same. There is one
+ * difference: `clone(m)` copies one level, and here that is only the outer
+ * object, so it gives a second name for the same entries. `m.copy()` is what
+ * `clone` is for a `Map`.
+ *
+ * How it is made: a B+ tree. All entries are in the leaves, which are linked
+ * in order; the nodes above them only lead to the right leaf. A node is in a
+ * list of the tree, and nodes refer to each other by position there, so no
+ * type leads back to itself. What the tree promises, and tests/sortedmap
+ * checks:
+ *
+ *   - a node has HALF to CAPACITY keys (a leaf) or children (an inner node),
+ *     except for the root, which may have fewer;
+ *   - key `i` of an inner node is the first key under its child `i + 1`;
+ *   - all leaves are at one depth;
+ *   - a node that is no longer used waits in a list and is used again. */
+
+import sort;
+
+const int HALF = 32;
+const int CAPACITY = 64;
+/** A position in place of none. */
+const int NOWHERE = -1;
+
+type Leaf<K, V> {
+    List<K> keys = [];
+    List<V> values = [];
+    int next = -1;
+}
+
+/** Moves the entries of `source` from `start` on to the end. */
+void Leaf<K, V>.take(Leaf<K, V> source, int start) {
+    List<K> more_keys = source.keys;
+    List<V> more_values = source.values;
+    move(more_keys, start, keys);
+    move(more_values, start, values);
+}
+
+type Inner<K> {
+    List<K> keys = [];
+    List<int> children = [];
+}
+
+/** The same for the children of an inner node, and the keys from `start` on. */
+void Inner<K>.take(Inner<K> source, int start) {
+    List<K> more_keys = source.keys;
+    move(more_keys, start, keys);
+    List<int> more_children = source.children;
+    move(more_children, start, children);
+}
+
+/* A level is counted from the leaves, which are level 0. `changes` goes up
+ * whenever a key comes or goes. */
+type Tree<K, V> {
+    List<Leaf<K, V>> leaves;
+    List<Inner<K>> inners = [];
+    List<int> free_leaves = [];
+    List<int> free_inners = [];
+    int root = 0;
+    int height = 0;
+    int entry_count = 0;
+    int changes = 0;
+}
+
+int Tree<K, V>.take_leaf() {
+    if (free_leaves.size() > 0) {
+        return free_leaves.pop();
+    }
+    leaves.push(Leaf<K, V>());
+    return leaves.size() - 1;
+}
+
+int Tree<K, V>.take_inner() {
+    if (free_inners.size() > 0) {
+        return free_inners.pop();
+    }
+    inners.push(Inner<K>());
+    return inners.size() - 1;
+}
+
+/** Keys of a leaf, or children of an inner node. */
+int Tree<K, V>.fill(int node, int level) {
+    if (level == 0) {
+        return leaves[node].keys.size();
+    }
+    return inners[node].children.size();
+}
+
+int Tree<K, V>.first_leaf() {
+    int node = root;
+    for (int level in 0 .. height) {
+        node = inners[node].children[0];
+    }
+    return node;
+}
+
+/** Splits the full child `slot` of `parent` into two halves. `level` is the
+ * child's. */
+void Tree<K, V>.split(Inner<K> parent, int slot, int level) {
+    int added = 0;
+    if (level == 0) {
+        added = take_leaf();
+        Leaf<K, V> left = leaves[parent.children[slot]];
+        Leaf<K, V> right = leaves[added];
+        right.take(left, HALF);
+        right.next = left.next;
+        left.next = added;
+        parent.keys.insert(slot, right.keys[0]);
+    } else {
+        added = take_inner();
+        Inner<K> left_half = inners[parent.children[slot]];
+        Inner<K> right_half = inners[added];
+        right_half.take(left_half, HALF);
+        parent.keys.insert(slot, left_half.keys.pop());
+    }
+    parent.children.insert(slot + 1, added);
+}
+
+/** Puts the children `slot` and `slot + 1`, which have `HALF` each, into the
+ * first of them. */
+void Tree<K, V>.merge(Inner<K> parent, int slot, int level) {
+    int emptied = parent.children.remove_at(slot + 1);
+    if (level == 0) {
+        Leaf<K, V> left = leaves[parent.children[slot]];
+        Leaf<K, V> right = leaves[emptied];
+        left.take(right, 0);
+        left.next = right.next;
+        parent.keys.remove_at(slot);
+        free_leaves.push(emptied);
+    } else {
+        Inner<K> left_half = inners[parent.children[slot]];
+        Inner<K> right_half = inners[emptied];
+        left_half.keys.push(parent.keys.remove_at(slot));
+        left_half.take(right_half, 0);
+        free_inners.push(emptied);
+    }
+}
+
+/** Moves the last item of the child before `slot` to the child `slot`. */
+void Tree<K, V>.take_from_left(Inner<K> parent, int slot, int level) {
+    if (level == 0) {
+        Leaf<K, V> left = leaves[parent.children[slot - 1]];
+        Leaf<K, V> leaf = leaves[parent.children[slot]];
+        leaf.keys.insert(0, left.keys.pop());
+        leaf.values.insert(0, left.values.pop());
+        parent.keys[slot - 1] = leaf.keys[0];
+    } else {
+        Inner<K> before = inners[parent.children[slot - 1]];
+        Inner<K> inner = inners[parent.children[slot]];
+        inner.children.insert(0, before.children.pop());
+        inner.keys.insert(0, parent.keys[slot - 1]);
+        parent.keys[slot - 1] = before.keys.pop();
+    }
+}
+
+/** Moves the first item of the child after `slot` to the child `slot`. */
+void Tree<K, V>.take_from_right(Inner<K> parent, int slot, int level) {
+    if (level == 0) {
+        Leaf<K, V> leaf = leaves[parent.children[slot]];
+        Leaf<K, V> right = leaves[parent.children[slot + 1]];
+        leaf.keys.push(right.keys.remove_at(0));
+        leaf.values.push(right.values.remove_at(0));
+        parent.keys[slot] = right.keys[0];
+    } else {
+        Inner<K> inner = inners[parent.children[slot]];
+        Inner<K> after = inners[parent.children[slot + 1]];
+        inner.children.push(after.children.remove_at(0));
+        inner.keys.push(parent.keys[slot]);
+        parent.keys[slot] = after.keys.remove_at(0);
+    }
+}
+
+/** Gives the child `slot` more than `HALF`, so that one can be taken from it.
+ * Returns where the child is after that. */
+int Tree<K, V>.make_spare(Inner<K> parent, int slot, int level) {
+    if (fill(parent.children[slot], level) > HALF) {
+        return slot;
+    }
+    if (slot > 0 && fill(parent.children[slot - 1], level) > HALF) {
+        take_from_left(parent, slot, level);
+        return slot;
+    }
+    if (slot + 1 < parent.children.size() && fill(parent.children[slot + 1], level) > HALF) {
+        take_from_right(parent, slot, level);
+        return slot;
+    }
+    if (slot > 0) {
+        merge(parent, slot - 1, level);
+        return slot - 1;
+    }
+    merge(parent, slot, level);
+    return slot;
+}
+
+pub type SortedMap<K, V> {
+    sort.Order<K> order;
+    Tree<K, V> tree;
+}
+
+/** The position of the leaf that has `key`, if any has. */
+int SortedMap<K, V>.leaf_for(K key) {
+    int node = tree.root;
+    for (int level in 0 .. tree.height) {
+        Inner<K> inner = tree.inners[node];
+        node = inner.children[count_up_to(inner.keys, key, order)];
+    }
+    return node;
+}
+
+/** Where `key` is in `keys`, or `NOWHERE`. */
+int SortedMap<K, V>.place_of(List<K> keys, K key) {
+    int count = count_up_to(keys, key, order);
+    if (count > 0 && order.cmp(keys[count - 1], key) == 0) {
+        return count - 1;
+    }
+    return NOWHERE;
+}
+
+/** The number of entries. */
+pub int SortedMap<K, V>.size() {
+    return tree.entry_count;
+}
+
+/** The value of `key`, or `None`. */
+pub Option<V> SortedMap<K, V>.get(K key) {
+    Leaf<K, V> leaf = tree.leaves[leaf_for(key)];
+    int place = place_of(leaf.keys, key);
+    if (place == NOWHERE) {
+        return Option<V>.None;
+    }
+    return Option<V>.Some(leaf.values[place]);
+}
+
+/** Whether there is an entry for `key`. */
+pub bool SortedMap<K, V>.contains(K key) {
+    return place_of(tree.leaves[leaf_for(key)].keys, key) != NOWHERE;
+}
+
+/** Inserts, or replaces the value of a key that is there. */
+pub void SortedMap<K, V>.set(K key, V value) {
+    Leaf<K, V> leaf = tree.leaves[leaf_for(key)];
+    int count = count_up_to(leaf.keys, key, order);
+    if (count > 0 && order.cmp(leaf.keys[count - 1], key) == 0) {
+        leaf.values[count - 1] = value;
+        return;
+    }
+    if (leaf.keys.size() == CAPACITY) {
+        leaf = tree.leaves[split_towards(key)];
+        count = count_up_to(leaf.keys, key, order);
+    }
+    leaf.keys.insert(count, key);
+    leaf.values.insert(count, value);
+    tree.entry_count = tree.entry_count + 1;
+    tree.changes = tree.changes + 1;
+}
+
+/** Splits every full node on the way to the leaf for `key`, and returns that
+ * leaf. From the root down, so there is room in the parent for what a split
+ * adds to it. */
+int SortedMap<K, V>.split_towards(K key) {
+    if (tree.fill(tree.root, tree.height) == CAPACITY) {
+        int top = tree.take_inner();
+        tree.inners[top].children.push(tree.root);
+        tree.split(tree.inners[top], 0, tree.height);
+        tree.root = top;
+        tree.height = tree.height + 1;
+    }
+    int node = tree.root;
+    for (int step in 1 .. tree.height + 1) {
+        int level = tree.height - step;
+        Inner<K> inner = tree.inners[node];
+        int slot = count_up_to(inner.keys, key, order);
+        if (tree.fill(inner.children[slot], level) == CAPACITY) {
+            tree.split(inner, slot, level);
+            if (order.cmp(inner.keys[slot], key) <= 0) {
+                slot = slot + 1;
+            }
+        }
+        node = inner.children[slot];
+    }
+    return node;
+}
+
+/** Deletes the entry of `key`, if there is one. */
+pub void SortedMap<K, V>.remove(K key) {
+    Leaf<K, V> leaf = tree.leaves[leaf_for(key)];
+    int place = place_of(leaf.keys, key);
+    if (place == NOWHERE) {
+        return;
+    }
+    if (leaf.keys.size() == HALF && tree.height > 0) {
+        leaf = tree.leaves[spare_towards(key)];
+        place = place_of(leaf.keys, key);
+    }
+    if (place == 0 && tree.height > 0) {
+        replace_above(key, leaf.keys[1]);
+    }
+    tree.entry_count = tree.entry_count - 1;
+    tree.changes = tree.changes + 1;
+    leaf.keys.remove_at(place);
+    leaf.values.remove_at(place);
+}
+
+/** Gives every node on the way to the leaf for `key` more than it must have,
+ * so that each can lose one, and returns that leaf. */
+int SortedMap<K, V>.spare_towards(K key) {
+    int node = tree.root;
+    for (int step in 1 .. tree.height + 1) {
+        Inner<K> inner = tree.inners[node];
+        int slot = count_up_to(inner.keys, key, order);
+        node = inner.children[tree.make_spare(inner, slot, tree.height - step)];
+    }
+    if (tree.inners[tree.root].children.size() == 1) {
+        int emptied = tree.root;
+        tree.root = tree.inners[emptied].children.pop();
+        tree.height = tree.height - 1;
+        tree.free_inners.push(emptied);
+    }
+    return node;
+}
+
+/** Puts `key` where an inner node has `old`. */
+void SortedMap<K, V>.replace_above(K old, K key) {
+    int node = tree.root;
+    for (int level in 0 .. tree.height) {
+        Inner<K> inner = tree.inners[node];
+        int slot = count_up_to(inner.keys, old, order);
+        if (slot > 0 && order.cmp(inner.keys[slot - 1], old) == 0) {
+            inner.keys[slot - 1] = key;
+            return;
+        }
+        node = inner.children[slot];
+    }
+}
+
+/** Removes every entry. */
+pub void SortedMap<K, V>.clear() {
+    /* The old tree is released at the end, when the map is empty already:
+     * a destructor in it may use the map. */
+    List<Leaf<K, V>> old_leaves = tree.leaves;
+    List<Inner<K>> old_inners = tree.inners;
+    tree.leaves = [Leaf<K, V>()];
+    tree.inners = [];
+    tree.free_leaves = [];
+    tree.free_inners = [];
+    tree.root = 0;
+    tree.height = 0;
+    tree.entry_count = 0;
+    tree.changes = tree.changes + 1;
+}
+
+/** A map of its own with the same keys and values. */
+pub SortedMap<K, V> SortedMap<K, V>.copy() {
+    Tree<K, V> other = Tree<K, V>([], root: tree.root, height: tree.height, entry_count: tree.entry_count, free_leaves: clone(tree.free_leaves), free_inners: clone(tree.free_inners));
+    for (Leaf<K, V> leaf in tree.leaves) {
+        other.leaves.push(Leaf<K, V>(keys: clone(leaf.keys), values: clone(leaf.values), next: leaf.next));
+    }
+    for (Inner<K> inner in tree.inners) {
+        other.inners.push(Inner<K>(keys: clone(inner.keys), children: clone(inner.children)));
+    }
+    return SortedMap<K, V>(order, other);
+}
+
+/** A new list of the keys, in order. */
+pub List<K> SortedMap<K, V>.keys() {
+    List<K> found = [];
+    int node = tree.first_leaf();
+    while (node != NOWHERE) {
+        for (K item in tree.leaves[node].keys) {
+            found.push(item);
+        }
+        node = tree.leaves[node].next;
+    }
+    return found;
+}
+
+/** A new list of the values, in the order of their keys. */
+pub List<V> SortedMap<K, V>.values() {
+    List<V> found = [];
+    int node = tree.first_leaf();
+    while (node != NOWHERE) {
+        for (V item in tree.leaves[node].values) {
+            found.push(item);
+        }
+        node = tree.leaves[node].next;
+    }
+    return found;
+}
+
+/** The smallest key, or `None` in an empty map. */
+pub Option<K> SortedMap<K, V>.first() {
+    List<K> keys = tree.leaves[tree.first_leaf()].keys;
+    if (keys.size() == 0) {
+        return Option<K>.None;
+    }
+    return Option<K>.Some(keys[0]);
+}
+
+/** The largest key, or `None` in an empty map. */
+pub Option<K> SortedMap<K, V>.last() {
+    int node = tree.root;
+    for (int level in 0 .. tree.height) {
+        List<int> children = tree.inners[node].children;
+        node = children[children.size() - 1];
+    }
+    List<K> keys = tree.leaves[node].keys;
+    if (keys.size() == 0) {
+        return Option<K>.None;
+    }
+    return Option<K>.Some(keys[keys.size() - 1]);
+}
+
+/** Goes over every entry, in order. */
+pub Cursor<K, V> SortedMap<K, V>.all() {
+    return Cursor<K, V>(this, Option<K>.None, Option<K>.None);
+}
+
+/** Goes over the entries from `from`, included, up to `until`, **not** included.
+ * Neither has to be in the map. Where `until` is not behind `from` there are
+ * none. */
+pub Cursor<K, V> SortedMap<K, V>.range(K from, K until) {
+    return Cursor<K, V>(this, Option<K>.Some(from), Option<K>.Some(until));
+}
+
+/** An empty map whose keys are sorted by `order`. */
+pub SortedMap<K, V> by<K, V>(sort.Order<K> order) {
+    return SortedMap<K, V>(order, Tree<K, V>([Leaf<K, V>()]));
+}
+
+/** The order of numbers. */
+pub int int_order(int left, int right) {
+    if (left < right) {
+        return -1;
+    }
+    if (left > right) {
+        return 1;
+    }
+    return 0;
+}
+
+/** The order that `sort()` gives to texts: by their bytes, and a text before
+ * the ones that it begins. */
+pub int str_order(str left, str right) {
+    int shared = left.size();
+    if (right.size() < shared) {
+        shared = right.size();
+    }
+    int offset = 0;
+    while (offset + 8 <= shared) {
+        int left_word = left.word_at(offset);
+        int right_word = right.word_at(offset);
+        if (left_word != right_word) {
+            // Byte `offset` is the lowest, so the first difference is as well.
+            int shift = (left_word ^ right_word).trailing_zeros() & 56;
+            return ((left_word >> shift) & 255) - ((right_word >> shift) & 255);
+        }
+        offset = offset + 8;
+    }
+    while (offset < shared) {
+        int difference = left.byte_at(offset) - right.byte_at(offset);
+        if (difference != 0) {
+            return difference;
+        }
+        offset = offset + 1;
+    }
+    return left.size() - right.size();
+}
+
+/** How many of the sorted `keys` are `key` or come before it. */
+int count_up_to<K>(List<K> keys, K key, sort.Order<K> order) {
+    int low = 0;
+    int high = keys.size();
+    while (low < high) {
+        int middle = (low + high) >> 1;
+        if (order.cmp(keys[middle], key) <= 0) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+/** How many of the sorted `keys` come before `key`. */
+int count_before<K>(List<K> keys, K key, sort.Order<K> order) {
+    int count = count_up_to(keys, key, order);
+    if (count > 0 && order.cmp(keys[count - 1], key) == 0) {
+        return count - 1;
+    }
+    return count;
+}
+
+/** Moves the items of `source` from `start` on to the end of `target`. */
+void move<T>(List<T> source, int start, List<T> target) {
+    for (int i in start .. source.size()) {
+        target.push(source[i]);
+    }
+    while (source.size() > start) {
+        source.pop();
+    }
+}
+
+/** A place in a map, for a loop:
+ *
+ *     while (entry.did_advance()) { .. entry.key() .. entry.value() .. }
+ *
+ * It is one object for the whole loop, and a step allocates nothing. In the
+ * loop a value may be replaced, `map.set(entry.key(), ..)`, and the entry it
+ * is at may be removed, `entry.remove()`. Where a key comes or goes in another
+ * way the next step traps: collect such changes and make them afterwards. */
+pub type Cursor<K, V> {
+    SortedMap<K, V> map;
+    /** The key to begin with, if it is not the first one. */
+    Option<K> from;
+    Option<K> until;
+    /** A position in the tree: a cursor that kept the leaf itself could not go
+     * over a `const` map. */
+    int leaf = NOWHERE;
+    /** The place in the leaf, and where the range ends there. */
+    int place = NOWHERE;
+    int stop = 0;
+    /** `Tree.changes` when `leaf`, `place` and `stop` were found. */
+    int changes = 0;
+    bool is_at_entry = false;
+}
+
+/** Goes to the next entry, the first time to the first one. False when there
+ * is none. */
+pub bool Cursor<K, V>.did_advance() {
+    if (leaf == NOWHERE) {
+        find_first();
+    } else if (changes != map.tree.changes) {
+        trap("sortedmap: the map got or lost a key while a cursor goes over it; only `remove()` of the cursor may do that");
+    }
+    place = place + 1;
+    while (place >= stop) {
+        int next = map.tree.leaves[leaf].next;
+        if (stop < map.tree.leaves[leaf].keys.size() || next == NOWHERE) {
+            place = stop;
+            is_at_entry = false;
+            return false;
+        }
+        leaf = next;
+        place = 0;
+        find_stop();
+    }
+    is_at_entry = true;
+    return true;
+}
+
+/** Goes to just before the first entry. */
+void Cursor<K, V>.find_first() {
+    changes = map.tree.changes;
+    match (from) {
+        case Some(K key): {
+            leaf = map.leaf_for(key);
+            place = count_before(map.tree.leaves[leaf].keys, key, map.order) - 1;
+        }
+        case None: {
+            leaf = map.tree.first_leaf();
+        }
+    }
+    find_stop();
+}
+
+void Cursor<K, V>.find_stop() {
+    List<K> keys = map.tree.leaves[leaf].keys;
+    stop = keys.size();
+    match (until) {
+        case Some(K key): {
+            if (stop > 0 && map.order.cmp(keys[stop - 1], key) >= 0) {
+                stop = count_before(keys, key, map.order);
+            }
+        }
+        case None: {
+        }
+    }
+}
+
+/** Traps unless the cursor is at an entry of the map. */
+void Cursor<K, V>.must_be_at_entry() {
+    if (!is_at_entry || changes != map.tree.changes) {
+        trap("sortedmap: the cursor is at no entry; `did_advance()` has to say true first");
+    }
+}
+
+/** The key of the entry. Traps where the last `did_advance()` was not true,
+ * and after the entry was removed. */
+pub K Cursor<K, V>.key() {
+    must_be_at_entry();
+    return map.tree.leaves[leaf].keys[place];
+}
+
+/** The value of the entry, as it is now. Traps where `key()` does. */
+pub V Cursor<K, V>.value() {
+    must_be_at_entry();
+    return map.tree.leaves[leaf].values[place];
+}
+
+/** Deletes the entry from the map. The next `did_advance()` goes to the one
+ * behind it. */
+pub void Cursor<K, V>.remove() {
+    delete(key());
+}
+
+void Cursor<K, V>.delete(K key) {
+    map.remove(key);
+    changes = map.tree.changes;
+    is_at_entry = false;
+    leaf = map.leaf_for(key);
+    place = count_up_to(map.tree.leaves[leaf].keys, key, map.order) - 1;
+    find_stop();
+}

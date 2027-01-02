@@ -42,6 +42,16 @@ change landed on master.
   change the element (reference.md §5.5). The variable itself still cannot be
   assigned, and where the collection is `const` the change is an error.
 
+### Added (sortedmap)
+
+- **`SortedMap<K, V>` of the new module `sortedmap`** keeps its entries in the
+  order of their keys (reference.md §3.9). It has the methods of a `Map`,
+  `first`, `last`, `copy`, and cursors over all entries or a range from one key
+  up to another. The order is passed in as for `sort.by`; `int_order` and
+  `str_order` are in the module.
+- `m31c -lint` accepts `contains` as the name of a yes/no function, since the
+  built-in collections have it.
+
 ### Added (projects)
 
 - **`m31c -init` also writes `./dev`**, with the verbs help, build, test, fmt,
