@@ -1,0 +1,3 @@
+int count = 31;
+print(1.rotl32(count));
+print(1.rotr32(count + 1));

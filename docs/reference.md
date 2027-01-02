@@ -2656,6 +2656,7 @@ the language (`lib/__text.m31`); the rest of this table is the runtime.
 | `v.to_str()` | on `int`, `float` and `bool` (§6.6) |
 | `a.wrapping_add(b)`, `a.wrapping_sub(b)`, `a.wrapping_mul(b)` | `int`: two's-complement, modulo 2^64; never trap |
 | `a.unsigned_mul_high(b)` | `int`: the high 64 bits of the 128-bit product of the two bit patterns read as unsigned; never traps (preview). The low 64 are `a.wrapping_mul(b)` |
+| `a.rotr32(n)`, `a.rotl32(n)` | `int`: the low 32 bits of `a` rotated right or left by `n`, an `int`; the bits above them are ignored, and the result is in `0 .. 2^32 - 1`. **Traps** if `n` is outside `0 .. 31` |
 | `f.to_bits()` | `float` → `int`: the IEEE-754 bit pattern |
 | `f.to_fixed(places)` | `float` → `str` with exactly `places` digits after the point, correctly rounded from the exact binary value, ties to even: CPython's `format(f, f'.{places}f')`, so `2.675.to_fixed(2)` is `2.67`. Never an exponent; no point when `places` is 0; `nan`, `inf`, `-inf`; a negative sign survives rounding to zero. **Traps** if `places < 0`. Written in the language (`lib/__floatfmt.m31`); on an `int`, convert first: `float(n).to_fixed(2)` |
 | `float.from_bits(n)` | `int` → `float`: the inverse, every pattern accepted |

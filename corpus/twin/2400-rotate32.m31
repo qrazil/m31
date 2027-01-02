@@ -1,0 +1,14 @@
+// `rotr32` and `rotl32` for a million random numbers and counts.
+int state = 12345;
+int hash = 0xcbf29ce484222325;
+for (int step in 0 .. 1000000) {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    int count = (state >> 40) & 31;
+    hash = (hash ^ state.rotr32(count)).wrapping_mul(0x100000001b3);
+    hash = (hash ^ state.rotl32(count)).wrapping_mul(0x100000001b3);
+}
+print(hash);
+for (int count in 0 .. 32) {
+    print(0x8000_0001.rotr32(count));
+    print((-2).rotl32(count));
+}

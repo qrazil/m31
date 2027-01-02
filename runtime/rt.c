@@ -3207,7 +3207,8 @@ static inline void map_store(Obj *o, int64_t i, bool found, int64_t k, int64_t v
  * probes too, so a `set` is marked across the rehash as well as the probe.
  *
  * `get` and `has` change nothing but are marked all the same: they hold an
- * index across program code exactly as `set` does. */
+ * index across program code exactly as `set` does. After rt_map_find the
+ * index is good until the program runs again: `get` reads the value at once. */
 static inline void map_put(Obj *o, int64_t k, int64_t v, int64_t vt) {
     rt_check_mutable(o);
     bool guard = rc_guard_take(o, RC_F_PROBING);
@@ -3238,35 +3239,19 @@ void rt_map_set2(Obj *o, int64_t k, RtIface v) {
     map_put(o, k, (int64_t)(intptr_t)v.o, (int64_t)(intptr_t)v.vt);
 }
 
-/* The slot `k` is in; a trap if there is none. */
-static inline const MapSlot *map_at(Obj *o, int64_t k) {
+/* The slot `k` is in, for rt_map_val_at, or -1. */
+int64_t rt_map_find(Obj *o, int64_t k) {
     Map *m = (Map *)o;
-    if (m->cap == 0) rt_trap("key not in map");
+    if (m->cap == 0) return -1;
     bool guard = rc_guard_take(o, RC_F_PROBING);
     bool found;
     int64_t i = map_probe(m, k, &found);
-    if (!found) rt_trap("key not in map");
     rc_guard_drop(o, RC_F_PROBING, guard);
-    return &m->slots[i];
-}
-
-int64_t rt_map_get(Obj *o, int64_t k) {
-    return map_at(o, k)->v;
-}
-
-RtIface rt_map_get2(Obj *o, int64_t k) {
-    const MapSlot *s = map_at(o, k);
-    return (RtIface){ (Obj *)(intptr_t)s->v, (const RtVt *)(intptr_t)s->vt };
+    return found ? i : -1;
 }
 
 bool rt_map_has(Obj *o, int64_t k) {
-    Map *m = (Map *)o;
-    if (m->cap == 0) return false;
-    bool guard = rc_guard_take(o, RC_F_PROBING);
-    bool found;
-    map_probe(m, k, &found);
-    rc_guard_drop(o, RC_F_PROBING, guard);
-    return found;
+    return rt_map_find(o, k) >= 0;
 }
 
 /* Entry `i` goes. The mark comes off in here, as in map_store. */
@@ -3592,7 +3577,7 @@ void rt_insmap_set2(Obj *o, int64_t k, RtIface v) {
     insmap_put(o, k, (int64_t)(intptr_t)v.o, (int64_t)(intptr_t)v.vt);
 }
 
-static inline int64_t insmap_at(Obj *o, int64_t k) {
+int64_t rt_insmap_find(Obj *o, int64_t k) {
     bool guard = rc_guard_take(o, RC_F_PROBING);
     uint32_t h;
     int64_t i = insmap_find((const Map *)o, k, &h);
@@ -3600,21 +3585,8 @@ static inline int64_t insmap_at(Obj *o, int64_t k) {
     return i;
 }
 
-int64_t rt_insmap_get(Obj *o, int64_t k) {
-    int64_t i = insmap_at(o, k);
-    if (i < 0) rt_trap("key not in map");
-    return ((Map *)o)->slots[i].v;
-}
-
-RtIface rt_insmap_get2(Obj *o, int64_t k) {
-    int64_t i = insmap_at(o, k);
-    if (i < 0) rt_trap("key not in map");
-    const MapSlot *s = &((Map *)o)->slots[i];
-    return slot_iface(s->v, (int64_t)s->vt);
-}
-
 bool rt_insmap_has(Obj *o, int64_t k) {
-    return insmap_at(o, k) >= 0;
+    return rt_insmap_find(o, k) >= 0;
 }
 
 void rt_insmap_remove(Obj *o, int64_t k) {

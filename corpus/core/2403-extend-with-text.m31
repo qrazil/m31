@@ -1,0 +1,21 @@
+// `b.extend(text.to_bytes())` takes the bytes of the text, whatever it is.
+str name(int number) {
+    return "n" + number.to_str();
+}
+
+bytes out = [];
+out.extend("héllo ".to_bytes());
+str text = "a longer text";
+out.extend(text.to_bytes());
+out.extend(text.substr(1, 4).to_bytes());
+out.extend(name(7).to_bytes());
+out.extend(("x" + name(8)).to_bytes());
+out.extend("".to_bytes());
+bytes copy = text.to_bytes();
+out.extend(copy);
+out.extend(copy);
+match (out.utf8()) {
+    case Some(str all): { print(all); }
+    case None: { print("not text"); }
+}
+print(copy.size());

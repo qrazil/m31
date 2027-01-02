@@ -351,7 +351,7 @@ pub const KEEPS_FIRST: &[&str] = &[
     "rt_map_clone",
     "rt_map_end",
     "rt_map_enter",
-    "rt_map_get",
+    "rt_map_find",
     "rt_map_has",
     "rt_map_key_at",
     "rt_map_keys",

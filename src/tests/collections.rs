@@ -123,3 +123,20 @@ fn a_bytes_literal_builds_through_push() {
     assert!(out.contains("rt_bytes_new"), "{out}");
     assert_eq!(out.matches("rt_bytes_push").count(), 2, "{out}");
 }
+
+#[test]
+fn get_looks_for_the_key_once() {
+    let out = ir("Map<str, int> m = {}; match (m.get(\"a\")) { case Some(int n): { print(n); } case None: {} }");
+    assert_eq!(out.matches("rt_map_find(").count(), 1, "{out}");
+    assert!(!out.contains("rt_map_has("), "{out}");
+}
+
+#[test]
+fn extending_bytes_with_a_text_copies_it_once() {
+    let out =
+        ir("bytes b = []; str s = str(1); b.extend(s.to_bytes()); b.extend((s + s).to_bytes());");
+    assert!(!out.contains("rt_str_to_bytes"), "{out}");
+    assert_eq!(out.matches("rt_bytes_extend_str(").count(), 2, "{out}");
+    let out = ir("bytes b = []; bytes c = \"x\".to_bytes(); b.extend(c);");
+    assert!(out.contains("rt_str_to_bytes"), "{out}");
+}

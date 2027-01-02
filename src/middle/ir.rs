@@ -239,6 +239,9 @@ pub enum ArithOp {
     WrapMul,
     /// The high 64 bits of the unsigned 128-bit product.
     UMulHigh,
+    /// A rotate of the low 32 bits; a count outside 0..31 traps.
+    Rotr32,
+    Rotl32,
     /// An operation above that src/middle/prove.rs showed cannot trap.
     Plain(PlainOp),
 }
@@ -309,8 +312,13 @@ impl ArithOp {
             ArithOp::And | ArithOp::Or | ArithOp::Xor | ArithOp::Shl | ArithOp::Shr => {
                 unreachable!("bit operations have no float form")
             }
-            ArithOp::WrapAdd | ArithOp::WrapSub | ArithOp::WrapMul | ArithOp::UMulHigh => {
-                unreachable!("wrapping operations have no float form")
+            ArithOp::WrapAdd
+            | ArithOp::WrapSub
+            | ArithOp::WrapMul
+            | ArithOp::UMulHigh
+            | ArithOp::Rotr32
+            | ArithOp::Rotl32 => {
+                unreachable!("an int's methods have no float form")
             }
             ArithOp::Plain(_) => unreachable!("only an int operation has a check to lose"),
         }
@@ -332,6 +340,8 @@ impl ArithOp {
             ArithOp::WrapSub => "rt_wrapping_sub",
             ArithOp::WrapMul => "rt_wrapping_mul",
             ArithOp::UMulHigh => "rt_unsigned_mul_high",
+            ArithOp::Rotr32 => "rt_rotr32",
+            ArithOp::Rotl32 => "rt_rotl32",
             ArithOp::Plain(p) => match p {
                 PlainOp::Add => "rt_plain_add",
                 PlainOp::Sub => "rt_plain_sub",
@@ -940,7 +950,7 @@ pub fn rt_call_allocates(func: &str) -> bool {
         "rt_flat_truncate",
         "rt_flat_use",
         "rt_array_put",
-        "rt_map_get",
+        "rt_map_find",
         "rt_map_has",
         "rt_map_set",
         "rt_map_remove",
@@ -1527,10 +1537,8 @@ impl Module {
                     ("rt_map_val_at", Rt::Map(t) | Rt::OrderedMap(t)) => {
                         dst.iter().map(|d| (*d, field(t, 1))).collect()
                     }
-                    ("rt_map_get", Rt::Map(t) | Rt::OrderedMap(t)) => {
-                        let mut out = vec![(args[1], field(t, 0))];
-                        out.extend(dst.iter().map(|d| (*d, field(t, 1))));
-                        out
+                    ("rt_map_find", Rt::Map(t) | Rt::OrderedMap(t)) => {
+                        vec![(args[1], field(t, 0))]
                     }
                     _ => Vec::new(),
                 }
@@ -1794,6 +1802,8 @@ fn show_inst(i: &Inst) -> String {
                 ArithOp::WrapSub => "wsub",
                 ArithOp::WrapMul => "wmul",
                 ArithOp::UMulHigh => "umulh",
+                ArithOp::Rotr32 => "rotr32",
+                ArithOp::Rotl32 => "rotl32",
                 ArithOp::Plain(p) => match p {
                     PlainOp::Add => "iadd.plain",
                     PlainOp::Sub => "isub.plain",
