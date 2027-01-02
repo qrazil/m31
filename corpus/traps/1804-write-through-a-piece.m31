@@ -1,0 +1,7 @@
+// A function cannot see that what it gets is a piece, so the runtime says it.
+void blank(bytes b) {
+    b[0] = 0;
+}
+
+bytes source = [1, 2, 3];
+blank(source.substr(1, 3));

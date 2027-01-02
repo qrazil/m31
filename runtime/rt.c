@@ -279,9 +279,13 @@ static void rc_release(Obj *o, const TypeInfo *ty) {
             arena_end(rt_arena_of(o));
             return;
         }
-        /* A piece gives up its source. Not a drop function: every str would
-         * then pay for the call. */
-        rc_dec(((StrPiece *)o)->owner, ty);
+        /* A piece gives up its source. Not a drop function for a str: every
+         * one would then pay for the call. */
+        if (ty == &rt_str_type) {
+            rc_dec(((StrPiece *)o)->owner, ty);
+        } else {
+            ty->drop(o);
+        }
     } else if (ty->drop != NULL) {
         ty->drop(o);
     }
@@ -538,6 +542,8 @@ typedef struct {
 #define RC_HELD_BITS (RC_F_FROZEN | RC_F_HELD)
 
 static inline Obj *flat_item(const Flat *l, int64_t i);
+static bool holds_any(const Obj *o, const TypeInfo *ty);
+static void walk_held(Obj *o, const TypeInfo *ty, VisitFn visit, void *ctx);
 
 static void held_visit(void *ctx, Obj *c, const TypeInfo *ty) {
     Held **hp = (Held **)ctx;
@@ -560,7 +566,7 @@ int64_t rt_freeze_enter(Obj *o, const TypeInfo *ty) {
     /* An immortal object always has RC_F_FROZEN set too. */
     if (o == NULL || (o->flags & RC_F_FROZEN) != 0 || ty == &rt_str_type) return 0;
     o->flags |= RC_HELD_BITS;
-    if (ty->walk == NULL) return 1;
+    if (!holds_any(o, ty)) return 1;
     Held *h = malloc(sizeof(Held) + 16 * sizeof(RtTyped));
     if (h == NULL) rt_trap("out of memory");
     h->len = 1;
@@ -572,8 +578,8 @@ int64_t rt_freeze_enter(Obj *o, const TypeInfo *ty) {
             /* Its items are objects to whoever changes one. */
             const Flat *l = (const Flat *)cur.o;
             for (int64_t k = 0; k < l->len; k++) held_visit(&h, flat_item(l, k), l->elem);
-        } else if (cur.ty->walk != NULL) {
-            cur.ty->walk(cur.o, held_visit, &h);
+        } else {
+            walk_held(cur.o, cur.ty, held_visit, &h);
         }
     }
     if (h->len == 1) {
@@ -613,7 +619,85 @@ RT_MEM_OUTLINE Obj *rt_alloc(size_t size, const TypeInfo *ty) {
     return o;
 }
 
+/* --- pieces (rt.h, RtPieces) ---------------------------------------------- */
+
+static RtPieces *pieces_of(Obj *o, const TypeInfo *ty) {
+    return ty == &rt_bytes_type ? &((Bytes *)o)->pieces : &((Lst *)o)->pieces;
+}
+
+/* What a piece was cut from, and NULL for any other object. */
+static Obj *piece_owner(const Obj *o, const TypeInfo *ty) {
+    if ((o->flags & RC_F_PIECE) == 0) return NULL;
+    return ty == &rt_str_type ? ((const StrPiece *)o)->owner : pieces_of((Obj *)o, ty)->owner;
+}
+
+/* Whether `o` may hold a reference. Not a question for its type alone: bytes
+ * and a list of values hold none, and a piece of one holds its source. */
+static bool holds_any(const Obj *o, const TypeInfo *ty) {
+    return ty->walk != NULL || (o->flags & RC_F_PIECE) != 0;
+}
+
+/* Every reference `o` holds. Those in a piece's slots are its source's. */
+static void walk_held(Obj *o, const TypeInfo *ty, VisitFn visit, void *ctx) {
+    Obj *owner = piece_owner(o, ty);
+    if (owner != NULL) {
+        visit(ctx, owner, ty);
+    } else if (ty->walk != NULL) {
+        ty->walk(o, visit, ctx);
+    }
+}
+
+/* The source of the piece `o` has one piece less. Its reference is another
+ * matter, and released after this. */
+static void piece_uncount(Obj *o, const TypeInfo *ty) {
+    Obj *owner = pieces_of(o, ty)->owner;
+    if ((owner->flags & RC_F_IMMORTAL) != 0) return;
+    RtPieces *src = pieces_of(owner, ty);
+    if (--src->count == 0) src->end = 0;
+}
+
+/* The whole drop function of a piece. */
+static void piece_drop(Obj *o, const TypeInfo *ty) {
+    piece_uncount(o, ty);
+    rc_dec(pieces_of(o, ty)->owner, ty);
+}
+
+/* Before anything at or behind `from` is removed from a source, or moved to
+ * the front. A piece would show other elements afterwards, or memory that is
+ * no longer there. */
+static inline void pieces_allow(const RtPieces *src, int64_t from) {
+    if (__builtin_expect(from < src->end, 0)) {
+        rt_trap("cannot remove what a piece (of slice, substr, trim or split) still refers to; "
+                "clone the piece, or let it end first");
+    }
+}
+
 #include "arena.c"
+
+/* `p`, new and empty, becomes a piece of `o`: from slot or byte `off` of it on,
+ * up to its element `end`. */
+static Obj *piece_make(Obj *p, Obj *o, const TypeInfo *ty, int64_t off, int64_t end) {
+    RtPieces *its = pieces_of(p, ty);
+    Obj *owner = piece_owner(o, ty);
+    if (owner == NULL) {
+        owner = o;
+    } else {
+        int64_t before = pieces_of(o, ty)->off;
+        off += before;
+        end += ty == &rt_bytes_type ? before : before / (((Lst *)o)->elem == &rt_iface_type ? 2 : 1);
+    }
+    p->flags |= RC_F_PIECE;
+    its->owner = owner;
+    its->off = off;
+    if ((owner->flags & RC_F_IMMORTAL) != 0) return p;
+    RtPieces *src = pieces_of(owner, ty);
+    src->count++;
+    if (end > src->end) src->end = end;
+    rc_inc(owner);
+    rt_arena_hold(p, ty, owner, ty);
+    HW_ONLY(if (hw_watching()) hw_hold(p, (int64_t)(intptr_t)owner, (uint32_t)((char *)&its->owner - (char *)p));)
+    return p;
+}
 
 Obj *rt_concat(Obj *a, Obj *b) {
     const Str *x = (const Str *)a;
@@ -1412,16 +1496,34 @@ static size_t lst_bytes(const Lst *l) {
 }
 
 static void lst_drop_refs(Obj *o) {
+    if (__builtin_expect((o->flags & RC_F_PIECE) != 0, 0)) {
+        piece_drop(o, &rt_lst_ref_type);
+        return;
+    }
     Lst *l = (Lst *)o;
     slots_dec(l->data, l->len, l->elem);
     rt_buf_free(l->data, lst_bytes(l));
 }
 
+/* The source of a piece is of the same type, and goes in the same order. */
+static void lst_drop_ord(Obj *o) {
+    if (__builtin_expect((o->flags & RC_F_PIECE) != 0, 0)) {
+        piece_drop(o, &rt_lst_ord_type);
+        return;
+    }
+    lst_drop_refs(o);
+}
+
 static void lst_drop_vals(Obj *o) {
+    if (__builtin_expect((o->flags & RC_F_PIECE) != 0, 0)) {
+        piece_drop(o, &rt_lst_val_type);
+        return;
+    }
     rt_buf_free(((Lst *)o)->data, lst_bytes((Lst *)o));
 }
 
-/* Walks report references; they do not release them. A channel has none of
+/* Walks report references; they do not release them. A piece never gets to
+ * the one of a list (walk_held). A channel has none of
  * these: its header reads as immortal (rt_chan_new), and the uniqueness
  * check skips immortals. */
 static void arr_walk_refs(Obj *o, VisitFn visit, void *ctx) {
@@ -1434,6 +1536,10 @@ static void lst_walk_refs(Obj *o, VisitFn visit, void *ctx) {
     slots_walk(l->data, l->len, l->elem, visit, ctx);
 }
 
+/* A piece's reference to its source, as rt_str_source. */
+static const RtField rt_lst_source = { "source", offsetof(Lst, pieces), -1 };
+static const RtField rt_bytes_source = { "source", offsetof(Bytes, pieces), -1 };
+
 const TypeInfo rt_arr_val_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                                    &rt_arr_val_type, 0, 2, "Array", NULL, 0, false, 0, NULL };
 const TypeInfo rt_arr_ref_type = { arr_drop_refs, arr_walk_refs, NULL, NULL,
@@ -1441,16 +1547,16 @@ const TypeInfo rt_arr_ref_type = { arr_drop_refs, arr_walk_refs, NULL, NULL,
                                    &rt_arr_ref_type, 0, 3, "Array", NULL, 0, false, 0, NULL };
 const TypeInfo rt_lst_val_type = { lst_drop_vals, NULL, NULL, NULL,
                                    NULL, NULL, NULL,
-                                   &rt_lst_val_type, 0, 4, "List", NULL, 0, false, 0, NULL };
+                                   &rt_lst_val_type, 0, 4, "List", &rt_lst_source, 1, false, 0, NULL };
 const TypeInfo rt_lst_ref_type = { lst_drop_refs, lst_walk_refs, NULL, NULL,
                                    NULL, NULL, NULL,
-                                   &rt_lst_ref_type, 0, 5, "List", NULL, 0, false, 0, NULL };
+                                   &rt_lst_ref_type, 0, 5, "List", &rt_lst_source, 1, false, 0, NULL };
 const TypeInfo rt_arr_ord_type = { arr_drop_refs, arr_walk_refs, NULL, NULL,
                                    NULL, NULL, NULL,
                                    &rt_arr_ref_type, 0, 3, "Array", NULL, 0, true, 0, NULL };
-const TypeInfo rt_lst_ord_type = { lst_drop_refs, lst_walk_refs, NULL, NULL,
+const TypeInfo rt_lst_ord_type = { lst_drop_ord, lst_walk_refs, NULL, NULL,
                                    NULL, NULL, NULL,
-                                   &rt_lst_ref_type, 0, 5, "List", NULL, 0, true, 0, NULL };
+                                   &rt_lst_ref_type, 0, 5, "List", &rt_lst_source, 1, true, 0, NULL };
 const TypeInfo rt_iface_type = { NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                                  &rt_iface_type, 0, 0, "interface", NULL, 0, false, 0, NULL };
 
@@ -1558,6 +1664,7 @@ Obj *rt_list_new_in(RtPlace at, const TypeInfo *elem) {
     l->len = 0;
     l->cap = 0;
     l->data = NULL;
+    l->pieces = (RtPieces){ { 0 }, { 0 } };
     return (Obj *)l;
 }
 
@@ -1568,7 +1675,7 @@ static bool is_list(const Obj *o) {
 }
 
 static int64_t *slots(Obj *o) {
-    return is_list(o) ? ((Lst *)o)->data : ((Arr *)o)->data;
+    return is_list(o) ? rt_lst_slots(o) : rt_arr_slots(o);
 }
 
 /* `elem` and `len` are in the same place in both. */
@@ -1615,6 +1722,9 @@ void rt_list_put(Obj *o, int64_t place, Obj *from, int64_t start) {
         rt_trap("internal: list_put");
     }
     if (n == 0) return;
+    pieces_allow(&f->pieces, start);
+    /* Not a store a program wrote, so no piece of `o` should see it. */
+    pieces_allow(&l->pieces, place);
     memcpy(l->data + place, f->data + start, (size_t)n * sizeof(int64_t));
     f->len = start;
 }
@@ -1696,9 +1806,8 @@ Obj *rt_seq_clone(Obj *o) {
     return seq_copy(o, 0, seq_len(o));
 }
 
-/* rt_seq_clone of a range: a fresh collection of the SAME kind holding
- * [from, to), sharing the elements and retaining each, so an Array's slice
- * is an Array and a List's is a List.
+/* rt_seq_clone of a range: a fresh Array holding [from, to), sharing the
+ * elements and retaining each.
  *
  * Half-open and bounds-checked exactly as rt_str_substr is -- that is the
  * contract this borrows, and a range the program computed wrong is a bug
@@ -1708,10 +1817,37 @@ Obj *rt_seq_slice(Obj *o, int64_t from, int64_t to) {
     return seq_copy(o, from, to - from);
 }
 
+/* What an empty piece of a List refers to. Its `data` is not NULL, so that C
+ * may add a zero to it. */
+static int64_t no_slots[1];
+static Lst no_vals = { RT_STATIC_HDR(RT_TAG_LIST, &rt_lst_val_type), NULL, 0, 0, no_slots, { { 0 }, { 0 } } };
+static Lst no_refs = { RT_STATIC_HDR(RT_TAG_LIST, &rt_lst_ref_type), NULL, 0, 0, no_slots, { { 0 }, { 0 } } };
+
+/* The same of a List, which copies nothing: a piece (rt.h, RtPieces). */
+Obj *rt_list_slice(Obj *o, int64_t from, int64_t to) {
+    return rt_list_slice_in(RT_HEAP, o, from, to);
+}
+
+Obj *rt_list_slice_in(RtPlace at, Obj *o, int64_t from, int64_t to) {
+    const Lst *l = (const Lst *)o;
+    if (from < 0 || to < from || to > l->len) rt_trap("slice range out of bounds");
+    const TypeInfo *elem = l->elem;
+    Lst *p = (Lst *)rt_list_new_in(at, elem);
+    p->len = to - from;
+    /* Only whoever releases it says what it is, so this is the type an arena
+     * that holds the piece releases the source with. */
+    const TypeInfo *ty = elem == NULL     ? &rt_lst_val_type
+                         : elem->ordered ? &rt_lst_ord_type
+                                         : &rt_lst_ref_type;
+    if (from == to) return piece_make(&p->hdr, elem == NULL ? &no_vals.hdr : &no_refs.hdr, ty, 0, 0);
+    return piece_make(&p->hdr, o, ty, from * elem_slots(elem), to);
+}
+
 int64_t rt_list_pop(Obj *o) {
     rt_check_mutable(o);
     Lst *l = (Lst *)o;
     if (l->len == 0) rt_trap("pop from an empty list");
+    pieces_allow(&l->pieces, l->len - 1);
     int64_t v = l->data[--l->len];
     unhold_slot(o, v, l->elem);
     HW_ONLY(if (hw_tracing() && seq_holds_refs(o)) hw_let_go(o, v, HW_WHERE_ELEM);)
@@ -1722,6 +1858,7 @@ RtIface rt_list_pop2(Obj *o) {
     rt_check_mutable(o);
     Lst *l = (Lst *)o;
     if (l->len == 0) rt_trap("pop from an empty list");
+    pieces_allow(&l->pieces, l->len - 1);
     RtIface v = rt_pair_get(l->data + 2 * --l->len);
     unhold_slot(o, (int64_t)(intptr_t)v.o, l->elem);
     HW_ONLY(if (hw_tracing()) hw_let_go(o, (int64_t)(intptr_t)v.o, HW_WHERE_ELEM);)
@@ -1746,6 +1883,7 @@ static int64_t *lst_open(Obj *o, int64_t i, int64_t per) {
 
 /* Close the gap the element at `i` leaves. */
 static void lst_close(Lst *l, int64_t i, int64_t per) {
+    pieces_allow(&l->pieces, i);
     int64_t *at = l->data + i * per;
     memmove(at, at + per, (size_t)((l->len - i - 1) * per) * sizeof(int64_t));
     l->len--;
@@ -1809,6 +1947,7 @@ RtIface rt_list_remove_at2(Obj *o, int64_t i) {
 void rt_list_clear(Obj *o) {
     rt_check_mutable(o);
     Lst *l = (Lst *)o;
+    pieces_allow(&l->pieces, 0);
     const TypeInfo *elem = l->elem;
     if (elem == NULL) {
         l->len = 0;
@@ -2342,20 +2481,23 @@ bool rt_seq_contains(Obj *o, int64_t v, int kind) {
 /* ---- bytes ------------------------------------------------------------
  *
  * One byte per element, in a buffer of its own so push can grow it. The
- * methods mirror str's over octets and are written the same way; the
- * differences are the ones mutability forces -- a result is always a fresh
- * object, never a view, because a view of something that can change is not
- * a value.
+ * methods mirror str's over octets and are written the same way, pieces
+ * included (rt.h, RtPieces): substr, trim and split copy nothing, and what
+ * changes in the source is seen in them.
  */
 
 static void bytes_drop(Obj *o) {
+    if (__builtin_expect((o->flags & RC_F_PIECE) != 0, 0)) {
+        piece_drop(o, &rt_bytes_type);
+        return;
+    }
     rt_buf_free(((Bytes *)o)->data, (size_t)((Bytes *)o)->cap);
 }
 
-/* No walk: a byte is not a reference, so a bytes is a leaf at a thread
- * boundary and rt_check_unique answers it from the count alone. */
+/* No walk: a byte is not a reference, so a bytes that is no piece is a leaf
+ * at a thread boundary and rt_check_unique answers it from the count alone. */
 const TypeInfo rt_bytes_type = { bytes_drop, NULL, NULL, NULL, NULL, NULL, NULL,
-                                  &rt_bytes_type, 0, 6, "bytes", NULL, 0, false, 0, NULL };
+                                  &rt_bytes_type, 0, 6, "bytes", &rt_bytes_source, 1, false, 0, NULL };
 
 /* A value going INTO a bytes. Truncating 256 to 0 would be a silent wrong
  * answer in exactly the code -- codecs, checksums -- least able to notice. */
@@ -2391,6 +2533,7 @@ Obj *rt_bytes_new_in(RtPlace at, int64_t cap) {
     b->len = 0;
     b->cap = 0;
     b->data = NULL;
+    b->pieces = (RtPieces){ { 0 }, { 0 } };
     /* Never a NULL buffer, even when empty: every method can then index
      * and memcmp without a special case, and C's pointer arithmetic on NULL
      * -- even `NULL + 0` -- is undefined. Eight bytes is the price. */
@@ -2440,6 +2583,7 @@ int64_t rt_bytes_pop(Obj *o) {
     rt_check_mutable(o);
     Bytes *b = (Bytes *)o;
     if (b->len == 0) rt_trap("pop from empty bytes");
+    pieces_allow(&b->pieces, b->len - 1);
     return b->data[--b->len];
 }
 
@@ -2447,7 +2591,9 @@ int64_t rt_bytes_pop(Obj *o) {
  * reads, and giving the memory back only to ask for it again is waste. */
 void rt_bytes_clear(Obj *o) {
     rt_check_mutable(o);
-    ((Bytes *)o)->len = 0;
+    Bytes *b = (Bytes *)o;
+    pieces_allow(&b->pieces, 0);
+    b->len = 0;
 }
 
 /* The two ways a buffer shrinks short of empty. Both keep the allocation,
@@ -2463,7 +2609,9 @@ void rt_bytes_truncate(Obj *o, int64_t n) {
     rt_check_mutable(o);
     if (n < 0) rt_trap("truncate: a length cannot be negative");
     Bytes *b = (Bytes *)o;
-    if (n < b->len) b->len = n;
+    if (n >= b->len) return;
+    pieces_allow(&b->pieces, n);
+    b->len = n;
 }
 
 void rt_bytes_drop_front(Obj *o, int64_t n) {
@@ -2476,13 +2624,18 @@ void rt_bytes_drop_front(Obj *o, int64_t n) {
                  "drop_front(%" PRId64 ") on %" PRId64 " bytes", n, b->len);
         rt_trap(msg);
     }
+    if (n == 0) return;
+    /* Every byte moves, so any piece would show others, however long the rest
+     * is: otherwise it would depend on how much a read brought. */
+    pieces_allow(&b->pieces, 0);
     /* memmove and not memcpy: the source and destination overlap whenever
      * more is kept than dropped, which is the ordinary case. */
-    if (n > 0) memmove(b->data, b->data + n, (size_t)(b->len - n));
+    memmove(b->data, b->data + n, (size_t)(b->len - n));
     b->len -= n;
 }
 
-/* `b.extend(b)` is legal and doubles `b`. The length is read before growing
+/* `b.extend(b)` is legal and doubles `b`, and a piece of `b` may be added to it
+ * as well. The length is read before growing
  * and the source pointer after, so a realloc that moves the buffer moves the
  * source with it. */
 void rt_bytes_extend(Obj *o, Obj *more) {
@@ -2492,7 +2645,7 @@ void rt_bytes_extend(Obj *o, Obj *more) {
     int64_t total;
     if (__builtin_add_overflow(b->len, n, &total)) rt_trap("bytes too long");
     bytes_reserve(b, total);
-    if (n > 0) memmove(b->data + b->len, ((Bytes *)more)->data, (size_t)n);
+    if (n > 0) memmove(b->data + b->len, rt_bytes_ptr(more), (size_t)n);
     b->len = total;
 }
 
@@ -2516,12 +2669,11 @@ bool rt_bytes_eq(Obj *a, Obj *b) {
     const Bytes *y = (const Bytes *)b;
     if (x == y) return true;
     if (x->len != y->len) return false;
-    return memcmp(x->data, y->data, (size_t)x->len) == 0;
+    return memcmp(rt_bytes_ptr(a), rt_bytes_ptr(b), (size_t)x->len) == 0;
 }
 
 Obj *rt_bytes_clone(Obj *o) {
-    const Bytes *b = (const Bytes *)o;
-    return bytes_of(b->data, b->len);
+    return bytes_of(rt_bytes_ptr(o), ((const Bytes *)o)->len);
 }
 
 Obj *rt_str_to_bytes(Obj *s) {
@@ -2529,10 +2681,25 @@ Obj *rt_str_to_bytes(Obj *s) {
     return bytes_of((const uint8_t *)x->data, x->len);
 }
 
+static uint8_t no_octets[1];
+static Bytes no_bytes = { RT_STATIC_HDR(0, &rt_bytes_type), 0, 0, no_octets, { { 0 }, { 0 } } };
+
+/* `n` bytes of `o` from `from` on, without a copy. */
+static Obj *bytes_piece(RtPlace at, Obj *o, int64_t from, int64_t n) {
+    Bytes *p = (Bytes *)alloc_in(at, sizeof(Bytes), &rt_bytes_type);
+    p->len = n;
+    p->cap = 0;
+    p->data = NULL;
+    return piece_make(&p->hdr, n == 0 ? &no_bytes.hdr : o, &rt_bytes_type, n == 0 ? 0 : from, from + n);
+}
+
 Obj *rt_bytes_substr(Obj *o, int64_t from, int64_t to) {
-    const Bytes *b = (const Bytes *)o;
-    if (from < 0 || to < from || to > b->len) rt_trap("substring range out of bounds");
-    return bytes_of(b->data + from, to - from);
+    return rt_bytes_substr_in(RT_HEAP, o, from, to);
+}
+
+Obj *rt_bytes_substr_in(RtPlace at, Obj *o, int64_t from, int64_t to) {
+    if (from < 0 || to < from || to > ((const Bytes *)o)->len) rt_trap("substring range out of bounds");
+    return bytes_piece(at, o, from, to - from);
 }
 
 /* -1 for absent, turned into a None by the lowering; an empty needle is
@@ -2541,8 +2708,9 @@ int64_t rt_bytes_find(Obj *o, Obj *needle) {
     const Bytes *h = (const Bytes *)o;
     const Bytes *n = (const Bytes *)needle;
     if (n->len == 0) return 0;
+    const uint8_t *in = rt_bytes_ptr(o), *what = rt_bytes_ptr(needle);
     for (int64_t i = 0; i + n->len <= h->len; i++) {
-        if (memcmp(h->data + i, n->data, (size_t)n->len) == 0) return i;
+        if (memcmp(in + i, what, (size_t)n->len) == 0) return i;
     }
     return -1;
 }
@@ -2551,30 +2719,33 @@ bool rt_bytes_starts_with(Obj *o, Obj *p) {
     const Bytes *b = (const Bytes *)o;
     const Bytes *q = (const Bytes *)p;
     if (q->len > b->len) return false;
-    return memcmp(b->data, q->data, (size_t)q->len) == 0;
+    return memcmp(rt_bytes_ptr(o), rt_bytes_ptr(p), (size_t)q->len) == 0;
 }
 
 bool rt_bytes_ends_with(Obj *o, Obj *p) {
     const Bytes *b = (const Bytes *)o;
     const Bytes *q = (const Bytes *)p;
     if (q->len > b->len) return false;
-    return memcmp(b->data + (b->len - q->len), q->data, (size_t)q->len) == 0;
+    return memcmp(rt_bytes_ptr(o) + (b->len - q->len), rt_bytes_ptr(p), (size_t)q->len) == 0;
 }
 
 Obj *rt_bytes_trim(Obj *o) {
-    const Bytes *b = (const Bytes *)o;
+    return rt_bytes_trim_in(RT_HEAP, o);
+}
+
+Obj *rt_bytes_trim_in(RtPlace at, Obj *o) {
+    const uint8_t *d = rt_bytes_ptr(o);
     int64_t lo = 0;
-    int64_t hi = b->len;
-    while (lo < hi && is_space((char)b->data[lo])) lo++;
-    while (hi > lo && is_space((char)b->data[hi - 1])) hi--;
-    return bytes_of(b->data + lo, hi - lo);
+    int64_t hi = ((const Bytes *)o)->len;
+    while (lo < hi && is_space((char)d[lo])) lo++;
+    while (hi > lo && is_space((char)d[hi - 1])) hi--;
+    return bytes_piece(at, o, lo, hi - lo);
 }
 
 /* ASCII only, as on str: a byte above 127 is not a letter of anything this
  * runtime can know. */
 Obj *rt_bytes_case(Obj *o, bool upper) {
-    const Bytes *b = (const Bytes *)o;
-    Bytes *out = (Bytes *)bytes_of(b->data, b->len);
+    Bytes *out = (Bytes *)rt_bytes_clone(o);
     for (int64_t i = 0; i < out->len; i++) {
         uint8_t c = out->data[i];
         if (upper && c >= 'a' && c <= 'z') out->data[i] = (uint8_t)(c - 32);
@@ -2591,8 +2762,9 @@ Obj *rt_bytes_repeat(Obj *o, int64_t n) {
     Bytes *out = (Bytes *)rt_bytes_new(total);
     /* Empty repeated any number of times is empty, without n no-op copies. */
     if (b->len > 0) {
+        const uint8_t *d = rt_bytes_ptr(o);
         for (int64_t i = 0; i < n; i++) {
-            memcpy(out->data + i * b->len, b->data, (size_t)b->len);
+            memcpy(out->data + i * b->len, d, (size_t)b->len);
         }
     }
     out->len = total;
@@ -2600,24 +2772,28 @@ Obj *rt_bytes_repeat(Obj *o, int64_t n) {
 }
 
 /* An empty separator has no answer that is not arbitrary, so it traps, as
- * on str. Each part is its own bytes, owned by the list. */
+ * on str. Each part is a piece. */
 Obj *rt_bytes_split(Obj *o, Obj *sep) {
-    const Bytes *b = (const Bytes *)o;
-    const Bytes *d = (const Bytes *)sep;
-    if (d->len == 0) rt_trap("cannot split on an empty separator");
+    return rt_bytes_split_in(RT_HEAP, o, sep);
+}
 
-    Obj *out = rt_list_new(&rt_bytes_type);
+Obj *rt_bytes_split_in(RtPlace at, Obj *o, Obj *sep) {
+    int64_t len = ((const Bytes *)o)->len, n = ((const Bytes *)sep)->len;
+    if (n == 0) rt_trap("cannot split on an empty separator");
+    const uint8_t *d = rt_bytes_ptr(o), *what = rt_bytes_ptr(sep);
+
+    Obj *out = rt_list_new_in(at, &rt_bytes_type);
     int64_t start = 0;
-    for (int64_t i = 0; i + d->len <= b->len;) {
-        if (memcmp(b->data + i, d->data, (size_t)d->len) == 0) {
-            rt_list_push(out, (int64_t)(intptr_t)bytes_of(b->data + start, i - start));
-            i += d->len;
+    for (int64_t i = 0; i + n <= len;) {
+        if (memcmp(d + i, what, (size_t)n) == 0) {
+            rt_list_push(out, (int64_t)(intptr_t)bytes_piece(at, o, start, i - start));
+            i += n;
             start = i;
         } else {
             i++;
         }
     }
-    rt_list_push(out, (int64_t)(intptr_t)bytes_of(b->data + start, b->len - start));
+    rt_list_push(out, (int64_t)(intptr_t)bytes_piece(at, o, start, len - start));
     return out;
 }
 
@@ -2644,9 +2820,10 @@ Obj *rt_bytes_hex(Obj *o) {
     if (__builtin_mul_overflow(b->len, (int64_t)2, &n)) rt_trap("string too long");
     Str *s = (Str *)rt_alloc(sizeof(Str) + (size_t)n + 1, &rt_str_type);
     char *buf = (char *)(s + 1);
+    const uint8_t *d = rt_bytes_ptr(o);
     for (int64_t i = 0; i < b->len; i++) {
-        buf[2 * i] = digits[b->data[i] >> 4];
-        buf[2 * i + 1] = digits[b->data[i] & 15];
+        buf[2 * i] = digits[d[i] >> 4];
+        buf[2 * i + 1] = digits[d[i] & 15];
     }
     buf[n] = '\0';
     s->len = n;
@@ -2709,8 +2886,9 @@ __attribute__((aligned(64)))
 bool rt_bytes_utf8(Obj *o, Obj **out) {
     const Bytes *b = (const Bytes *)o;
     *out = NULL;
-    if (!utf8_valid(b->data, b->len)) return false;
-    *out = str_new((const char *)b->data, b->len);
+    const uint8_t *d = rt_bytes_ptr(o);
+    if (!utf8_valid(d, b->len)) return false;
+    *out = str_new((const char *)d, b->len);
     return true;
 }
 
@@ -2732,6 +2910,7 @@ Obj *rt_bytes_to_text(Obj *o, int64_t to) {
     rt_check_mutable(o);
     Bytes *b = (Bytes *)o;
     if (to < RT_TEXT_HEAD || to >= b->len) rt_trap("index out of range");
+    pieces_allow(&b->pieces, 0);
     int64_t n = to - RT_TEXT_HEAD;
     b->len = 0;
     /* A heap watch build counts every object where it is made. */
@@ -3287,6 +3466,8 @@ void rt_list_take(Obj *o, Obj *from, int64_t start) {
     int64_t n = f->len - start;
     if (l->cap > 0 || start < 0 || n < 0 || (o->flags & RC_F_ARENA) == 0) rt_trap("internal: list_take");
     if (n == 0) return;
+    rt_check_mutable(from);
+    pieces_allow(&f->pieces, start);
     l->data = buf_new(o, slot_bytes(0, n, 1));
     l->cap = n;
     l->len = n;
@@ -3309,6 +3490,10 @@ void rt_map_take(Obj *o, Obj *names, int64_t start, Obj *values) {
         rt_trap("internal: map_take");
     }
     if (n == 0) return;
+    rt_check_mutable(names);
+    rt_check_mutable(values);
+    pieces_allow(&ks->pieces, start);
+    pieces_allow(&vs->pieces, vs->len - n);
     int64_t cap = 1;
     while (cap < n) cap *= 2;
     if (cap > INT64_C(1) << 31) rt_trap("map too large");
@@ -4066,8 +4251,7 @@ static void reach_all(Reach *r, Obj *o, const TypeInfo *ty) {
     while (r->walked < r->len) {
         RtTyped cur = r->seen[r->walked++];
         if (r->shallow && cur.ty->canon == &rt_arena_type) continue;
-        if (cur.ty->walk != NULL) cur.ty->walk(cur.o, reach_visit, r);
-        if ((cur.o->flags & RC_F_PIECE) != 0) reach_add(r, ((StrPiece *)cur.o)->owner, cur.ty);
+        walk_held(cur.o, cur.ty, reach_visit, r);
     }
 }
 
@@ -4152,7 +4336,7 @@ static void chan_refuse_own(const Chan *c, int64_t v, int64_t vt) {
 
 /* The cold end of rt_check_unique. `piece` says that what is shared is the
  * source of a piece: then the piece may well be the program's only one, and
- * it is the text it was cut from that somebody else holds. */
+ * it is what it was cut from that somebody else holds. */
 __attribute__((cold)) static _Noreturn void rt_shared_trap(const Obj *shared, bool piece) {
     if ((shared->flags & RC_F_ARENA) != 0) {
         rt_trap("value crossing a thread boundary is in an arena that is still referenced "
@@ -4160,9 +4344,9 @@ __attribute__((cold)) static _Noreturn void rt_shared_trap(const Obj *shared, bo
                 "references into the arena first");
     }
     if (piece) {
-        rt_trap("value crossing a thread boundary is a piece of a string that is "
-                "still referenced elsewhere; clone it (substr, split and trim "
-                "refer to the string they cut, clone(piece) has its own bytes)");
+        rt_trap("value crossing a thread boundary is a piece of something that is still "
+                "referenced elsewhere; clone the piece (slice, substr, split and trim refer "
+                "to what they cut, clone(piece) is a copy of its own)");
     }
     rt_trap("value crossing a thread boundary is still referenced "
             "elsewhere; clone() it, or drop the other reference first");
@@ -4179,7 +4363,7 @@ void rt_check_unique(Obj *o, const TypeInfo *ty) {
      * without allocating anything. The frozen flag is not part of the count
      * (rt.h): a frozen value crosses under the same rule as any other,
      * because its count is still not atomic. */
-    const Obj *owner = (o->flags & RC_F_PIECE) != 0 ? ((StrPiece *)o)->owner : NULL;
+    const Obj *owner = piece_owner(o, ty);
     bool arena = (o->flags & RC_F_ARENA) != 0 || (owner != NULL && (owner->flags & RC_F_ARENA) != 0);
     if (ty->walk == NULL && !arena) {
         if (o->rc != 1) rt_shared_trap(o, false);
@@ -4194,8 +4378,7 @@ void rt_check_unique(Obj *o, const TypeInfo *ty) {
     if (!reach_private(&r, o, ty)) {
         bool piece = false;
         for (int64_t i = 0; i < r.len; i++) {
-            const Obj *p = r.seen[i].o;
-            if ((p->flags & RC_F_PIECE) != 0 && ((const StrPiece *)p)->owner == r.shared) piece = true;
+            if (piece_owner(r.seen[i].o, r.seen[i].ty) == r.shared) piece = true;
         }
         rt_shared_trap(r.shared, piece);
     }
@@ -4329,8 +4512,7 @@ static Obj *copy_obj(CopyMap *m, Obj *o, const TypeInfo *ty) {
     } else if (ty->canon == &rt_lst_val_type || ty->canon == &rt_lst_ref_type) {
         n = rt_list_new_in(copy_place(m, o, ty), ((const Lst *)o)->elem);
     } else if (ty == &rt_bytes_type) {
-        const Bytes *b = (const Bytes *)o;
-        n = bytes_in(copy_place(m, o, ty), b->data, b->len);
+        n = bytes_in(copy_place(m, o, ty), rt_bytes_ptr(o), ((const Bytes *)o)->len);
     } else if (ty == &rt_str_type) {
         n = str_copy(copy_place(m, o, ty), o);
     } else if (ty->canon == &rt_map_type || ty->canon == &rt_insmap_type) {
@@ -4420,7 +4602,7 @@ static void copy_fill(CopyMap *m, Copied c) {
         if (src->len > 0) {
             l->data = buf_new(n, slot_bytes(0, src->len, elem_slots(src->elem)));
             l->cap = src->len;
-            copy_slots(m, n, ty, l->data, src->data, src->len, src->elem);
+            copy_slots(m, n, ty, l->data, slots(c.old), src->len, src->elem);
             l->len = src->len;
         }
     } else if (ty->canon == &rt_flat_type) {
@@ -4567,7 +4749,7 @@ static Obj *snapshot_copy(CopyMap *m, Obj *o, const TypeInfo *ty) {
 Obj *rt_snapshot(Obj *o, const TypeInfo *ty) {
     if (o == NULL || rc_permanent(o) || ty == &rt_str_type) return o;
     CopyMap m = { .clone = false };
-    if (ty->walk == NULL) {
+    if (!holds_any(o, ty)) {
         refuse_resource(ty);
         /* A leaf a block froze takes the copy below. */
         if (o->rc == 1 && (o->flags & RC_F_LOCKED) == 0) {
@@ -4625,6 +4807,10 @@ _Noreturn void rt_frozen_trap(unsigned flags) {
     if ((flags & RC_F_SORTING) != 0) {
         rt_trap("the list changed while it was being sorted: `cmp` may read the "
                 "list being sorted, but not change it");
+    }
+    if ((flags & RC_F_BUSY) == 0) {
+        rt_trap("cannot change a piece (of slice, substr, trim or split): it only refers to what "
+                "it was cut from; clone() it for a copy that can be changed");
     }
     rt_trap("the map changed while it was being searched: `hash` and `eq` may "
             "read the map being searched, but not change it");
@@ -4808,6 +4994,7 @@ int64_t rt_read_chunk(int64_t fd, int64_t max_n, Obj *out) {
     if (r <= 0) return r;
     rt_check_mutable(out);
     Bytes *b = (Bytes *)out;
+    pieces_allow(&b->pieces, r);
     bytes_reserve(b, r);
     memcpy(b->data, rt_read_scratch, (size_t)r);
     b->len = r;
@@ -4817,7 +5004,7 @@ int64_t rt_read_chunk(int64_t fd, int64_t max_n, Obj *out) {
 int64_t rt_write(int64_t fd, Obj *buf, int64_t off, int64_t n) {
     Bytes *b = (Bytes *)buf;
     range_ok(b->len, off, n, "__write: range outside the buffer");
-    return sys_write(fd, b->data + off, n);
+    return sys_write(fd, rt_bytes_ptr(buf) + off, n);
 }
 
 /* The same as rt_write from an immutable str, so writing text never copies
@@ -5303,9 +5490,8 @@ static unsigned char *addr16(Obj *addr, const char *who) {
 /* The same, read-only: a caller only handing an address over may pass a
  * frozen `bytes`, so this one does not ask for mutability. */
 static const unsigned char *addr16_in(Obj *addr, const char *who) {
-    Bytes *b = (Bytes *)addr;
-    if (b->len < 16) rt_trap(who);
-    return b->data;
+    if (((const Bytes *)addr)->len < 16) rt_trap(who);
+    return rt_bytes_ptr(addr);
 }
 
 /* An IP address as the layer's record. The port is a plain integer and the

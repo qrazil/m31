@@ -1,0 +1,9 @@
+# ab v2 direct: before vs after m31 binaries, interleaved ABBA
+# date: 2027-01-01T19:23:22-06:00; base: 4493d135856a82bbb8db4154fc245d5e1a93c1eb; patch: v2.patch (67999e79593d)
+# pinned to core 11 with taskset; rounds: 9 plus one untimed run each
+# load average at start: 1.60 1.98 1.78
+# time = median user+sys CPU seconds; delta% = after/before - 1; spread% = max IQR/median; NOISY when spread% > 10
+# workload            before     after   delta%  spread% load
+sha256                1.1713    1.1754     +0.4      0.8 1.66
+bytescan              0.5029    0.5061     +0.6      0.8 1.70
+# load average at end: 1.70 2.47 2.23

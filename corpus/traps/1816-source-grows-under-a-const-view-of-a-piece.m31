@@ -1,0 +1,9 @@
+// What is read through a `const` view does not change, and the lock on a
+// piece holds its source too.
+int first(const bytes view, bytes source) {
+    source.push(1);
+    return view[0];
+}
+
+bytes source = [1, 2, 3];
+print(first(source.substr(0, 2), source));

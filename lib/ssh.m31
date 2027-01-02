@@ -1229,7 +1229,8 @@ pub bytes derive(bytes k_mpint, bytes exchange_digest, int letter, bytes session
         next_input.extend(material);
         material.extend(sha256.sum(next_input));
     }
-    return material.substr(0, size);
+    material.truncate(size);
+    return material;
 }
 
 /** 64 bytes of key material for one direction's `letter`: `derive` with

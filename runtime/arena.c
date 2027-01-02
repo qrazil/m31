@@ -341,7 +341,8 @@ static void guest_visit(void *ctx, Obj *c, const TypeInfo *ty) {
         w->leads = true;
         return;
     }
-    if (ty->walk == NULL) return;
+    /* A piece of a str on the heap has its source there too (str_piece). */
+    if (ty == &rt_str_type || !holds_any(c, ty)) return;
     if ((c->spare & RC_SPARE_GUEST) != 0) {
         w->leads |= __atomic_load_n(&guests_lead, __ATOMIC_RELAXED);
         return;
@@ -369,7 +370,7 @@ static bool mark_guests(Obj *c, const TypeInfo *ty) {
     guest_visit(&w, c, ty);
     while (w.len > 0) {
         RtTyped next = w.todo[--w.len];
-        next.ty->walk(next.o, guest_visit, &w);
+        walk_held(next.o, next.ty, guest_visit, &w);
     }
     if (w.todo != w.small) free(w.todo);
     return w.leads;
@@ -546,7 +547,8 @@ __attribute__((noinline)) static void arena_outward(RtArena *a, VisitFn visit, v
     Outward w = { a, visit, ctx };
     for (size_t i = a->nnotes; i > 0; i--) {
         RtTyped n = a->notes[i - 1];
-        if (n.ty->walk != NULL) n.ty->walk(n.o, outward_visit, &w);
+        if (visit == NULL && (n.o->flags & RC_F_PIECE) != 0) piece_uncount(n.o, n.ty);
+        walk_held(n.o, n.ty, outward_visit, &w);
     }
     for (size_t i = 0; i < a->texts_cap; i++) {
         if (a->texts[i] != NULL) outward_visit(&w, a->texts[i], &rt_str_type);

@@ -241,7 +241,7 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                 writeln!(
                     o,
                     "static const Lst k{i} __attribute__((unused)) = \
-                     {{ RT_STATIC_HDR(RT_TAG_LIST, &{ti}), {elem}, {n}, {n}, {data} }};",
+                     {{ RT_STATIC_HDR(RT_TAG_LIST, &{ti}), {elem}, {n}, {n}, {data}, {{ {{ 0 }}, {{ 0 }} }} }};",
                     n = slots.len()
                 )
                 .unwrap();
@@ -264,7 +264,8 @@ pub(super) fn emit_statics(o: &mut String, m: &Module) {
                 writeln!(
                     o,
                     "static const Bytes k{i} __attribute__((unused)) = \
-                     {{ RT_STATIC_HDR(0, &rt_bytes_type), {n}, {n}, (uint8_t *)k{i}_data }};",
+                     {{ RT_STATIC_HDR(0, &rt_bytes_type), {n}, {n}, (uint8_t *)k{i}_data, \
+                     {{ {{ 0 }}, {{ 0 }} }} }};",
                     n = bs.len()
                 )
                 .unwrap();

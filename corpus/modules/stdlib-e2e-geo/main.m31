@@ -103,7 +103,7 @@ void report(List<Stop> stops) {
         squares = squares + (leg - mean) * (leg - mean);
     }
     float stddev = math.sqrt(squares / count);
-    List<float> sorted = legs.slice(0, legs.size());
+    List<float> sorted = clone(legs);
     sorted.sort();
     print("legs:     " + legs.size().to_str());
     print("total:    " + format_km(total) + " (" + text.group_digits((total / KM_PER_MILE).to_fixed(1)) + " mi)");

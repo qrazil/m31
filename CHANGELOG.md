@@ -5,6 +5,19 @@ change landed on master.
 
 ## Unreleased
 
+### Changed (pieces of lists and bytes)
+
+- **`slice` of a `List`, and `substr`, `trim` and `split` of a `bytes`, copy
+  nothing** (reference.md §3.9b): they give back a read-only piece that refers
+  to its source. A copy is `clone(piece)`. Changing a piece traps, and is a
+  compile error where the function itself shows it. The source may grow;
+  removing from it what a piece still refers to traps, and `drop_front` traps
+  while there is any piece.
+- A short piece keeps its whole source in memory, a change of the source shows
+  in it, and it crosses to another thread only together with its source.
+- What `read`, `read_until`, `read_all` and `peek` in `lib/` return is still a
+  value of its own.
+
 ### Changed (stacks)
 
 - **Every thread has 64 MiB of stack**, was 1 MiB (reference.md §7.7): address

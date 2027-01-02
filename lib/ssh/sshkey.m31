@@ -576,8 +576,8 @@ Result<bytes, Error> decrypt(Layout layout, bytes passphrase) {
         return Result<bytes, Error>.Err(Error.BadPadding);
     }
     bytes material = bcryptpbkdf.derive(passphrase, layout.salt, layout.rounds, key_size + iv_size);
-    bytes key = material.substr(0, key_size);
-    bytes initial_vector = material.substr(key_size, key_size + iv_size);
+    bytes key = clone(material.substr(0, key_size));
+    bytes initial_vector = clone(material.substr(key_size, key_size + iv_size));
     // the KDF output is copied into `key` and the IV; clear the original
     for (int index in 0 .. material.size()) {
         material[index] = 0;
@@ -743,14 +743,15 @@ Result<PrivateKey, Error> parse_private_section(bytes sec, ssh.HostKey outer, st
         if (inner_pub.value.size() != PUBLIC_SIZE || pair.value.size() != SEED_SIZE + PUBLIC_SIZE) {
             return Result<PrivateKey, Error>.Err(Error.BadKey);
         }
-        secret = pair.value.substr(0, SEED_SIZE);
+        // Not a piece: that would keep the whole decrypted section.
+        secret = clone(pair.value.substr(0, SEED_SIZE));
         if (pair.value.substr(SEED_SIZE, SEED_SIZE + PUBLIC_SIZE) != inner_pub.value || inner_pub.value != outer.key) {
             return Result<PrivateKey, Error>.Err(Error.BadKey);
         }
         if (ed25519.public_key(secret) != inner_pub.value) {
             return Result<PrivateKey, Error>.Err(Error.BadKey);
         }
-        public = inner_pub.value;
+        public = clone(inner_pub.value);
         offset = pair.next;
     } else if (outer.algorithm == KEY_ECDSA) {
         ssh.Field curve = string_at(sec, offset)?;
@@ -776,7 +777,7 @@ Result<PrivateKey, Error> parse_private_section(bytes sec, ssh.HostKey outer, st
             }
         }
         secret = padded;
-        public = point.value;
+        public = clone(point.value);
         offset = scalar.next;
     } else {
         ssh.Field n_field = string_at(sec, offset)?;

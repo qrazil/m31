@@ -1,0 +1,4 @@
+corpus/errors/1814-substr-changed.m31:6:5: this changes a piece, which is read-only: `substr` copies nothing and refers to what it was cut from; `clone(..)` around the `substr` makes a copy that can be changed
+  |
+6 |     part[0] = 1;
+  |     ^
