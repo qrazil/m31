@@ -81,6 +81,8 @@ Run the gates as `GATE_LOAD_BASE=origin/master ./dev gates-quick` (or
 | `tests/math/tables.py [--check]` | prints, or checks against lib/math.m31, the exp and log tables (mpmath); test_ulp.sh runs `--check` |
 | `tests/ordered_map/test_dict.sh [COUNT] [SEED]` | random operations on an OrderedMap against Python's dict, under ASan+UBSan; 400 000 by default, `SANITIZE=0` for a large count |
 | `tests/ordered_map/iterate.m31` | ns per entry of reading an OrderedMap in order, against a Map through its sorted keys, for 3 to 100 000 entries; build it with build.sh |
+| `tests/sortedmap/test_bisect.sh [COUNT] [SEED]` | random operations and ranges on a SortedMap against a sorted Python list, with the rules of its tree checked, under ASan+UBSan; 400 000 by default, `SANITIZE=0` for a large count |
+| `tests/sortedmap/speed.sh` | ns per entry of set, get, a walk, a range and remove of a SortedMap, a Map and C++'s std::map, for 1000 and a million int and str keys; heavy 2G |
 | `tests/json/suite.sh [--simd=scalar] [--doc] [--pin]` | JSONTestSuite conformance; `--doc` runs the cases through `json.parse_doc` |
 | `tests/json/diff.py` | byte differential between two `jsondrv` builds (`--sorted` against one that sorts keys: 0.16.0 and older) and the CPython value and key order oracle; `--doc` drives the new driver through json.Doc |
 | `tests/json/jsondrv.m31` | the differential driver; `--doc` reads through json.Doc and its cursor |

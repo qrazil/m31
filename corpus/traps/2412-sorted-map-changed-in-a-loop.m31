@@ -1,0 +1,11 @@
+import sortedmap;
+
+/* Only the cursor may remove a key in a loop, and only the one it is at. */
+sortedmap.SortedMap<int, int> squares = sortedmap.by(sortedmap.int_order);
+squares.set(3, 9);
+squares.set(4, 16);
+sortedmap.Cursor<int, int> entry = squares.all();
+while (entry.did_advance()) {
+    print(entry.key());
+    squares.remove(3);
+}

@@ -1,0 +1,169 @@
+import date;
+import sort;
+import sortedmap;
+
+/* ns per entry of a SortedMap and a Map: set into an empty map, get, a walk
+ * over all entries, 100 entries of a range, and remove, each in a random
+ * order of the keys. speed.cpp does the same with std::map, and speed.sh
+ * runs both. The last column is a sum that all three must agree on. */
+const int TOTAL = 2_000_000;
+const int ATTEMPTS = 3;
+const int WIDTH = 100;
+
+type Times {
+    List<int> best = [];
+}
+
+/** Keeps the shorter time of step `place`. */
+void Times.add(int place, int started) {
+    int taken = date.now_ns() - started;
+    if (place == best.size()) {
+        best.push(taken);
+    } else if (taken < best[place]) {
+        best[place] = taken;
+    }
+}
+
+const str Times.shown(int entries) {
+    str line = "";
+    for (int taken in best) {
+        line = line + " " + (float(taken) / float(entries)).to_fixed(1);
+    }
+    return line;
+}
+
+/* Numbers 0 .. size in the order that speed.cpp has too. */
+List<int> shuffled(int size) {
+    List<int> numbers = [];
+    for (int number in 0 .. size) {
+        numbers.push(number);
+    }
+    int state = 31;
+    for (int done in 1 .. size) {
+        int place = size - done;
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        int other = ((state >> 33) & 0x7FFF_FFFF) % (place + 1);
+        int number = numbers[place];
+        numbers[place] = numbers[other];
+        numbers[other] = number;
+    }
+    return numbers;
+}
+
+int sorted_rounds<K>(Times times, const List<K> keys, sort.Order<K> order, int rounds) {
+    List<sortedmap.SortedMap<K, int>> maps = [];
+    for (int round in 0 .. rounds) {
+        sortedmap.SortedMap<K, int> empty = sortedmap.by(order);
+        maps.push(empty);
+    }
+    int sum = 0;
+    int started = date.now_ns();
+    for (sortedmap.SortedMap<K, int> map in maps) {
+        for (int i in 0 .. keys.size()) {
+            map.set(keys[i], i);
+        }
+    }
+    times.add(0, started);
+    started = date.now_ns();
+    for (sortedmap.SortedMap<K, int> map in maps) {
+        for (K key in keys) {
+            sum = sum + map.get(key).or(0);
+        }
+    }
+    times.add(1, started);
+    started = date.now_ns();
+    for (sortedmap.SortedMap<K, int> map in maps) {
+        sortedmap.Cursor<K, int> entry = map.all();
+        while (entry.did_advance()) {
+            sum = sum + entry.value();
+        }
+    }
+    times.add(2, started);
+    started = date.now_ns();
+    for (sortedmap.SortedMap<K, int> map in maps) {
+        for (int i in 0 .. keys.size() / WIDTH) {
+            sortedmap.Cursor<K, int> entry = map.range(keys[i], map.last().or(keys[i]));
+            int steps = 0;
+            while (steps < WIDTH && entry.did_advance()) {
+                sum = sum + entry.value();
+                steps = steps + 1;
+            }
+        }
+    }
+    times.add(3, started);
+    started = date.now_ns();
+    for (sortedmap.SortedMap<K, int> map in maps) {
+        for (K key in keys) {
+            map.remove(key);
+        }
+        sum = sum + map.size();
+    }
+    times.add(4, started);
+    return sum;
+}
+
+int hashed_rounds<K>(Times times, const List<K> keys, int rounds) {
+    List<Map<K, int>> maps = [];
+    for (int round in 0 .. rounds) {
+        maps.push({});
+    }
+    int sum = 0;
+    int started = date.now_ns();
+    for (Map<K, int> map in maps) {
+        for (int i in 0 .. keys.size()) {
+            map.set(keys[i], i);
+        }
+    }
+    times.add(0, started);
+    started = date.now_ns();
+    for (Map<K, int> map in maps) {
+        for (K key in keys) {
+            sum = sum + map.get(key).or(0);
+        }
+    }
+    times.add(1, started);
+    started = date.now_ns();
+    for (Map<K, int> map in maps) {
+        for (_, int value in map) {
+            sum = sum + value;
+        }
+    }
+    times.add(2, started);
+    started = date.now_ns();
+    for (Map<K, int> map in maps) {
+        for (K key in keys) {
+            map.remove(key);
+        }
+        sum = sum + map.size();
+    }
+    times.add(3, started);
+    return sum;
+}
+
+void compare<K>(str name, const List<K> keys, sort.Order<K> order) {
+    int rounds = TOTAL / keys.size();
+    Times sorted = Times();
+    Times hashed = Times();
+    int sorted_sum = 0;
+    int hashed_sum = 0;
+    for (int attempt in 0 .. ATTEMPTS) {
+        sorted_sum = sorted_rounds(sorted, keys, order, rounds);
+        hashed_sum = hashed_rounds(hashed, keys, rounds);
+    }
+    str title = name + " " + keys.size().to_str();
+    print(title + " SortedMap (set get walk range remove)" + sorted.shown(TOTAL) + " sum " + sorted_sum.to_str());
+    print(title + " Map (set get walk remove)" + hashed.shown(TOTAL) + " sum " + hashed_sum.to_str());
+}
+
+sort.Order<int> by_number = sortedmap.int_order;
+sort.Order<str> by_text = sortedmap.str_order;
+Array<int> sizes = [1000, 1_000_000];
+for (int size in sizes) {
+    List<int> numbers = shuffled(size);
+    compare("int", numbers, by_number);
+    List<str> texts = [];
+    for (int number in numbers) {
+        texts.push("key_" + number.to_str());
+    }
+    compare("str", texts, by_text);
+}

@@ -1,0 +1,1 @@
+trap: sortedmap: the map got or lost a key while a cursor goes over it; only `remove()` of the cursor may do that

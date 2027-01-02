@@ -1,0 +1,1 @@
+trap: sortedmap: the cursor is at no entry; `did_advance()` has to say true first

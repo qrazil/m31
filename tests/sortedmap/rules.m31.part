@@ -1,0 +1,67 @@
+/* The rules of the tree in lib/sortedmap.m31, for its test only.
+ *
+ * test_bisect.sh puts this file behind a copy of the module, so that it can
+ * see the tree: it does not compile alone. */
+
+void must(bool is_kept, str rule) {
+    if (!is_kept) {
+        trap("rule broken: " + rule);
+    }
+}
+
+/** Checks every rule. `peak` is the most entries the map has had. */
+pub void SortedMap<K, V>.check(int peak) {
+    List<int> found_leaves = [];
+    List<int> found_inners = [];
+    int entries = check_node(tree.root, tree.height, found_leaves, found_inners);
+    must(entries == tree.entry_count, "the size is the number of entries");
+    for (int i in 0 .. found_leaves.size()) {
+        Leaf<K, V> leaf = tree.leaves[found_leaves[i]];
+        int next = NOWHERE;
+        if (i + 1 < found_leaves.size()) {
+            next = found_leaves[i + 1];
+            List<K> behind = tree.leaves[next].keys;
+            must(order.cmp(leaf.keys[leaf.keys.size() - 1], behind[0]) < 0, "the leaves are in order");
+        }
+        must(leaf.next == next, "a leaf is linked to the one behind it");
+        for (int place in 1 .. leaf.keys.size()) {
+            must(order.cmp(leaf.keys[place - 1], leaf.keys[place]) < 0, "the keys are in order");
+        }
+    }
+    must(found_leaves.size() + tree.free_leaves.size() == tree.leaves.size(), "a leaf is used or free");
+    must(found_inners.size() + tree.free_inners.size() == tree.inners.size(), "an inner node is used or free");
+    for (int free in tree.free_leaves) {
+        must(tree.leaves[free].keys.size() == 0 && tree.leaves[free].values.size() == 0, "a free leaf holds nothing");
+    }
+    for (int free in tree.free_inners) {
+        must(tree.inners[free].keys.size() == 0 && tree.inners[free].children.size() == 0, "a free inner node holds nothing");
+    }
+    must(tree.leaves.size() <= peak / HALF + 1, "free leaves are used before new ones are made");
+}
+
+/** Checks what is under `node` and returns how many entries it has. Every
+ * leaf is at level 0, so all of them are at one depth. */
+int SortedMap<K, V>.check_node(int node, int level, List<int> found_leaves, List<int> found_inners) {
+    int fill = tree.fill(node, level);
+    must(fill <= CAPACITY, "no node is too full");
+    if (level == 0) {
+        must(fill >= HALF || tree.height == 0, "a leaf is half full");
+        must(tree.leaves[node].values.size() == fill, "a leaf has a value for each key");
+        found_leaves.push(node);
+        return fill;
+    }
+    must(fill >= HALF || (level == tree.height && fill >= 2), "an inner node is half full");
+    found_inners.push(node);
+    Inner<K> inner = tree.inners[node];
+    must(inner.keys.size() == fill - 1, "an inner node has a key between two children");
+    int entries = 0;
+    for (int slot in 0 .. fill) {
+        int first = found_leaves.size();
+        entries = entries + check_node(inner.children[slot], level - 1, found_leaves, found_inners);
+        if (slot > 0) {
+            List<K> under = tree.leaves[found_leaves[first]].keys;
+            must(order.cmp(inner.keys[slot - 1], under[0]) == 0, "a key above is the first one under it");
+        }
+    }
+    return entries;
+}
