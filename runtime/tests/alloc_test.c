@@ -7,6 +7,7 @@
  *     alloc_test THREADS STEPS [SEED]
  *     alloc_test spike THREADS     memory after a spike (Linux)
  *     alloc_test grow              a growing large block (Linux)
+ *     alloc_test setting MS        M31_MEMORY_RETURN_MS over a build with MS
  *
  * STEPS is the total over the threads. A thread hands some of its blocks to
  * another one, which checks and frees them, so blocks come back to their
@@ -215,7 +216,7 @@ static void *spike(void *arg) {
         for (int i = 0; i < SPIKE_BLOCKS; i++) entry_free(&of[i]);
         pthread_barrier_wait(&phase);
         /* An idle carrier, in rounds 0 and 2, and one with some work. */
-        for (int ms = 0; ms < 1500; ms += 5) {
+        for (int ms = 0; ms < 500 + mem_tick_ns / 500000; ms += 5) {
             if (round == 1) {
                 Entry few[64];
                 for (int i = 0; i < 6400; i++) {
@@ -230,7 +231,7 @@ static void *spike(void *arg) {
                 rt_mem_idle();
             }
             usleep(5000);
-            if (me == 0 && (ms == 100 || ms == 1000)) {
+            if (me == 0 && (ms == 100 || ms == mem_tick_ns / 500000)) {
                 printf("%s, %d ms after: %ld KB a thread\n", round == 1 ? "busy" : "idle", ms,
                        (resident() - start_rss) / n_threads / 1024);
             }
@@ -299,6 +300,12 @@ static int grow_main(void) {
 #endif
 
 int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "setting") == 0) rt_memory_return_default((uint32_t)atoi(argv[2]));
+    mem_return_init();
+    if (argc == 3 && strcmp(argv[1], "setting") == 0) {
+        printf("%lld ms\n", (long long)(mem_tick_ns / 500000));
+        return 0;
+    }
 #if defined(__linux__) && !RT_ALLOC_GLIBC
     if (argc == 3 && strcmp(argv[1], "spike") == 0) return spike_main(atoi(argv[2]));
     if (argc == 2 && strcmp(argv[1], "grow") == 0) return grow_main();

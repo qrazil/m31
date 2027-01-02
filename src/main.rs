@@ -282,6 +282,10 @@ fn emit_main(mode: &str, path: &str, output: Option<&str>, verbose: bool) -> Exi
         eprintln!("cannot read {path}: {e}");
         return ExitCode::FAILURE;
     }
+    if let Err(e) = emit_c::memory_return_env() {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
     let out = match compile(path, mode, verbose) {
         Ok(s) => s,
         Err(modules::Located { path: p, diag }) => {

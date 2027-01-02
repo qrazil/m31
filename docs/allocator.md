@@ -28,14 +28,39 @@ allocates comes from glibc (the C library): `malloc` itself is not replaced.
   touched when a class takes them. (Where transparent huge pages are set to
   `always`, the kernel may back the whole 2 MB at the first touch.)
 - **Memory goes back** when a heap has more than 1 MB of spare pages: pages
-  that no class took for half a second to a second are given back with
-  `madvise`, 1 MB at a time, and their addresses are used again later. With
-  the first page each class keeps, a heap without live blocks then holds at
-  most 2 MB, and 4 KB for every 510 pages it gave back.
-- **A large block** is a mapping. On Linux it grows with `mremap`, which
-  moves its pages and copies nothing. A freed one stays in the heap of the
-  thread that freed it, 4 MB of them at most, for the next block it fits, and
-  is unmapped by the same rule as the spare pages.
+  that no class took for a while are given back with `madvise`, 1 MB at a
+  time, and their addresses are used again later. With the first page each
+  class keeps, a heap without live blocks then holds at most 2 MB, and 4 KB
+  for every 510 pages it gave back.
+- **A large block** is a mapping. A freed one stays in the heap of the thread
+  that freed it, 16 MB of them at most, for the next block it fits, and is
+  unmapped by the same rule as the spare pages. So a block above 16 MB is
+  always unmapped at once. A block that grows moves into a kept one if one
+  fits, which costs a copy and no page faults. If none does, it grows with
+  `mremap` on Linux, which moves its pages and copies nothing.
+- **The chunks of arenas** are blocks like any other. An arena that ends leaves
+  its chunks in the heap: those up to 32 KB in pages, larger ones among the
+  large blocks, which have room for an arena of 16 MB. The next arena
+  takes them from there, and they go back by the same rule.
+
+### When memory goes back
+
+`M31_MEMORY_RETURN_MS` is the time in milliseconds, 1000 unless it is set. Set
+where `m31c -emit-c` runs, it is written into the program as its default. Set
+where the program starts, it wins. Both refuse a value that is not a whole
+number from 0 to 4294967295; an empty one counts as not set.
+
+A heap does not know when each page was last used. It has a tick twice in that
+time, and at a tick it gives back what it did not use since the one before. So
+with a time of T:
+
+- nothing goes back before it was unused for T/2;
+- at T it is due, with the default after 0.5 to 1 s;
+- then 1 MB goes back at a time. An idle carrier does that every 5 ms, so 80
+  MB take 0.4 s more. A busy one does it each time another page becomes spare.
+
+With 0 there is no wait: a heap gives pages back as soon as it has more than
+1 MB of them, and a large block is unmapped when it is freed.
 
 Each heap gives back its own memory, so none of this needs a lock. It looks at
 the clock when a page becomes spare or a large block is freed. An idle carrier
@@ -86,8 +111,8 @@ only in a heap watch build.
 
 `runtime/tests/alloc_test.sh [STEPS]` runs random allocations, frees and
 resizes against a shadow table, on one thread and on eight, plain and under
-each sanitizer. On Linux it also checks that a heap holds no more than 2 MB
-after a spike, with blocks freed on their own thread and on another, and that
+each sanitizer, and checks the setting. On Linux it also checks that a heap
+holds no more than 2 MB after a spike, with the default time and with 0, with blocks freed on their own thread and on another, and that
 doubling a large buffer does not touch its bytes. `gates.sh` runs it.
 
 ## Numbers

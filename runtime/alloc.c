@@ -32,7 +32,7 @@
  * never touched, so it costs no memory. When a heap has more than 1 MB of
  * spare pages it gives some back (mem_give_back). The addresses stay its
  * own, and it uses those pages again before it cuts new ones. Only pages
- * that no class took for half a second go back (mem_tidy), so a program that frees
+ * that no class took for a while go back (mem_tidy), so a program that frees
  * much and asks for it again at once keeps its memory. The heap looks at the
  * clock when a page becomes spare or a large block is freed, and its carrier
  * does when it has nothing to run (rt_mem_idle). A carrier that computes, or
@@ -41,7 +41,7 @@
  * LARGE BLOCKS. Above 32 KB a block is a mapping of its own, unmapped when it
  * is freed, or kept for a while (MEM_LARGE_MAX bytes at most, in the heap of
  * the thread that freed it). Its size is in the 64 bytes before it. On Linux it grows by
- * mremap, which moves the pages and copies nothing.
+ * mremap, which moves the pages and copies nothing, unless a kept block fits.
  *
  * PARKING. A green thread may continue on another carrier after a park, so a
  * function that can park must not keep a heap. None does: no function here
@@ -50,6 +50,7 @@
 #include "alloc.h"
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -57,6 +58,36 @@
 #include <unistd.h>
 
 #define RT_MEM_OUTLINE __attribute__((noinline))
+
+/* ---- M31_MEMORY_RETURN_MS -------------------------------------------------- */
+
+/* Half of it, in nanoseconds: the time between two ticks (mem_tidy). Written
+ * before the program's first thread starts. */
+static int64_t mem_tick_ns = INT64_C(500000000);
+
+static void mem_return_set(uint32_t ms) {
+    mem_tick_ns = (int64_t)ms * 500000;
+}
+
+/* The value the program was built with (src/back/emit_c). */
+void rt_memory_return_default(uint32_t ms) {
+    mem_return_set(ms);
+}
+
+/* The value it is started with wins. */
+static void mem_return_init(void) {
+    const char *v = getenv("M31_MEMORY_RETURN_MS");
+    if (v == NULL || *v == '\0') return;
+    uint64_t n = 0;
+    for (const char *p = v; *p != '\0'; p++) {
+        if (*p >= '0' && *p <= '9') n = n * 10 + (uint64_t)(*p - '0');
+        if (*p < '0' || *p > '9' || n > UINT32_MAX) {
+            fprintf(stderr, "M31_MEMORY_RETURN_MS is \"%s\": it takes a number of milliseconds, 0 to 4294967295\n", v);
+            exit(1);
+        }
+    }
+    mem_return_set((uint32_t)n);
+}
 
 #if !RT_ALLOC_GLIBC
 
@@ -67,14 +98,14 @@
 /* A heap with more than MAX bytes of spare pages gives back those it did not
  * use for a while. With the empty first page each class keeps, at most 1 MB
  * in all, a heap without live blocks then holds 2 MB. */
-#define MEM_SPARE_MAX ((size_t)1 << 20)
-#define MEM_SLICE     ((size_t)1 << 20)
-#define MEM_TICK_NS   INT64_C(500000000)
+#define MEM_SPARE_MAX  ((size_t)1 << 20)
+#define MEM_SPARE_KEEP ((size_t)3 << 18) /* so a heap at the limit does not go to the system for every page */
+#define MEM_SLICE      ((size_t)1 << 20)
 
-/* The freed large blocks a heap keeps, in bytes, under the same rule. */
-#ifndef MEM_LARGE_MAX
-#define MEM_LARGE_MAX ((size_t)4 << 20)
-#endif
+/* The freed large blocks a heap keeps, in bytes, under the same rule. With
+ * 4.5 MB a large JSON text took 40% longer to parse, in page faults for the
+ * chunks of its arena (docs/allocator.md). */
+#define MEM_LARGE_MAX ((size_t)16 << 20)
 
 #define MEM_SMALL_CLASSES 33 /* classes below this one have 4 KB pages */
 
@@ -225,11 +256,11 @@ static void mem_unmap(MemLarge *m) {
 }
 
 /* Give back old pages of `size` bytes, MEM_SLICE bytes at a time, while the
- * heap has more spare pages than MEM_SPARE_MAX. Pages that lie together, as
+ * heap has more spare pages than MEM_SPARE_KEEP. Pages that lie together, as
  * pages emptied one after another often do, take one system call. */
 static void mem_give_back(MemHeap *h, MemPages *s, size_t size) {
     char *lo = NULL, *hi = NULL;
-    for (size_t n = MEM_SLICE / size; n > 0 && s->old != NULL && h->spare_bytes > MEM_SPARE_MAX; n--) {
+    for (size_t n = MEM_SLICE / size; n > 0 && s->old != NULL && h->spare_bytes > MEM_SPARE_KEEP; n--) {
         MemPage *p = s->old;
         s->old = p->next;
         if (s->gone == NULL || s->gone->n == MEM_GONE) {
@@ -267,15 +298,16 @@ static void mem_age(MemPages *s) {
 }
 
 /* Give back some of the old pages. When there are none, look whether it is
- * time for a tick, which finds what was not used since the last one. So
- * memory goes back half a second to a second after its last use, and never
- * much of it in one go. */
+ * time for a tick, which finds what was not used since the last one. There
+ * are two ticks in the time of M31_MEMORY_RETURN_MS, so memory goes back when
+ * it was not used for between half of that time and all of it, and never much
+ * of it in one go. With a time of 0 every spare page is old at once. */
 RT_MEM_OUTLINE static void mem_tidy(MemHeap *h) {
     if (h->small.old == NULL && h->middle.old == NULL) {
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         int64_t now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
-        if (now - h->ticked < MEM_TICK_NS) return;
+        if (now - h->ticked < mem_tick_ns) return;
         h->ticked = now;
         h->tick++;
         for (MemLarge **at = &h->large; *at != NULL;) {
@@ -287,6 +319,10 @@ RT_MEM_OUTLINE static void mem_tidy(MemHeap *h) {
             *at = m->next;
             MEM_ADD(&h->large_bytes, -m->mapped);
             mem_unmap(m);
+        }
+        if (mem_tick_ns == 0) {
+            h->small.low = h->small.n;
+            h->middle.low = h->middle.n;
         }
         mem_age(&h->small);
         mem_age(&h->middle);
@@ -534,22 +570,30 @@ static inline void mem_free_in(void *block, size_t page) {
 
 /* ---- large blocks ---------------------------------------------------------- */
 
-/* `n` bytes and the record, from a freed block if one fits: no smaller, and
- * less than twice as large. */
-RT_MEM_OUTLINE static void *mem_large_alloc(size_t n, bool zero) {
-    if (n > SIZE_MAX / 2) return NULL;
-    size_t size = n + MEM_HEAD;
-    MemHeap *h = mem_heap;
-    if (h == &mem_no_heap && (h = mem_heap_join()) == NULL) return NULL;
+/* A freed block for `size` bytes: no smaller, and less than twice as large.
+ * NULL when there is none. */
+static MemLarge *mem_large_kept(MemHeap *h, size_t size) {
     for (MemLarge **at = &h->large; *at != NULL; at = &(*at)->next) {
         MemLarge *m = *at;
         if (m->mapped < size || m->mapped / 2 >= size) continue;
         *at = m->next;
         MEM_ADD(&h->large_bytes, -m->mapped);
+        return m;
+    }
+    return NULL;
+}
+
+RT_MEM_OUTLINE static void *mem_large_alloc(size_t n, bool zero) {
+    if (n > SIZE_MAX / 2) return NULL;
+    size_t size = n + MEM_HEAD;
+    MemHeap *h = mem_heap;
+    if (h == &mem_no_heap && (h = mem_heap_join()) == NULL) return NULL;
+    MemLarge *m = mem_large_kept(h, size);
+    if (m != NULL) {
         if (zero) memset((char *)m + MEM_HEAD, 0, n);
         return (char *)m + MEM_HEAD;
     }
-    MemLarge *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (m == MAP_FAILED) return NULL;
     m->mapped = size;
     MEM_COUNT_LARGE(size);
@@ -559,7 +603,7 @@ RT_MEM_OUTLINE static void *mem_large_alloc(size_t n, bool zero) {
 RT_MEM_OUTLINE static void mem_large_free(void *block) {
     MemLarge *m = (MemLarge *)(void *)((char *)block - MEM_HEAD);
     MemHeap *h = mem_heap;
-    if (h == &mem_no_heap || m->mapped > MEM_LARGE_MAX - h->large_bytes) {
+    if (h == &mem_no_heap || mem_tick_ns == 0 || m->mapped > MEM_LARGE_MAX - h->large_bytes) {
         mem_unmap(m);
         return;
     }
@@ -576,11 +620,21 @@ RT_MEM_OUTLINE static void mem_large_free(void *block) {
 extern void *mremap(void *old, size_t old_size, size_t new_size, int flags, ...);
 #define MEM_MAYMOVE 1
 
-static void *mem_large_resize(void *block, size_t n) {
+/* `had` is what its owner has now; the mapping may be larger. */
+RT_MEM_OUTLINE static void *mem_large_resize(void *block, size_t had, size_t n) {
     if (n > SIZE_MAX / 2) return NULL;
     MemLarge *m = (MemLarge *)(void *)((char *)block - MEM_HEAD);
     size_t old = m->mapped, size = n + MEM_HEAD;
-    if (size <= old && old / 2 < size) return block;
+    if (size <= old && n >= had) return block;
+    /* A copy into memory the program has costs less than the page faults of
+     * new memory, where a kept block fits. */
+    MemLarge *kept = n > had ? mem_large_kept(mem_heap, size) : NULL;
+    if (kept != NULL) {
+        void *to = (char *)kept + MEM_HEAD;
+        memcpy(to, block, had);
+        mem_large_free(block);
+        return to;
+    }
     m = mremap(m, old, size, MEM_MAYMOVE);
     if (m == MAP_FAILED) return NULL;
     m->mapped = size;
@@ -705,9 +759,13 @@ static void *rt_buf_resize(void *p, size_t old, size_t n) {
 #else
 #ifdef __linux__
     if (rt_mem_kind(old) == RT_SPARE_LARGE && rt_mem_kind(n) == RT_SPARE_LARGE) {
-        return mem_large_resize(p, n);
+        return mem_large_resize(p, old, n);
     }
 #endif
+    if (rt_mem_kind(old) == RT_SPARE_MIDDLE && rt_mem_kind(n) == RT_SPARE_MIDDLE &&
+        mem_middle_class(old) == mem_middle_class(n)) {
+        return p;
+    }
     void *q = rt_buf_alloc(n);
     if (q == NULL) return NULL;
     memcpy(q, p, old < n ? old : n);

@@ -3866,6 +3866,7 @@ static void rt_main_trampoline(void *argp) {
 }
 
 void rt_run_program(void (*entry)(void)) {
+    mem_return_init();
     rt_scheduler_t *s = rt_global_scheduler();
     rt_sched_spawn(s, rt_main_trampoline, (void *)(uintptr_t)entry);
 

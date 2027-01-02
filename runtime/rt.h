@@ -99,6 +99,8 @@
 
 /* A carrier calls this each time it finds nothing to run (runtime/alloc.c). */
 void rt_mem_idle(void);
+/* M31_MEMORY_RETURN_MS of the build, before rt_run_program. */
+void rt_memory_return_default(uint32_t ms);
 
 /* A piece of another object: it has no data of its own, points into the
  * object's, and holds a reference to it (struct StrPiece). A str is the only

@@ -3024,9 +3024,9 @@ These rules are strict on purpose, as a first version: what traps today may be
 allowed later, and never the other way round. The likely first step is the one
 for types that lead back to each other, which traps without a real circle too.
 
-An arena starts with 1 KB and grows by chunks that double up to 256 KB. The
-program keeps up to 4.5 MB of the chunks when arenas end, for the next ones;
-the rest goes back to the system. A
+An arena starts with 1 KB and grows by chunks that double up to 256 KB. What
+an arena leaves when it ends is used again for the next one, or goes back to
+the system like other unused memory (§7.8). A
 collection that outgrows its buffer leaves the old one behind until the arena
 ends, so a structure that lives long and is edited all the time belongs on the
 heap. From 256 KB on, the buffer of a list or a `bytes` has a chunk of its own
@@ -3127,6 +3127,26 @@ Also refused:
 
 A thread has 1 MiB of stack unless `LANG_STACK_SIZE` says otherwise, and an object that does not fit stops the
 program with "stack overflow" like a recursion that is too deep.
+
+### 7.8 Unused memory goes back to the system
+
+Memory that a program freed stays with it for a while, because most programs
+soon ask for as much again, and goes back to the system when it was not used
+for about a second. `M31_MEMORY_RETURN_MS` changes the time, in milliseconds:
+
+  - in the environment of `m31c -emit-c`, it is the program's default;
+  - in the environment of the program, as a service file or a container sets
+    it, it is the time for this run, whatever the program was built with;
+  - with neither, or with an empty value, the time is 1000.
+
+`0` gives memory back at once. It costs time each time the program grows
+again. Anything but a whole number from 0 to 4294967295 is refused: `m31c`
+fails, and a program stops before its first statement, with exit status 1.
+
+The time is a guide. Memory goes back when it was not used for between half
+of the time and all of it, and a large amount takes up to half a second more.
+About 2 MB for each operating-system thread always stay. docs/allocator.md
+has the details and what each time costs.
 
 ---
 

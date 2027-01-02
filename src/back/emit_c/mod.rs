@@ -67,15 +67,42 @@ pub fn emit(m: &Module) -> String {
         o,
         "int main(int argc, char **argv) {{
     rt_args_init(argc, argv);
-{}
+{}{}
     rt_run_program({});
     return 0;
 }}",
+        match memory_return_env() {
+            Ok(Some(ms)) => format!("    rt_memory_return_default({ms}u);\n"),
+            _ => String::new(),
+        },
         heapwatch::init_call(m, &sites),
         c_name("$main")
     )
     .unwrap();
     o
+}
+
+/// `M31_MEMORY_RETURN_MS` in the environment of the build: the program's
+/// default for how long unused memory is kept (docs/allocator.md). The
+/// runtime reads the same name when the program starts, by the same rules.
+pub fn memory_return_env() -> Result<Option<u32>, String> {
+    match std::env::var_os("M31_MEMORY_RETURN_MS") {
+        Some(v) => memory_return(&v.to_string_lossy()),
+        None => Ok(None),
+    }
+}
+
+pub fn memory_return(v: &str) -> Result<Option<u32>, String> {
+    if v.is_empty() {
+        return Ok(None);
+    }
+    let digits = v.bytes().all(|b| b.is_ascii_digit());
+    match v.parse() {
+        Ok(ms) if digits => Ok(Some(ms)),
+        _ => Err(format!(
+            "M31_MEMORY_RETURN_MS is \"{v}\": it takes a number of milliseconds, 0 to 4294967295"
+        )),
+    }
 }
 
 /// What `emit_inst` needs to know about calls that leave the generated code:
