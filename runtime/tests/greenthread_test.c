@@ -411,7 +411,9 @@ static void test_multi_slab_stress(void) {
     }
 
     /* The memory of an ended thread's stack goes back to the system, which
-     * shows as zeros where the pattern was. */
+     * shows as zeros where the pattern was. The second call finds the shared
+     * ones unused since the first. */
+    rt_stacks_let_go();
     rt_stacks_let_go();
 
     /* Re-allocating the same count again must reuse the freed stacks rather

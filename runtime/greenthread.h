@@ -160,11 +160,12 @@ void *__tsan_get_current_fiber(void);
 
 #define RT_SLAB_STACKS 1024                           /* stacks per slab */
 
-/* How many stacks of ended threads each carrier keeps with their memory, for
- * the next threads it starts: giving a stack back and touching it again costs
- * about 8 us. It lets go of them when it has had nothing to do for some
- * milliseconds (carrier_main). */
+/* How many stacks of ended threads each carrier keeps with their memory, and
+ * how many all of them together keep besides, for the next threads: giving a
+ * stack back and touching it again costs about 8 us. They are let go of when
+ * there has been nothing to do for some milliseconds (carrier_main). */
 #define RT_WARM_STACKS 32
+#define RT_WARM_SHARED 1024
 
 /* The guard zone: the bottom RT_STACK_GUARD bytes of every green-thread
  * stack, which no check lets the program reach. The scheduler sets a running
@@ -480,15 +481,15 @@ typedef struct rt_stack {
 #endif
 } rt_stack_t;
 
-/* Hand out one free stack: the last one this carrier kept, or one of a slab,
+/* Hand out one free stack: the last one that was kept, or one of a slab,
  * with a brand new slab first if every existing one is full. Never fails
  * silently: out of address space traps, like every other allocation failure
  * in this runtime (rt_trap).
  * In a TSan build, also creates this lease's own tsan_fiber (above). */
 rt_stack_t rt_stack_alloc(void);
 
-/* Take back a stack: this carrier keeps it with its memory, or, when it has
- * enough of them, returns the memory to the system and the stack to its slab.
+/* Take back a stack: it is kept with its memory, or, when there are enough of
+ * those, this returns the memory to the system and the stack to its slab.
  * `s` must have come from rt_stack_alloc and must not be used again
  * afterwards. In a TSan build,
  * also destroys this lease's tsan_fiber (above) -- safe here because, by
@@ -500,8 +501,9 @@ rt_stack_t rt_stack_alloc(void);
  * current fiber of any thread at the point it is destroyed. */
 void rt_stack_free(rt_stack_t *s);
 
-/* Return every stack this carrier keeps. For a carrier that has nothing to do
- * or ends. */
+/* Give back the stacks this carrier keeps, and the shared ones when nobody
+ * has used them since its last call. For a carrier that has nothing to do or
+ * ends. */
 void rt_stacks_let_go(void);
 
 /* Have a core dump hold the part of the current green thread's stack nearest

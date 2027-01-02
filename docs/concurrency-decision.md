@@ -206,9 +206,9 @@ MiB of the stack it trapped on back in. Where the system refuses 64 GiB in one
 piece (`vm.overcommit_memory=2`, `ulimit -v`), stacks have 1 MiB as before.
 
 **The memory goes back when a thread ends** (`madvise`). Each carrier keeps
-the last 32 stacks with their memory for the next threads it starts, because
-giving one back and touching it again costs about 8 us, and lets go of them
-when it has had nothing to do for 5 ms.
+up to 32 stacks with their memory for the next threads, and all of them
+together 1024 more, because giving one back and touching it again costs about
+8 us. A carrier lets go of them when it has had nothing to do for 5 ms.
 
 100,000 waiting threads take 4.3 KB of memory each, as with 1 MiB stacks, and
 4.2 KB instead of 2.0 KB of page tables, since no two stacks share a page of

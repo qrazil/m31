@@ -175,10 +175,38 @@ static rt_slab_t *rt_slab_new(void) {
     return slab;
 }
 
-/* The stacks of ended threads this carrier keeps, the last one on top. Only
- * used inside the functions below, which do not park. */
+/* The stacks of ended threads that still have their memory, the last one on
+ * top: some with each carrier, which uses them without a lock, and the rest
+ * where every carrier finds them. Threads often end on another carrier than
+ * the one that starts them, so a carrier's own are not enough. The functions
+ * that use `warm` do not park. */
 static _Thread_local rt_stack_t warm[RT_WARM_STACKS];
 static _Thread_local uint32_t   warm_n = 0;
+
+/* Under g_slab_lock. `shared_used` counts how often one was taken or put. */
+static rt_stack_t shared[RT_WARM_SHARED];
+static uint32_t   shared_n = 0;
+static uint64_t   shared_used = 0;
+
+/* Move up to half of what a carrier may keep from the shared ones to it. */
+static void warm_fetch(void) {
+    pthread_mutex_lock(&g_slab_lock);
+    shared_used++;
+    while (shared_n > 0 && warm_n < RT_WARM_STACKS / 2) {
+        warm[warm_n++] = shared[--shared_n];
+    }
+    pthread_mutex_unlock(&g_slab_lock);
+}
+
+/* And from it to the shared ones, as far as those have room. */
+static void warm_put(void) {
+    pthread_mutex_lock(&g_slab_lock);
+    shared_used++;
+    while (shared_n < RT_WARM_SHARED && warm_n > RT_WARM_STACKS / 2) {
+        shared[shared_n++] = warm[--warm_n];
+    }
+    pthread_mutex_unlock(&g_slab_lock);
+}
 
 static rt_stack_t slab_take(void) {
     pthread_mutex_lock(&g_slab_lock);
@@ -248,6 +276,7 @@ static void slab_give(rt_stack_t *s) {
 }
 
 __attribute__((noinline)) rt_stack_t rt_stack_alloc(void) {
+    if (warm_n == 0) warm_fetch();
     rt_stack_t out = warm_n > 0 ? warm[--warm_n] : slab_take();
 #if RT_TSAN_BUILD
     /* This lease's own TSan fiber identity -- see greenthread.h's "A note
@@ -270,6 +299,7 @@ __attribute__((noinline)) void rt_stack_free(rt_stack_t *s) {
      * fiber of any thread here. */
     __tsan_destroy_fiber(s->tsan_fiber);
 #endif
+    if (warm_n == RT_WARM_STACKS) warm_put();
     if (warm_n < RT_WARM_STACKS) {
         warm[warm_n++] = *s;
     } else {
@@ -278,7 +308,20 @@ __attribute__((noinline)) void rt_stack_free(rt_stack_t *s) {
 }
 
 __attribute__((noinline)) void rt_stacks_let_go(void) {
+    static _Thread_local uint64_t seen = 0;
     while (warm_n > 0) slab_give(&warm[--warm_n]);
+    /* The shared ones too, once no carrier has touched them since this one
+     * asked before. */
+    bool more = true;
+    while (more) {
+        pthread_mutex_lock(&g_slab_lock);
+        more = shared_n > 0 && shared_used == seen;
+        rt_stack_t s;
+        if (more) s = shared[--shared_n];
+        seen = shared_used;
+        pthread_mutex_unlock(&g_slab_lock);
+        if (more) slab_give(&s);
+    }
 }
 
 void rt_stack_show_in_core(void) {
