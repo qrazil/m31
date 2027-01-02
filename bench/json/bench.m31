@@ -131,10 +131,8 @@ Checksum walk(json.Value root) {
                 }
             }
             case Object(OrderedMap<str, json.Value> members): {
-                for (str key in members.keys()) {
+                for (str key, json.Value item in members) {
                     sum.strbytes = sum.strbytes + key.size();
-                }
-                for (json.Value item in members.values()) {
                     pending.push(item);
                 }
             }

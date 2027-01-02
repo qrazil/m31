@@ -113,8 +113,8 @@ str herd_chan(int count, int rounds) {
         }
         LOAD_kit.Snap after = LOAD_kit.snap(pid);
         int active = 0;
-        for (str tid in after.csw.keys()) {
-            if (after.csw.get(tid).or(0) != before.csw.get(tid).or(-1)) {
+        for (str tid, int switches in after.csw) {
+            if (switches != before.csw.get(tid).or(-1)) {
                 active = active + 1;
             }
         }

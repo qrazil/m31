@@ -83,10 +83,10 @@ int GroupKeys.number(Group key) {
 
 void add_all<K>(Digest digest, OrderedMap<K, int> map, Keys<K> keys) {
     digest.add(map.size());
-    for (K key in map.keys()) {
+    for (K key, _ in map) {
         digest.add(keys.number(key));
     }
-    for (int value in map.values()) {
+    for (_, int value in map) {
         digest.add(value);
     }
 }

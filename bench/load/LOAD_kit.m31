@@ -253,8 +253,8 @@ pub str snap_lines(str prefix, Snap earlier, Snap later) {
     int lowest = -1;
     int highest = 0;
     int top_switches = 0;
-    for (str tid in later.cpu.keys()) {
-        int delta = later.cpu.get(tid).or(0) - earlier.cpu.get(tid).or(0);
+    for (str tid, int ticks in later.cpu) {
+        int delta = ticks - earlier.cpu.get(tid).or(0);
         total = total + delta;
         if (delta * 4 >= wall_ticks) {
             busy = busy + 1;

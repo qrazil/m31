@@ -1,17 +1,14 @@
 import date;
 
-/* Time of reading every entry in a fixed order: an OrderedMap through keys()
- * and values(), a Map through its sorted keys and a `get` for each. Prints
+/* Time of reading every entry in a fixed order: an OrderedMap in a
+ * loop over it, a Map through its sorted keys and a `get` for each. Prints
  * ns per entry and the ratio, for maps of a few to 100 000 str keys.
  *
  *     ./build.sh tests/ordered_map/iterate.m31 -o tmp/iterate && tmp/iterate */
 int ordered(OrderedMap<str, int> map) {
-    List<int> values = map.values();
     int sum = 0;
-    int place = 0;
-    for (str key in map.keys()) {
-        sum = sum + key.size() + values[place];
-        place = place + 1;
+    for (str key, int value in map) {
+        sum = sum + key.size() + value;
     }
     return sum;
 }
