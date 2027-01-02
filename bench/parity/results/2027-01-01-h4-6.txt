@@ -1,0 +1,21 @@
+# m31 vs C parity -- bench/parity/run.sh
+# date: 2027-01-01T21:42:47-06:00
+# git: 28ee78c7d3018761432e19aa53f13cfc4661c789
+# m31c: /home/nox/homelab/repo-extractions/m31-wt/p2-h3/target/release/m31c (ebddb8ab84dc)
+# cc: cc = cc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)
+# gcc: gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)
+# clang: clang version 18.1.8 (Fedora 18.1.8-2.fc40)
+# flags: -O2 -ffp-contract=off -Wa,-mbranches-within-32B-boundaries -pthread (m31: + -I runtime, runtime as separate TU: rt.c scheduler.c runtime/reactor_epoll.c runtime/ctx_switch_x86_64.S; both -lm)
+# ablate: none
+# cpu: Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz; pinned to core 3 with taskset
+# rounds: 5 (alternating ABBA, plus one untimed output check each)
+# load average at start: 1.55 1.56 1.48
+# time = median/min user+sys CPU seconds; ratio = m31_med/c_med; spread% = max IQR/median of both sides; rss MiB; NOISY when spread% > 10
+# workload          m31_med  m31_min    c_med    c_min  ratio spread% m31_rss   c_rss  load output       verdict
+records              0.4572   0.4484   1.3711   1.3411  0.333     2.2    47.8    40.1  1.55 OK           PARITY
+trees                0.2399   0.2274   0.3703   0.3673  0.648     3.6    12.6     9.8  1.43 OK           PARITY
+trees_arena          0.2032   0.2007   0.3852   0.3724  0.528     5.1    12.5     9.8  1.43 OK           PARITY
+hashmap              1.1435   1.1399   0.8216   0.8195  1.392     0.3    54.4    49.6  1.40 OK           GAP
+stdlib_text          1.8279   1.7723   1.2900   1.2559  1.417     5.4     6.7     6.0  1.31 OK           GAP
+stdlib_format        0.8233   0.8195   1.1980   1.1659  0.687     4.1     6.6     6.0  1.33 OK           PARITY
+# load average at end: 1.33 1.48 1.45

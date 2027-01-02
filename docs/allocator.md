@@ -120,9 +120,9 @@ doubling a large buffer does not touch its bytes. `gates.sh` runs it.
 Measured 2027-01-01 on an i7-8750H, gcc -O2, pinned to one core, the builds
 run in turn.
 
-"At once" is the same allocator when it gives spare pages back as soon as a
-heap has more than 1 MB of them and keeps no large block. "Small only" has the
-small classes alone, leaves larger blocks to glibc and gives nothing back.
+"At once" is a program with `M31_MEMORY_RETURN_MS=0`, which also keeps no
+large block. "Small only" has the small classes alone, leaves larger blocks to
+glibc and gives nothing back.
 
 ns per object, one allocation and one free together, through `rt_alloc` and
 `rc_free` (`./dev alloc-bench`, median of 7):
@@ -140,27 +140,64 @@ ns per object, one allocation and one free together, through `rt_alloc` and
 mimalloc was not installed and is not compared.
 
 Whole programs from `bench/parity/workloads`, median user and system time of
-11 rounds, in seconds:
+11 rounds, in seconds, with the time memory is kept:
 
-| program | now | at once | small only | C twin | now / C |
-|---|---|---|---|---|---|
-| records | 0.520 | 0.827 | 0.423 | 1.349 | 0.39 |
-| trees | 0.349 | 0.490 | 0.337 | 0.418 | 0.83 |
-| hashmap | 1.102 | 1.104 | 0.875 | 0.766 | 1.44 |
-| stdlib_text | 1.693 | 1.679 | 1.693 | 1.150 | 1.47 |
+| program | 0 | 0.5 s | 1 s | 3 s | 10 s | small only | C twin | 1 s / C |
+|---|---|---|---|---|---|---|---|---|
+| records | 0.841 | 0.444 | 0.431 | 0.435 | 0.434 | 0.421 | 1.313 | 0.33 |
+| trees | 0.336 | 0.214 | 0.216 | 0.217 | 0.222 | 0.222 | 0.368 | 0.59 |
+| trees_arena | 0.309 | 0.184 | 0.188 | 0.189 | 0.187 | 0.207 | 0.360 | 0.52 |
+| hashmap | 1.203 | 1.165 | 1.169 | 1.161 | 1.165 | 0.947 | 0.841 | 1.39 |
 
 What separates the columns is page faults: memory that went back is faulted
-in, and cleared, when it is used again. `hashmap` still has 193 000 where
-"small only" has 50 000, because its tables are larger than the large blocks a
-heap keeps. Keeping 64 MB of them instead of 4 MB took it to 0.97 s, with 78
-MB of memory at the peak instead of 45.
+in, and cleared, when it is used again. 20 MB cost about 10 ms: 20 MB in
+blocks of 4000 bytes, taken, written and freed, took 11.0 ms when they had
+gone back and 1.1 ms when they were kept. A program that takes and frees all
+the time never waits half a second, so any time but 0 gives the same.
+`hashmap` is slower than with glibc's large blocks at any time, because its
+tables are larger than what a heap keeps: it has 177 000 page faults where
+"small only" has 50 000. Keeping 64 MB took it to 1.00 s where 16 MB took
+1.10, with 78 MB of memory at the peak instead of 54.
+
+The time matters to a program that pauses. This one draws 20 MB in blocks of
+4000 bytes, frees them and sleeps, as a reader that draws one page after
+another would; the time is the median for a page after the first, the memory
+the mean over the run:
+
+| pause | 0 | 0.5 s | 1 s | 3 s | 10 s | glibc |
+|---|---|---|---|---|---|---|
+| 0.1 s | 34.0 ms, 13 MB | 32.0 ms, 69 MB | 33.9 ms, 100 MB | 33.8 ms, 110 MB | 34.2 ms, 109 MB | 46.0 ms, 52 MB |
+| 1.5 s | 36.4 ms, 9 MB | 33.7 ms, 16 MB | 33.9 ms, 22 MB | 33.4 ms, 42 MB | 14.4 ms, 65 MB | 47.3 ms, 31 MB |
+| 5 s | 29.9 ms, 8 MB | 33.8 ms, 11 MB | 31.6 ms, 12 MB | 10.2 ms, 20 MB | 14.6 ms, 41 MB | 45.9 ms, 27 MB |
+
+The pauses let the processor slow down, which is most of these times: the same
+work takes 11 ms or less on a busy core, and 10 to 15 ms where the processor
+happened to stay fast. So the times do not show a difference between 0.5 and
+10 s, and the memory does. With a
+pause of 0.1 s the mean is far above 20 MB because the program moves between
+carriers, and each keeps what it freed: with 1 s it was 107 MB and at most 181
+on 12 carriers, and 26 MB with `LANG_NUM_CARRIERS=1`. One buffer of 20 MB instead
+of the small blocks is above the 16 MB a heap keeps, so it always goes back.
+
+The limit of 16 MB for large blocks is from `bench/json`, median ms per
+document:
+
+| | 4.5 MB | 16 MB | 64 MB | glibc's large blocks |
+|---|---|---|---|---|
+| canada, parse | 17.1 | 12.6 | 13.4 | 13.2 |
+| citm_catalog, parse | 5.5 | 4.2 | 4.2 | 4.3 |
+| twitter, parse | 2.0 | 2.1 | 2.1 | 2.0 |
+| twitter, stringify | 0.42 | 0.43 | 0.42 | 0.41 |
+
+Moving a growing block into a kept one is what `stringify` needs: with
+`mremap` alone, twitter took 0.70 ms.
 
 glibc gives memory back in the C twins too. Told to keep it
 (`MALLOC_TRIM_THRESHOLD_` and `MALLOC_MMAP_THRESHOLD_`), the twin of `records`
 took 0.97 s.
 
 Resident memory of a program that builds two million records, drops them, and
-then sleeps (idle) or goes on building small lists (busy):
+then sleeps (idle) or goes on building small lists (busy), with 1 s:
 
 | | peak | 0.1 s after | 1 s | 1.5 s | 2 s |
 |---|---|---|---|---|---|
